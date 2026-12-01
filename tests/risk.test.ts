@@ -268,4 +268,43 @@ describe('Fail-Closed Risk Gateway', () => {
     expect(res.approved).toBe(false);
     expect(res.rule).toBe('PRE_CLOSE_ENTRY_CUTOFF');
   });
+
+  it('allows protective SELL exits on zero-volume bars while still blocking excessive BUY participation', () => {
+    const market = buildTestMarket();
+    const portfolio = createInitialPortfolio('neural-perceptron', 100000, market);
+    portfolio.positions.NVDA.quantity = 20;
+    portfolio.positions.NVDA.avgEntryPrice = market.NVDA[market.NVDA.length - 1].close;
+    const zeroVolCandle = {
+      ...market.NVDA[market.NVDA.length - 1],
+      isRegularHours: true,
+      volume: 0,
+    };
+
+    const buyRes = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'BUY',
+      quantity: 10,
+      price: zeroVolCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: DEFAULT_RISK_LIMITS,
+      latestCandle: zeroVolCandle,
+    });
+    expect(buyRes.approved).toBe(false);
+    expect(buyRes.rule).toBe('LIQUIDITY_PARTICIPATION_CAP');
+
+    const sellRes = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'SELL',
+      quantity: 20,
+      price: zeroVolCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: DEFAULT_RISK_LIMITS,
+      latestCandle: zeroVolCandle,
+    });
+    expect(sellRes.approved).toBe(true);
+  });
 });

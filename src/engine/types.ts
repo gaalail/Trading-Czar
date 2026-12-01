@@ -120,6 +120,7 @@ export interface EntryFeatureSnapshot {
   volAligned: number;
   vwapDistPct?: number;
   adx14?: number;
+  atrPct?: number;
   betaToSpy?: number;
   residualZScore20?: number;
   breadthSupport?: number;
@@ -132,6 +133,7 @@ export interface Position {
   avgEntryPrice: number;
   marketPrice: number;
   openedAtIndex: number;
+  openedAtTimestamp?: string;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
   entryFeatures?: EntryFeatureSnapshot;

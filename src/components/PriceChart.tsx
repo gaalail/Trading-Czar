@@ -15,15 +15,22 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
 
   const visibleCandles = useMemo(() => candles.slice(-64), [candles]);
 
-  const tradesByCandleIndex = useMemo(() => {
-    const map = new Map<number, TradeFill[]>();
+  const { tradesByTimestamp, tradesByCandleIndex } = useMemo(() => {
+    const byTs = new Map<string, TradeFill[]>();
+    const byIdx = new Map<number, TradeFill[]>();
     for (const t of trades) {
       if (t.symbol !== symbol) continue;
-      const list = map.get(t.candleIndex) ?? [];
-      list.push(t);
-      map.set(t.candleIndex, list);
+      if (t.timestamp) {
+        const list = byTs.get(t.timestamp) ?? [];
+        list.push(t);
+        byTs.set(t.timestamp, list);
+      } else {
+        const list = byIdx.get(t.candleIndex) ?? [];
+        list.push(t);
+        byIdx.set(t.candleIndex, list);
+      }
     }
-    return map;
+    return { tradesByTimestamp: byTs, tradesByCandleIndex: byIdx };
   }, [trades, symbol]);
 
   const { minPrice, maxPrice, maxVol } = useMemo(() => {
@@ -308,7 +315,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             const isUp = c.close >= c.open;
             return (
               <rect
-                key={`vol-${c.index}`}
+                key={`vol-${c.timestamp}-${c.index}`}
                 x={cx - candleW / 2}
                 y={volY}
                 width={candleW}
@@ -378,10 +385,11 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             const isUp = c.close >= c.open;
             const bodyTop = Math.min(yOpen, yClose);
             const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
-            const candleTrades = tradesByCandleIndex.get(c.index);
+            const candleTrades =
+              tradesByTimestamp.get(c.timestamp) ?? tradesByCandleIndex.get(c.index);
 
             return (
-              <g key={c.index}>
+              <g key={`${c.timestamp}-${c.index}`}>
                 <line
                   x1={cx}
                   y1={yHigh}
@@ -449,19 +457,19 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
           )}
 
           {visibleCandles
-            .filter((_, idx) => idx % 10 === 0 || idx === visibleCandles.length - 1)
-            .map((c) => {
-              const idx = visibleCandles.indexOf(c);
+            .map((c, idx) => ({ c, idx }))
+            .filter(({ idx }) => idx % 10 === 0 || idx === visibleCandles.length - 1)
+            .map(({ c, idx }) => {
               const cx = padLeft + idx * stepX + stepX / 2;
               return (
                 <text
-                  key={`x-${c.index}`}
+                  key={`x-${c.timestamp}-${c.index}`}
                   x={cx}
                   y={height - 8}
                   textAnchor="middle"
                   className="fill-slate-400 dark:fill-slate-500 font-mono text-[10px]"
                 >
-                  {c.timestamp.split(' ')[1]}
+                  {c.timestamp.split(' ')[1] ?? c.timestamp}
                 </text>
               );
             })}

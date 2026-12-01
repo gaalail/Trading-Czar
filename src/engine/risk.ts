@@ -132,13 +132,15 @@ export function evaluateRiskGate(params: {
     };
   }
 
-  const barParticipation = latestCandle.volume > 0 ? quantity / latestCandle.volume : 1;
-  if (barParticipation > limits.maxBarVolumePct) {
-    return {
-      approved: false,
-      rule: 'LIQUIDITY_PARTICIPATION_CAP',
-      detail: `Order (${quantity} sh) is ${(barParticipation * 100).toFixed(2)}% of bar volume (limit ${(limits.maxBarVolumePct * 100).toFixed(1)}%).`,
-    };
+  if (side === 'BUY') {
+    const barParticipation = latestCandle.volume > 0 ? quantity / latestCandle.volume : 1;
+    if (barParticipation > limits.maxBarVolumePct) {
+      return {
+        approved: false,
+        rule: 'LIQUIDITY_PARTICIPATION_CAP',
+        detail: `Order (${quantity} sh) is ${(barParticipation * 100).toFixed(2)}% of bar volume (limit ${(limits.maxBarVolumePct * 100).toFixed(1)}%).`,
+      };
+    }
   }
 
   const pos = portfolio.positions[symbol];

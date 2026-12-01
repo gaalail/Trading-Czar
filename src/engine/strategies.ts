@@ -148,6 +148,8 @@ export function extractModelFeatures(
     Math.min(2, Math.max(-2, current.volumeZ)) *
     0.5;
 
+  const atrPct = (current.atr14 / Math.max(0.01, current.close)) * 100;
+
   return {
     emaSpread,
     rsiCentered,
@@ -156,6 +158,7 @@ export function extractModelFeatures(
     volAligned,
     vwapDistPct: current.vwapDistancePct,
     adx14: current.adx14,
+    atrPct,
     betaToSpy: breadth?.betaToSpy,
     residualZScore20: breadth?.residualZScore20,
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
@@ -583,14 +586,14 @@ export function adaptMetaWeights(
     metaFeatures = extractMetaFeatures(last, 0.65);
   } else {
     const s = entrySnapshotOrCandles;
-    const syntheticAtrPct = 1.2;
+    const atrPct = s.atrPct ?? 1.2;
     metaFeatures = {
       primaryConviction: clampValue(((s.primaryConfidence ?? 0.65) - 0.5) * 2, 0, 1),
       trendRegimeFit: clampValue(((s.adx14 ?? 20) - 20) / 15, -1, 1.5),
       vwapFairness: clampValue(-Math.abs(s.vwapDistPct ?? 0) / 2.5 + 0.4, -1, 0.6),
       breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
       residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.5, 1.5),
-      volatilityPenalty: clampValue(syntheticAtrPct - 1.2, 0, 2),
+      volatilityPenalty: clampValue(atrPct - 1.2, 0, 2),
     };
   }
 

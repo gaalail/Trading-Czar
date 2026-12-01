@@ -104,7 +104,11 @@ export function computeMarketBreadth(
   let rsiSum = 0;
   const regimeCounts = new Map<string, number>();
 
+  let validSeriesCount = 0;
+
   for (const series of entries) {
+    if (!series || series.length === 0) continue;
+    validSeriesCount++;
     const last = series[series.length - 1];
     const prev = series[Math.max(0, series.length - 2)];
     if (last.close >= prev.close) {
@@ -138,7 +142,7 @@ export function computeMarketBreadth(
     activeSymbol === 'SPY'
   );
 
-  const count = Math.max(1, entries.length);
+  const count = Math.max(1, validSeriesCount);
   return {
     advancingCount,
     decliningCount,

@@ -71,7 +71,9 @@ export function createInitialPortfolio(
     benchmarkShares[profile.id] = perSymbolCap / price;
   }
 
-  const activeCandle = marketBySymbol.NVDA[marketBySymbol.NVDA.length - 1];
+  const activeCandle =
+    marketBySymbol.NVDA?.[marketBySymbol.NVDA.length - 1] ??
+    Object.values(marketBySymbol).find((s) => s.length > 0)?.slice(-1)[0];
 
   return {
     strategyId,
@@ -86,8 +88,8 @@ export function createInitialPortfolio(
     riskEvents: [],
     equityCurve: [
       {
-        index: activeCandle.index,
-        timestamp: activeCandle.timestamp,
+        index: activeCandle?.index ?? 0,
+        timestamp: activeCandle?.timestamp ?? '--:--',
         equity: initialCapital,
         benchmarkEquity: initialCapital,
         drawdownPct: 0,
@@ -232,6 +234,8 @@ export function executeOrder(
       avgEntryPrice: newAvg,
       marketPrice: latest.close,
       openedAtIndex: currentPos.quantity === 0 ? latest.index : currentPos.openedAtIndex,
+      openedAtTimestamp:
+        currentPos.quantity === 0 ? latest.timestamp : currentPos.openedAtTimestamp,
       unrealizedPnl: (latest.close - newAvg) * newQty,
       unrealizedPnlPct: (latest.close - newAvg) / newAvg,
       entryFeatures:
@@ -278,6 +282,7 @@ export function executeOrder(
     avgEntryPrice: 0,
     marketPrice: latest.close,
     openedAtIndex: 0,
+    openedAtTimestamp: undefined,
     unrealizedPnl: 0,
     unrealizedPnlPct: 0,
     entryFeatures: undefined,
@@ -398,6 +403,22 @@ export function markToMarketAndRecord(
   };
 }
 
+export function computeBarsHeld(candles: Candle[], pos: Position): number {
+  if (pos.quantity <= 0 || candles.length === 0) return 0;
+  const latestBar = candles[candles.length - 1];
+  const indexDelta = Math.max(0, latestBar.index - pos.openedAtIndex);
+  if (pos.openedAtTimestamp) {
+    for (let i = candles.length - 1; i >= 0; i--) {
+      if (candles[i].timestamp === pos.openedAtTimestamp) {
+        const dist = Math.max(0, candles.length - 1 - i);
+        return Math.max(dist, indexDelta);
+      }
+    }
+    return Math.max(candles.length, indexDelta);
+  }
+  return indexDelta;
+}
+
 export function stepAISignals(
   portfolio: PortfolioState,
   marketBySymbol: Record<SymbolId, Candle[]>,
@@ -413,7 +434,7 @@ export function stepAISignals(
     const latestBar = candles[candles.length - 1];
     const pos = nextPortfolio.positions[profile.id];
     const breadth = computeMarketBreadth(marketBySymbol, profile.id);
-    const barsHeld = pos.quantity > 0 ? Math.max(0, latestBar.index - pos.openedAtIndex) : 0;
+    const barsHeld = computeBarsHeld(candles, pos);
     let decision = evaluateModel(
       profile.id,
       candles,
@@ -585,9 +606,29 @@ function simulateSingleSymbolWalkForward(params: {
   } = params;
   const warmup = 25;
   const effectiveBars = candles.length;
+  if (effectiveBars <= warmup + 2) {
+    return {
+      horizonBars: effectiveBars,
+      inSampleReturnPct: 0,
+      outOfSampleReturnPct: 0,
+      benchmarkOosReturnPct: 0,
+      inSampleSharpe: 0,
+      outOfSampleSharpe: 0,
+      maxDrawdownPct: 0,
+      winRatePct: 0,
+      profitFactor: 0,
+      tradeCount: 0,
+      finalEquity: initialCapital,
+      validationFlags: ['Low Sample'],
+    };
+  }
+  const availableBars = effectiveBars - warmup;
+  const clampedMargin = Math.min(minSampleMargin, Math.max(2, Math.floor(availableBars / 2)));
+  const minSplit = Math.min(effectiveBars - 2, warmup + clampedMargin);
+  const maxSplit = Math.max(minSplit, effectiveBars - clampedMargin);
   const splitIndex = Math.max(
-    warmup + minSampleMargin,
-    Math.min(effectiveBars - minSampleMargin, Math.floor((effectiveBars * inSamplePct) / 100))
+    minSplit,
+    Math.min(maxSplit, Math.floor((effectiveBars * inSamplePct) / 100))
   );
 
   let cash = initialCapital;
@@ -881,10 +922,36 @@ export function runPortfolioWalkForward(
     }
   }
 
-  const effectiveBars = Math.max(warmup + 30, minBars);
+  const effectiveBars = Number.isFinite(minBars) ? minBars : 0;
+  if (effectiveBars <= warmup + 2) {
+    return activeStrategies.map((strategy) => ({
+      strategyId: strategy.id,
+      strategyVersion: strategy.version,
+      strategyName: strategy.name,
+      horizonBars: effectiveBars,
+      inSamplePct,
+      feeBps: feeBpsOverride ?? strategy.feeBps,
+      inSampleReturnPct: 0,
+      outOfSampleReturnPct: 0,
+      benchmarkOosReturnPct: 0,
+      outOfSampleSharpe: 0,
+      outOfSampleSortino: 0,
+      maxDrawdownPct: 0,
+      winRatePct: 0,
+      profitFactor: 0,
+      tradeCount: 0,
+      riskBlockedCount: 0,
+      finalEquity: initialCapital,
+      validationFlags: ['Low Sample'],
+    }));
+  }
+  const availableBars = effectiveBars - warmup;
+  const clampedMargin = Math.min(15, Math.max(2, Math.floor(availableBars / 2)));
+  const minSplit = Math.min(effectiveBars - 2, warmup + clampedMargin);
+  const maxSplit = Math.max(minSplit, effectiveBars - clampedMargin);
   const splitIndex = Math.max(
-    warmup + 15,
-    Math.min(effectiveBars - 15, Math.floor((effectiveBars * inSamplePct) / 100))
+    minSplit,
+    Math.min(maxSplit, Math.floor((effectiveBars * inSamplePct) / 100))
   );
 
   return activeStrategies.map((strategy) => {

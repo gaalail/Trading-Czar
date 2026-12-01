@@ -42,6 +42,7 @@ import {
 import { enrichMarketIntelligence } from './engine/intelligence/indicators';
 import { rankMarketOpportunities } from './engine/intelligence/scanner';
 import {
+  computeBarsHeld,
   computePortfolioStats,
   computeTotalEquity,
   createInitialPortfolio,
@@ -269,9 +270,10 @@ export function App() {
             bars?: RawCandle[];
             error?: string;
           }>(res, 'Discovery Bars API');
-          if (!res.ok || !Array.isArray(payload.bars) || payload.bars.length < 20) {
+          if (!res.ok || !Array.isArray(payload.bars) || payload.bars.length < 30) {
             throw new Error(
-              payload.error || `Not enough 15m bars available to chart ${mover.symbol}.`
+              payload.error ||
+                `Not enough 15m bars available (need at least 30) to chart ${mover.symbol}.`
             );
           }
           setInspectedTicker({
@@ -442,8 +444,17 @@ export function App() {
               }
             }
             return;
-          } catch {
-            // Fall through to base status
+          } catch (err) {
+            if (!active) return;
+            setAlpacaStatus({
+              ...baseStatus,
+              accountConnected: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to reach Alpaca paper account API.',
+            });
+            return;
           }
         }
         setAlpacaStatus(baseStatus);
@@ -602,8 +613,7 @@ export function App() {
       );
       const marked = markToMarketAndRecord(nextPortfolio, prev.candlesBySymbol, activeSymbol);
       const pos = marked.positions[targetSymbol];
-      const latestBar = candles[candles.length - 1];
-      const barsHeld = pos.quantity > 0 ? Math.max(0, latestBar.index - pos.openedAtIndex) : 0;
+      const barsHeld = computeBarsHeld(candles, pos);
       const nextDecision = evaluateModel(
         targetSymbol,
         candles,

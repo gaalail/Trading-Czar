@@ -444,7 +444,7 @@ describe('Layer Separation & Research Integrity', () => {
     expect(timeBarrierExit.action).toBe('SELL');
     expect(timeBarrierExit.rationale).toContain('vertical horizon');
 
-    // Verify causal Meta-Label weight adaptation reinforces winning entry features
+    // Verify causal Meta-Label weight adaptation reinforces winning entry features including volatilityPenalty
     const updatedMeta = adaptMetaWeights(
       DEFAULT_META_WEIGHTS,
       {
@@ -457,11 +457,65 @@ describe('Layer Separation & Research Integrity', () => {
         vwapDistPct: 0.3,
         breadthSupport: 0.6,
         residualZScore20: -1.4,
+        atrPct: 2.6,
         primaryConfidence: 0.72,
       },
       1,
       0.15
     );
     expect(updatedMeta.primaryConviction).not.toBe(DEFAULT_META_WEIGHTS.primaryConviction);
+    expect(updatedMeta.volatilityPenalty).not.toBe(DEFAULT_META_WEIGHTS.volatilityPenalty * 0.99);
+  });
+
+  it('Tracks Vertical Time Horizon via openedAtTimestamp on sliding-window Alpaca feeds and handles short/empty series safely', () => {
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 60, 808);
+      market[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+
+    // Simulate a sliding 40-bar Alpaca window where every poll re-indexes bars 0..39
+    const openedBar = market.NVDA[30];
+    const slidingWindow = market.NVDA.slice(20, 60).map((bar, idx) => ({
+      ...bar,
+      index: idx,
+      isRegularHours: true,
+    }));
+    const slidingMarket = { ...market, NVDA: slidingWindow };
+
+    const portfolio = createInitialPortfolio('neural-perceptron', 100000, slidingMarket);
+    portfolio.positions.NVDA = {
+      ...portfolio.positions.NVDA,
+      quantity: 15,
+      avgEntryPrice: openedBar.close,
+      marketPrice: slidingWindow[slidingWindow.length - 1].close,
+      openedAtIndex: 39, // Same as latestBar.index in sliding window
+      openedAtTimestamp: openedBar.timestamp, // 29 bars ago inside slidingWindow
+    };
+
+    const stepped = stepAISignals(
+      portfolio,
+      slidingMarket,
+      { ...STRATEGIES['neural-perceptron'], maxHoldingBars: 10 },
+      true,
+      DEFAULT_RISK_LIMITS
+    );
+    expect(stepped.decisions.NVDA.action).toBe('SELL');
+    expect(stepped.decisions.NVDA.rationale).toContain('vertical horizon');
+    expect(stepped.portfolio.positions.NVDA.quantity).toBe(0);
+
+    // Empty-series guard in computeMarketBreadth
+    const partialMarket = { ...market, TSLA: [] };
+    const breadth = computeMarketBreadth(partialMarket, 'NVDA');
+    expect(Number.isFinite(breadth.aboveEma21Pct)).toBe(true);
+
+    // Short 30-bar discovered dataset guard in runDiscoveredSymbolWalkForward
+    const shortDisc = runDiscoveredSymbolWalkForward(
+      'AMD',
+      enrichMarketIntelligence(buildSimulatedDiscoveredBars('AMD', 30)),
+      STRATEGIES['neural-perceptron']
+    );
+    expect(shortDisc.horizonBars).toBe(30);
+    expect(Number.isFinite(shortDisc.outOfSampleReturnPct)).toBe(true);
   });
 });
