@@ -6,6 +6,8 @@ export interface MarketBreadthSnapshot {
   aboveEma21Pct: number;
   meanRsi14: number;
   corrToSpy: number;
+  betaToSpy: number;
+  residualZScore20: number;
   dominantRegime: string;
 }
 
@@ -31,6 +33,52 @@ function pearsonCorrelation(xs: number[], ys: number[]): number {
   return den > 0 ? num / den : 0;
 }
 
+function computeBetaAndResidualZ(
+  activeRets: number[],
+  spyRets: number[],
+  isSpy: boolean
+): { betaToSpy: number; residualZScore20: number } {
+  if (isSpy) {
+    return { betaToSpy: 1, residualZScore20: 0 };
+  }
+  const n = Math.min(activeRets.length, spyRets.length);
+  if (n < 6) {
+    return { betaToSpy: 1, residualZScore20: 0 };
+  }
+  const y = activeRets.slice(-n);
+  const x = spyRets.slice(-n);
+  const meanY = y.reduce((s, v) => s + v, 0) / n;
+  const meanX = x.reduce((s, v) => s + v, 0) / n;
+
+  let cov = 0;
+  let varX = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = x[i] - meanX;
+    const dy = y[i] - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+  }
+  const rawBeta = varX > 1e-10 ? cov / varX : 1;
+  const betaToSpy = Number(Math.max(-0.5, Math.min(3.0, rawBeta)).toFixed(3));
+
+  // Causal cumulative market-neutral residual curve across the trailing 20-bar window
+  const cumResiduals: number[] = [];
+  let running = 0;
+  for (let i = 0; i < n; i++) {
+    const eps = (y[i] - meanY) - betaToSpy * (x[i] - meanX);
+    running += eps;
+    cumResiduals.push(running);
+  }
+  const resMean = cumResiduals.reduce((s, v) => s + v, 0) / n;
+  const resVar = cumResiduals.reduce((s, v) => s + (v - resMean) ** 2, 0) / n;
+  const resStd = Math.sqrt(resVar);
+  const latestRes = cumResiduals[n - 1];
+  const rawZ = resStd > 1e-6 ? (latestRes - resMean) / resStd : 0;
+  const residualZScore20 = Number(Math.max(-4, Math.min(4, rawZ)).toFixed(3));
+
+  return { betaToSpy, residualZScore20 };
+}
+
 function returnsFromCandles(candles: Candle[], lookback = 21): number[] {
   const slice = candles.slice(-lookback);
   const rets: number[] = [];
@@ -42,7 +90,8 @@ function returnsFromCandles(candles: Candle[], lookback = 21): number[] {
 
 /**
  * Pure Cross-Asset Market Intelligence:
- * Measures universe breadth, trend participation, and rolling correlation to SPY.
+ * Measures universe breadth, trend participation, rolling correlation/beta to SPY,
+ * and market-neutral idiosyncratic residual spread Z-score.
  */
 export function computeMarketBreadth(
   candlesBySymbol: Record<SymbolId, Candle[]>,
@@ -79,10 +128,15 @@ export function computeMarketBreadth(
     }
   }
 
-  const activeRets = returnsFromCandles(candlesBySymbol[activeSymbol]);
-  const spyRets = returnsFromCandles(candlesBySymbol.SPY);
+  const activeRets = returnsFromCandles(candlesBySymbol[activeSymbol] ?? []);
+  const spyRets = returnsFromCandles(candlesBySymbol.SPY ?? []);
   const corrToSpy =
     activeSymbol === 'SPY' ? 1 : pearsonCorrelation(activeRets, spyRets);
+  const { betaToSpy, residualZScore20 } = computeBetaAndResidualZ(
+    activeRets,
+    spyRets,
+    activeSymbol === 'SPY'
+  );
 
   const count = Math.max(1, entries.length);
   return {
@@ -91,6 +145,8 @@ export function computeMarketBreadth(
     aboveEma21Pct: (aboveEma21 / count) * 100,
     meanRsi14: rsiSum / count,
     corrToSpy,
+    betaToSpy,
+    residualZScore20,
     dominantRegime,
   };
 }

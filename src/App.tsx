@@ -24,6 +24,7 @@ import { PriceChart } from './components/PriceChart';
 import { RiskGovernanceView, type AlpacaBridgeStatus } from './components/RiskGovernanceView';
 import { StrategyConfigView } from './components/StrategyConfigView';
 import { TradeLedgerView } from './components/TradeLedgerView';
+import { parseJsonResponse } from './lib/safeJson';
 import {
   appendRawCandle,
   generateRawSeries,
@@ -50,7 +51,13 @@ import {
   stepAISignals,
 } from './engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from './engine/risk';
-import { DEFAULT_WEIGHTS, evaluateModel, STRATEGIES, STRATEGY_LIST } from './engine/strategies';
+import {
+  DEFAULT_META_WEIGHTS,
+  DEFAULT_WEIGHTS,
+  evaluateModel,
+  STRATEGIES,
+  STRATEGY_LIST,
+} from './engine/strategies';
 import type {
   BacktestRow,
   Candle,
@@ -142,7 +149,8 @@ function createWorkspace(
           sleeves[strat.id].weights,
           false,
           0,
-          breadthSnapshot
+          breadthSnapshot,
+          { metaWeights: sleeves[strat.id].metaWeights }
         );
       }
     }
@@ -225,12 +233,12 @@ export function App() {
 
       try {
         const res = await fetch('/api/alpaca/movers');
-        const payload = (await res.json()) as {
+        const payload = await parseJsonResponse<{
           movers?: ExternalMoverSnapshot[];
           sourceSummary?: string;
           fetchedAt?: string;
           error?: string;
-        };
+        }>(res, 'Market Movers API');
         if (!res.ok || !Array.isArray(payload.movers)) {
           throw new Error(payload.error || 'Failed to scan Alpaca market movers.');
         }
@@ -257,10 +265,10 @@ export function App() {
           const res = await fetch(
             `/api/alpaca/discover-bars?symbol=${encodeURIComponent(mover.symbol)}&limit=140`
           );
-          const payload = (await res.json()) as {
+          const payload = await parseJsonResponse<{
             bars?: RawCandle[];
             error?: string;
-          };
+          }>(res, 'Discovery Bars API');
           if (!res.ok || !Array.isArray(payload.bars) || payload.bars.length < 20) {
             throw new Error(
               payload.error || `Not enough 15m bars available to chart ${mover.symbol}.`
@@ -296,10 +304,10 @@ export function App() {
       setAlpacaSyncing(true);
       try {
         const res = await fetch('/api/alpaca/universe-bars?limit=140');
-        const payload = (await res.json()) as {
+        const payload = await parseJsonResponse<{
           barsBySymbol?: Record<string, RawCandle[]>;
           error?: string;
-        };
+        }>(res, 'Alpaca Universe Bars API');
         if (!res.ok || !payload.barsBySymbol) {
           throw new Error(payload.error || 'Failed to load Alpaca market bars.');
         }
@@ -329,7 +337,8 @@ export function App() {
                   sleeves[strat.id].weights,
                   false,
                   0,
-                  computeMarketBreadth(nextCandles, profile.id)
+                  computeMarketBreadth(nextCandles, profile.id),
+                  { metaWeights: sleeves[strat.id].metaWeights }
                 );
               }
             }
@@ -398,7 +407,7 @@ export function App() {
   useEffect(() => {
     let active = true;
     fetch('/api/alpaca/status')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res.ok ? parseJsonResponse<Partial<AlpacaBridgeStatus>>(res, 'Alpaca Status API') : null))
       .then(async (data: Partial<AlpacaBridgeStatus> | null) => {
         if (!active || !data) return;
         const baseStatus: AlpacaBridgeStatus = {
@@ -409,13 +418,13 @@ export function App() {
         if (baseStatus.configured) {
           try {
             const accRes = await fetch('/api/alpaca/account');
-            const acc = (await accRes.json()) as {
+            const acc = await parseJsonResponse<{
               connected?: boolean;
               status?: string;
               equity?: number;
               buyingPower?: number;
               error?: string;
-            };
+            }>(accRes, 'Alpaca Account API');
             if (!active) return;
             setAlpacaStatus({
               ...baseStatus,
@@ -444,7 +453,11 @@ export function App() {
       });
 
     fetch('/api/experiments')
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) =>
+        res.ok
+          ? parseJsonResponse<{ experiments?: ExperimentRecord[] }>(res, 'Experiments API')
+          : null
+      )
       .then((data: { experiments?: ExperimentRecord[] } | null) => {
         if (!active || !data || !Array.isArray(data.experiments)) return;
         if (data.experiments.length > 0) {
@@ -589,6 +602,8 @@ export function App() {
       );
       const marked = markToMarketAndRecord(nextPortfolio, prev.candlesBySymbol, activeSymbol);
       const pos = marked.positions[targetSymbol];
+      const latestBar = candles[candles.length - 1];
+      const barsHeld = pos.quantity > 0 ? Math.max(0, latestBar.index - pos.openedAtIndex) : 0;
       const nextDecision = evaluateModel(
         targetSymbol,
         candles,
@@ -596,7 +611,8 @@ export function App() {
         marked.weights,
         pos.quantity > 0,
         pos.unrealizedPnlPct,
-        computeMarketBreadth(prev.candlesBySymbol, targetSymbol)
+        computeMarketBreadth(prev.candlesBySymbol, targetSymbol),
+        { metaWeights: marked.metaWeights, barsHeld }
       );
       return {
         ...prev,
@@ -636,6 +652,8 @@ export function App() {
       | 'useTimeOfDayFilter'
       | 'useVwapAnchor'
       | 'useAdxRegimeGate'
+      | 'useBetaResidualSpread'
+      | 'useMetaLabeling'
   ) => {
     setStrategyConfigs((prev) => {
       const allOn = Object.values(prev).every((c) => c[key]);
@@ -660,6 +678,10 @@ export function App() {
           ...prev.sleeves[activeStrategyId],
           weights: { ...DEFAULT_WEIGHTS },
           weightUpdates: 0,
+          metaWeights: { ...DEFAULT_META_WEIGHTS },
+          metaUpdates: 0,
+          metaTruePositives: 0,
+          metaTotalEvaluated: 0,
         },
       },
     }));
@@ -871,9 +893,17 @@ export function App() {
       activePortfolio.weights,
       false,
       0,
-      breadth
+      breadth,
+      { metaWeights: activePortfolio.metaWeights }
     );
-  }, [inspectedTicker, activeDecision, currentStrategyConfig, activePortfolio.weights, breadth]);
+  }, [
+    inspectedTicker,
+    activeDecision,
+    currentStrategyConfig,
+    activePortfolio.weights,
+    activePortfolio.metaWeights,
+    breadth,
+  ]);
 
   const inspectedWfoCheck = useMemo(() => {
     if (!inspectedTicker) return null;
@@ -1519,10 +1549,11 @@ export function App() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500 dark:text-slate-400">20-Bar Corr to SPY</div>
-                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5">
-                        {breadth.corrToSpy >= 0 ? '+' : ''}
-                        {breadth.corrToSpy.toFixed(2)}
+                      <div className="text-slate-500 dark:text-slate-400">SPY Corr · β · Residual</div>
+                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+                        r={breadth.corrToSpy.toFixed(2)} · β={breadth.betaToSpy.toFixed(2)} ·{' '}
+                        {breadth.residualZScore20 >= 0 ? '+' : ''}
+                        {breadth.residualZScore20.toFixed(2)}σ
                       </div>
                     </div>
                   </div>
@@ -1582,6 +1613,24 @@ export function App() {
                           />
                         </div>
                       </div>
+
+                      {displayedDecision.metaPassProb !== undefined && (
+                        <div className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800/80">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            Triple-Barrier Meta-Label
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              displayedDecision.metaVetoed
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {(displayedDecision.metaPassProb * 100).toFixed(0)}%{' '}
+                            {displayedDecision.metaVetoed ? 'VETOED' : 'APPROVED'}
+                          </span>
+                        </div>
+                      )}
 
                       <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                         {displayedDecision.rationale}
@@ -1936,6 +1985,10 @@ export function App() {
               strategyConfig={currentStrategyConfig}
               weights={activePortfolio.weights}
               weightUpdates={activePortfolio.weightUpdates}
+              metaWeights={activePortfolio.metaWeights}
+              metaUpdates={activePortfolio.metaUpdates}
+              metaTruePositives={activePortfolio.metaTruePositives}
+              metaTotalEvaluated={activePortfolio.metaTotalEvaluated}
               onSelectStrategy={handleSelectStrategy}
               onUpdateConfig={handleUpdateStrategyConfig}
               onResetWeights={handleResetWeights}

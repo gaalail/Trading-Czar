@@ -25,8 +25,10 @@ import {
 } from '../src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from '../src/engine/risk';
 import {
+  adaptMetaWeights,
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
+  DEFAULT_META_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateModel,
   STRATEGIES,
@@ -80,8 +82,14 @@ describe('Layer Separation & Research Integrity', () => {
     const spyBreadth = computeMarketBreadth(market, 'SPY');
     expect(spyBreadth.advancingCount + spyBreadth.decliningCount).toBe(SYMBOL_LIST.length);
     expect(spyBreadth.corrToSpy).toBeCloseTo(1, 5);
+    expect(spyBreadth.betaToSpy).toBeCloseTo(1, 5);
+    expect(spyBreadth.residualZScore20).toBe(0);
     expect(spyBreadth.aboveEma21Pct).toBeGreaterThanOrEqual(0);
     expect(spyBreadth.aboveEma21Pct).toBeLessThanOrEqual(100);
+
+    const nvdaBreadth = computeMarketBreadth(market, 'NVDA');
+    expect(Number.isFinite(nvdaBreadth.betaToSpy)).toBe(true);
+    expect(Number.isFinite(nvdaBreadth.residualZScore20)).toBe(true);
   });
 
   it('Sample stress-test scenarios generate 240 valid bars for each regime', () => {
@@ -215,6 +223,8 @@ describe('Layer Separation & Research Integrity', () => {
         aboveEma21Pct: 16.7,
         meanRsi14: 38,
         corrToSpy: 0.72,
+        betaToSpy: 1.25,
+        residualZScore20: -0.9,
         dominantRegime: 'Mean Reverting',
       }
     );
@@ -346,5 +356,112 @@ describe('Layer Separation & Research Integrity', () => {
     expect(stepped.decisions.NVDA.action).toBe('SELL');
     expect(stepped.decisions.NVDA.rationale).toContain('Pre-close flatten');
     expect(stepped.portfolio.positions.NVDA.quantity).toBe(0);
+  });
+
+  it('Beta-Residual Z-score is strictly causal and Triple-Barrier Meta-Labeler vetoes low-quality BUY setups without impairing protective exits', () => {
+    const marketPrefix = {} as Record<SymbolId, Candle[]>;
+    const marketFull = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 80, 909);
+      const enriched = enrichMarketIntelligence(rawCandles);
+      marketPrefix[profile.id] = enriched.slice(0, 50);
+      // Perturb future bars after index 49 to prove zero look-ahead leakage
+      const perturbed = enriched.map((bar, idx) =>
+        idx >= 50 ? { ...bar, close: bar.close * 1.45 } : bar
+      );
+      marketFull[profile.id] = perturbed;
+    }
+
+    const b1 = computeMarketBreadth(marketPrefix, 'TSLA');
+    const b2 = computeMarketBreadth(
+      Object.fromEntries(
+        SYMBOL_LIST.map((p) => [p.id, marketFull[p.id].slice(0, 50)])
+      ) as Record<SymbolId, Candle[]>,
+      'TSLA'
+    );
+    expect(b1.betaToSpy).toBeCloseTo(b2.betaToSpy, 10);
+    expect(b1.residualZScore20).toBeCloseTo(b2.residualZScore20, 10);
+
+    // Construct an aggressive primary BUY setup, then test strict Meta-Labeler veto vs protective exit
+    const baseCfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.52,
+      useMetaLabeling: true,
+      metaThreshold: 0.99, // Guarantee veto on BUY
+      maxHoldingBars: 10,
+    };
+    const bullishCandles = marketPrefix.NVDA.map((c, idx, arr) =>
+      idx === arr.length - 1
+        ? {
+            ...c,
+            ema9: c.ema21 * 1.03,
+            macdHist: c.atr14 * 2.0,
+            rsi14: 66,
+            zScore20: -1.4,
+            volumeZ: 1.8,
+            close: c.open * 1.02,
+          }
+        : c
+    );
+
+    const vetoedBuy = evaluateModel(
+      'NVDA',
+      bullishCandles,
+      baseCfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      b1,
+      { metaWeights: DEFAULT_META_WEIGHTS }
+    );
+    expect(vetoedBuy.action).toBe('HOLD');
+    expect(vetoedBuy.metaVetoed).toBe(true);
+    expect(typeof vetoedBuy.metaPassProb).toBe('number');
+
+    // Protective stop-loss & vertical time barrier SELLs must NEVER be vetoed
+    const stopExit = evaluateModel(
+      'NVDA',
+      bullishCandles,
+      baseCfg,
+      DEFAULT_WEIGHTS,
+      true,
+      -0.12,
+      b1,
+      { metaWeights: DEFAULT_META_WEIGHTS, barsHeld: 2 }
+    );
+    expect(stopExit.action).toBe('SELL');
+
+    const timeBarrierExit = evaluateModel(
+      'NVDA',
+      bullishCandles,
+      baseCfg,
+      DEFAULT_WEIGHTS,
+      true,
+      0.005,
+      b1,
+      { metaWeights: DEFAULT_META_WEIGHTS, barsHeld: 10 }
+    );
+    expect(timeBarrierExit.action).toBe('SELL');
+    expect(timeBarrierExit.rationale).toContain('vertical horizon');
+
+    // Verify causal Meta-Label weight adaptation reinforces winning entry features
+    const updatedMeta = adaptMetaWeights(
+      DEFAULT_META_WEIGHTS,
+      {
+        emaSpread: 1.2,
+        rsiCentered: -0.2,
+        macdNorm: 0.9,
+        zScore20: -1.1,
+        volAligned: 0.8,
+        adx14: 32,
+        vwapDistPct: 0.3,
+        breadthSupport: 0.6,
+        residualZScore20: -1.4,
+        primaryConfidence: 0.72,
+      },
+      1,
+      0.15
+    );
+    expect(updatedMeta.primaryConviction).not.toBe(DEFAULT_META_WEIGHTS.primaryConviction);
   });
 });

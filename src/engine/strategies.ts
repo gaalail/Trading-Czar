@@ -3,6 +3,7 @@ import type {
   Candle,
   EntryFeatureSnapshot,
   FeatureContribution,
+  MetaLabelWeights,
   ModelDecision,
   SignalAction,
   StrategyConfig,
@@ -19,13 +20,23 @@ export const DEFAULT_WEIGHTS: StrategyWeights = {
   bias: 0.05,
 };
 
+export const DEFAULT_META_WEIGHTS: MetaLabelWeights = {
+  primaryConviction: 0.95,
+  trendRegimeFit: 0.45,
+  vwapFairness: 0.35,
+  breadthAlignment: 0.4,
+  residualSpread: 0.3,
+  volatilityPenalty: -0.35,
+  bias: -0.15,
+};
+
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.3.0',
+    version: '1.4.0',
     name: 'Momentum Perceptron',
     summary:
-      'Online logistic neural scorer combining EMA slope, RSI momentum, MACD acceleration, VWAP anchor, and ADX trend gating.',
+      'Online logistic neural scorer combining EMA slope, RSI momentum, MACD acceleration, SPY beta-residual alpha, and Triple-Barrier meta-labeling.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
     stopLossPct: 0.032,
@@ -37,13 +48,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useTimeOfDayFilter: true,
     useVwapAnchor: true,
     useAdxRegimeGate: true,
+    useBetaResidualSpread: true,
+    useMetaLabeling: true,
+    metaThreshold: 0.52,
+    maxHoldingBars: 16,
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.3.0',
+    version: '1.4.0',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Statistical arbitrage engine targeting 20-bar and VWAP extremes while filtering runaway ADX trends via RSI and session scaling.',
+      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations while filtering low-precision setups via meta-labeling.',
     confidenceThreshold: 0.64,
     maxPositionPct: 0.25,
     stopLossPct: 0.025,
@@ -55,13 +70,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useTimeOfDayFilter: true,
     useVwapAnchor: true,
     useAdxRegimeGate: true,
+    useBetaResidualSpread: true,
+    useMetaLabeling: true,
+    metaThreshold: 0.52,
+    maxHoldingBars: 16,
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.3.0',
+    version: '1.4.0',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility and ADX(14) trend strength to blend breakout momentum and VWAP/Z-Score reversion across market regimes.',
+      'Combines ATR volatility, ADX(14), SPY beta-residual spread, and Triple-Barrier meta-labeling across market regimes.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.03,
@@ -73,6 +92,10 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useTimeOfDayFilter: true,
     useVwapAnchor: true,
     useAdxRegimeGate: true,
+    useBetaResidualSpread: true,
+    useMetaLabeling: true,
+    metaThreshold: 0.52,
+    maxHoldingBars: 16,
   },
 };
 
@@ -80,6 +103,10 @@ export const STRATEGY_LIST: StrategyConfig[] = Object.values(STRATEGIES);
 
 function sigmoid(x: number): number {
   return 1 / (1 + Math.exp(-Math.max(-10, Math.min(10, x))));
+}
+
+function clampValue(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 export function computeAtrScaledRiskGuards(
@@ -105,7 +132,11 @@ export function computeAtrScaledRiskGuards(
   };
 }
 
-export function extractModelFeatures(candles: Candle[]): EntryFeatureSnapshot {
+export function extractModelFeatures(
+  candles: Candle[],
+  breadth?: MarketBreadthSnapshot,
+  primaryConfidence?: number
+): EntryFeatureSnapshot {
   const current = candles[candles.length - 1];
   const prev = candles[Math.max(0, candles.length - 2)];
   const emaSpread = ((current.ema9 - current.ema21) / Math.max(0.01, current.ema21)) * 100;
@@ -125,7 +156,51 @@ export function extractModelFeatures(candles: Candle[]): EntryFeatureSnapshot {
     volAligned,
     vwapDistPct: current.vwapDistancePct,
     adx14: current.adx14,
+    betaToSpy: breadth?.betaToSpy,
+    residualZScore20: breadth?.residualZScore20,
+    breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
+    primaryConfidence,
   };
+}
+
+export interface MetaFeatureVector {
+  primaryConviction: number;
+  trendRegimeFit: number;
+  vwapFairness: number;
+  breadthAlignment: number;
+  residualSpread: number;
+  volatilityPenalty: number;
+}
+
+export function extractMetaFeatures(
+  candle: Candle,
+  primaryConfidence: number,
+  breadth?: MarketBreadthSnapshot
+): MetaFeatureVector {
+  const atrPct = (candle.atr14 / Math.max(0.01, candle.close)) * 100;
+  return {
+    primaryConviction: clampValue((primaryConfidence - 0.5) * 2, 0, 1),
+    trendRegimeFit: clampValue((candle.adx14 - 20) / 15, -1, 1.5),
+    vwapFairness: clampValue(-Math.abs(candle.vwapDistancePct) / 2.5 + 0.4, -1, 0.6),
+    breadthAlignment: breadth ? clampValue((breadth.aboveEma21Pct - 50) / 50, -1, 1) : 0,
+    residualSpread: breadth ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.5, 1.5) : 0,
+    volatilityPenalty: clampValue(atrPct - 1.2, 0, 2),
+  };
+}
+
+export function evaluateMetaProbability(
+  metaWeights: MetaLabelWeights,
+  metaFeatures: MetaFeatureVector
+): number {
+  const logit =
+    metaWeights.primaryConviction * metaFeatures.primaryConviction +
+    metaWeights.trendRegimeFit * metaFeatures.trendRegimeFit +
+    metaWeights.vwapFairness * metaFeatures.vwapFairness +
+    metaWeights.breadthAlignment * metaFeatures.breadthAlignment +
+    metaWeights.residualSpread * metaFeatures.residualSpread +
+    metaWeights.volatilityPenalty * metaFeatures.volatilityPenalty +
+    metaWeights.bias;
+  return sigmoid(logit);
 }
 
 export function evaluateModel(
@@ -135,11 +210,16 @@ export function evaluateModel(
   weights: StrategyWeights,
   hasOpenPosition: boolean,
   unrealizedPnlPct: number,
-  breadth?: MarketBreadthSnapshot
+  breadth?: MarketBreadthSnapshot,
+  metaContext?: {
+    metaWeights?: MetaLabelWeights;
+    barsHeld?: number;
+  }
 ): ModelDecision {
   const current = candles[candles.length - 1];
   const guards = computeAtrScaledRiskGuards(current, config);
 
+  // Triple-Barrier 1: Lower Stop-Loss Barrier (never vetoed)
   if (hasOpenPosition && unrealizedPnlPct <= -guards.stopLossPct) {
     return {
       symbol,
@@ -155,6 +235,7 @@ export function evaluateModel(
     };
   }
 
+  // Triple-Barrier 2: Upper Take-Profit Barrier (never vetoed)
   if (hasOpenPosition && unrealizedPnlPct >= guards.takeProfitPct) {
     return {
       symbol,
@@ -170,7 +251,30 @@ export function evaluateModel(
     };
   }
 
-  const features = extractModelFeatures(candles);
+  // Triple-Barrier 3: Vertical Time-Horizon Barrier
+  const barsHeld = metaContext?.barsHeld;
+  if (
+    hasOpenPosition &&
+    config.useMetaLabeling &&
+    config.maxHoldingBars > 0 &&
+    typeof barsHeld === 'number' &&
+    barsHeld >= config.maxHoldingBars
+  ) {
+    return {
+      symbol,
+      candleIndex: current.index,
+      timestamp: current.timestamp,
+      action: 'SELL',
+      confidence: 0.88,
+      score: -1.8,
+      rationale: `Triple-Barrier vertical horizon (${barsHeld}/${config.maxHoldingBars} bars) reached; closing to lock outcome label.`,
+      contributions: [
+        { label: 'Time Barrier', rawValue: `${barsHeld}/${config.maxHoldingBars}b`, contribution: -1.8 },
+      ],
+    };
+  }
+
+  const features = extractModelFeatures(candles, breadth);
   const { emaSpread, rsiCentered, macdNorm, zScore20, volAligned } = features;
   const zNeg = -zScore20 / 2;
 
@@ -242,15 +346,25 @@ export function evaluateModel(
       vwapDelta = -vwapZ * 0.32 * revertScale;
     } else {
       if (current.vwapDistancePct > 2.2) {
-        vwapDelta = -0.3; // Penalize chasing far above institutional VWAP
+        vwapDelta = -0.3;
       } else if (current.vwapDistancePct >= 0) {
-        vwapDelta = 0.22; // Healthy support above session VWAP
+        vwapDelta = 0.22;
       } else if (current.vwapDistancePct <= -1.5) {
         vwapDelta = -0.15;
       } else {
         vwapDelta = 0.05;
       }
     }
+  }
+
+  // Cross-Asset SPY Beta-Residual Mean Reversion (market-neutral idiosyncratic dislocation)
+  let residualDelta = 0;
+  const residualZ = breadth?.residualZScore20 ?? 0;
+  const betaToSpy = breadth?.betaToSpy ?? 1;
+  if (config.useBetaResidualSpread && breadth && symbol !== 'SPY' && !hasOpenPosition) {
+    const coeff =
+      config.id === 'mean-reversion' ? 0.42 : config.id === 'regime-ensemble' ? 0.28 : 0.22;
+    residualDelta = clampValue(-residualZ * coeff * revertScale, -0.85, 0.85);
   }
 
   let rawScore = 0;
@@ -273,7 +387,8 @@ export function evaluateModel(
       breadthDelta +
       corrPenalty +
       vwapDelta +
-      adxDelta;
+      adxDelta +
+      residualDelta;
     contributions = [
       { label: 'EMA 9/21 Spread', rawValue: `${emaSpread >= 0 ? '+' : ''}${emaSpread.toFixed(2)}%`, contribution: cEma },
       { label: 'RSI(14) Momentum', rawValue: current.rsi14.toFixed(1), contribution: cRsi },
@@ -285,7 +400,7 @@ export function evaluateModel(
     const cZ = -zScore20 * 1.25 * revertScale;
     const cRsi = rsiCentered * 1.1 * revertScale;
     const cTrendFilter = -Math.abs(emaSpread) * 0.15 * trendScale;
-    rawScore = cZ + cRsi + cTrendFilter + breadthDelta + corrPenalty + vwapDelta + adxDelta;
+    rawScore = cZ + cRsi + cTrendFilter + breadthDelta + corrPenalty + vwapDelta + adxDelta + residualDelta;
     contributions = [
       { label: '20-Bar Z-Score', rawValue: zScore20.toFixed(2), contribution: cZ },
       { label: 'RSI Reversal', rawValue: current.rsi14.toFixed(1), contribution: cRsi },
@@ -305,7 +420,8 @@ export function evaluateModel(
       breadthDelta +
       corrPenalty +
       vwapDelta +
-      adxDelta;
+      adxDelta +
+      residualDelta;
     contributions = [
       { label: 'Regime Mode', rawValue: isTrending ? 'Trend Bias' : 'Mean Revert', contribution: isTrending ? trendScore * 0.78 : revertScore * 0.72 },
       { label: 'EMA 9/21 Spread', rawValue: `${emaSpread.toFixed(2)}%`, contribution: emaSpread * 0.6 * trendScale },
@@ -327,6 +443,14 @@ export function evaluateModel(
       label: 'ADX(14) Trend Gate',
       rawValue: `${current.adx14.toFixed(1)} (${adxLabel})`,
       contribution: adxDelta,
+    });
+  }
+
+  if (config.useBetaResidualSpread && breadth && symbol !== 'SPY' && !hasOpenPosition) {
+    contributions.push({
+      label: 'SPY Beta-Residual',
+      rawValue: `β=${betaToSpy.toFixed(2)} (${residualZ >= 0 ? '+' : ''}${residualZ.toFixed(2)}σ)`,
+      contribution: residualDelta,
     });
   }
 
@@ -363,11 +487,39 @@ export function evaluateModel(
   let action: SignalAction = 'HOLD';
   let confidence = Math.max(buyProb, sellProb);
   let rationale = 'Signal conviction below execution threshold; holding current allocation.';
+  let metaPassProb: number | undefined;
+  let metaVetoed: boolean | undefined;
 
   if (buyProb >= effectiveEntryThreshold && !hasOpenPosition) {
     action = 'BUY';
     confidence = buyProb;
     rationale = `Bullish composite score (+${rawScore.toFixed(2)}) cleared ${(effectiveEntryThreshold * 100).toFixed(0)}% gate in ${current.regime} (${current.sessionWindow}).`;
+
+    if (config.useMetaLabeling) {
+      const metaWeights = metaContext?.metaWeights ?? DEFAULT_META_WEIGHTS;
+      const metaFeatures = extractMetaFeatures(current, buyProb, breadth);
+      metaPassProb = evaluateMetaProbability(metaWeights, metaFeatures);
+
+      if (metaPassProb < config.metaThreshold) {
+        action = 'HOLD';
+        metaVetoed = true;
+        confidence = metaPassProb;
+        contributions.push({
+          label: 'Triple-Barrier Meta',
+          rawValue: `P=${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}%`,
+          contribution: -(config.metaThreshold - metaPassProb) * 2,
+        });
+        rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}% precision gate).`;
+      } else {
+        metaVetoed = false;
+        contributions.push({
+          label: 'Triple-Barrier Meta',
+          rawValue: `P=${(metaPassProb * 100).toFixed(0)}% PASS`,
+          contribution: (metaPassProb - 0.5) * 0.8,
+        });
+        rationale = `Bullish primary (+${rawScore.toFixed(2)}) & Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob) approved in ${current.regime}.`;
+      }
+    }
   } else if (sellProb >= config.confidenceThreshold && hasOpenPosition) {
     action = 'SELL';
     confidence = sellProb;
@@ -385,6 +537,8 @@ export function evaluateModel(
     score: rawScore,
     rationale,
     contributions,
+    metaPassProb,
+    metaVetoed,
   };
 }
 
@@ -408,5 +562,50 @@ export function adaptPerceptronWeights(
     zScore: clamp(weights.zScore - learningRate * reward * Math.sign(features.zScore20 || 1)),
     volume: clamp(weights.volume + learningRate * reward * Math.sign(features.volAligned || 1) * 0.5),
     bias: clamp(weights.bias + learningRate * reward * 0.25),
+  };
+}
+
+/**
+ * Causal Online Triple-Barrier Meta-Label Updater:
+ * Trains the secondary precision filter purely from resolved round-trip outcomes:
+ * label = 1 (Upper Take-Profit / profitable exit before Stop-Loss or Vertical Time Barrier)
+ * label = 0 (Lower Stop-Loss / Time-Horizon / losing exit)
+ */
+export function adaptMetaWeights(
+  metaWeights: MetaLabelWeights,
+  entrySnapshotOrCandles: EntryFeatureSnapshot | Candle[],
+  tripleBarrierLabel: 0 | 1,
+  learningRate: number
+): MetaLabelWeights {
+  let metaFeatures: MetaFeatureVector;
+  if (Array.isArray(entrySnapshotOrCandles)) {
+    const last = entrySnapshotOrCandles[entrySnapshotOrCandles.length - 1];
+    metaFeatures = extractMetaFeatures(last, 0.65);
+  } else {
+    const s = entrySnapshotOrCandles;
+    const syntheticAtrPct = 1.2;
+    metaFeatures = {
+      primaryConviction: clampValue(((s.primaryConfidence ?? 0.65) - 0.5) * 2, 0, 1),
+      trendRegimeFit: clampValue(((s.adx14 ?? 20) - 20) / 15, -1, 1.5),
+      vwapFairness: clampValue(-Math.abs(s.vwapDistPct ?? 0) / 2.5 + 0.4, -1, 0.6),
+      breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
+      residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.5, 1.5),
+      volatilityPenalty: clampValue(syntheticAtrPct - 1.2, 0, 2),
+    };
+  }
+
+  const pred = evaluateMetaProbability(metaWeights, metaFeatures);
+  const error = tripleBarrierLabel - pred;
+  const decay = 0.995;
+  const clamp = (v: number) => Number(Math.max(-2.5, Math.min(2.5, v)).toFixed(3));
+
+  return {
+    primaryConviction: clamp(metaWeights.primaryConviction * decay + learningRate * error * metaFeatures.primaryConviction),
+    trendRegimeFit: clamp(metaWeights.trendRegimeFit * decay + learningRate * error * metaFeatures.trendRegimeFit),
+    vwapFairness: clamp(metaWeights.vwapFairness * decay + learningRate * error * metaFeatures.vwapFairness),
+    breadthAlignment: clamp(metaWeights.breadthAlignment * decay + learningRate * error * metaFeatures.breadthAlignment),
+    residualSpread: clamp(metaWeights.residualSpread * decay + learningRate * error * metaFeatures.residualSpread),
+    volatilityPenalty: clamp(metaWeights.volatilityPenalty * decay + learningRate * error * metaFeatures.volatilityPenalty),
+    bias: clamp(metaWeights.bias * decay + learningRate * error * 0.5),
   };
 }

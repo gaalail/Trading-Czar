@@ -59,6 +59,16 @@ export interface StrategyWeights {
   bias: number;
 }
 
+export interface MetaLabelWeights {
+  primaryConviction: number;
+  trendRegimeFit: number;
+  vwapFairness: number;
+  breadthAlignment: number;
+  residualSpread: number;
+  volatilityPenalty: number;
+  bias: number;
+}
+
 export interface StrategyConfig {
   id: StrategyId;
   version: string;
@@ -75,6 +85,10 @@ export interface StrategyConfig {
   useTimeOfDayFilter: boolean;
   useVwapAnchor: boolean;
   useAdxRegimeGate: boolean;
+  useBetaResidualSpread: boolean;
+  useMetaLabeling: boolean;
+  metaThreshold: number;
+  maxHoldingBars: number;
 }
 
 export type SignalAction = 'BUY' | 'SELL' | 'HOLD';
@@ -94,6 +108,8 @@ export interface ModelDecision {
   score: number;
   rationale: string;
   contributions: FeatureContribution[];
+  metaPassProb?: number;
+  metaVetoed?: boolean;
 }
 
 export interface EntryFeatureSnapshot {
@@ -104,6 +120,10 @@ export interface EntryFeatureSnapshot {
   volAligned: number;
   vwapDistPct?: number;
   adx14?: number;
+  betaToSpy?: number;
+  residualZScore20?: number;
+  breadthSupport?: number;
+  primaryConfidence?: number;
 }
 
 export interface Position {
@@ -183,6 +203,10 @@ export interface PortfolioState {
   benchmarkShares: Record<SymbolId, number>;
   weights: StrategyWeights;
   weightUpdates: number;
+  metaWeights: MetaLabelWeights;
+  metaUpdates: number;
+  metaTruePositives: number;
+  metaTotalEvaluated: number;
 }
 
 export interface BacktestRow {

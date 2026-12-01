@@ -1,13 +1,17 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { STRATEGY_LIST } from '../engine/strategies';
-import type { StrategyConfig, StrategyId, StrategyWeights } from '../engine/types';
+import type { MetaLabelWeights, StrategyConfig, StrategyId, StrategyWeights } from '../engine/types';
 
 interface StrategyConfigViewProps {
   activeStrategyId: StrategyId;
   strategyConfig: StrategyConfig;
   weights: StrategyWeights;
   weightUpdates: number;
+  metaWeights: MetaLabelWeights;
+  metaUpdates: number;
+  metaTruePositives: number;
+  metaTotalEvaluated: number;
   onSelectStrategy: (id: StrategyId) => void;
   onUpdateConfig: (patch: Partial<StrategyConfig>) => void;
   onResetWeights: () => void;
@@ -18,6 +22,10 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
   strategyConfig,
   weights,
   weightUpdates,
+  metaWeights,
+  metaUpdates,
+  metaTruePositives,
+  metaTotalEvaluated,
   onSelectStrategy,
   onUpdateConfig,
   onResetWeights,
@@ -30,6 +38,18 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
     { key: 'volume', label: 'Volume Impulse Weight', value: weights.volume },
     { key: 'bias', label: 'Logistic Intercept Bias', value: weights.bias },
   ];
+
+  const metaEntries: { label: string; value: number }[] = [
+    { label: 'Primary Conviction', value: metaWeights.primaryConviction },
+    { label: 'ADX Regime Fit', value: metaWeights.trendRegimeFit },
+    { label: 'VWAP Fairness', value: metaWeights.vwapFairness },
+    { label: 'Breadth Alignment', value: metaWeights.breadthAlignment },
+    { label: 'SPY Residual Spread', value: metaWeights.residualSpread },
+    { label: 'ATR Volatility Penalty', value: metaWeights.volatilityPenalty },
+  ];
+
+  const metaPrecisionPct =
+    metaTotalEvaluated > 0 ? (metaTruePositives / metaTotalEvaluated) * 100 : 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -211,6 +231,54 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
               />
             </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="meta-slider" className="font-medium text-slate-700 dark:text-slate-300">
+                  Meta-Label Precision Gate
+                </label>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {(strategyConfig.metaThreshold * 100).toFixed(0)}%
+                </span>
+              </div>
+              <input
+                id="meta-slider"
+                type="range"
+                min={45}
+                max={75}
+                step={1}
+                value={Math.round(strategyConfig.metaThreshold * 100)}
+                onChange={(e) => onUpdateConfig({ metaThreshold: Number(e.target.value) / 100 })}
+                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+              />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Minimum secondary Triple-Barrier pass probability required to allow a BUY entry.
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="horizon-slider" className="font-medium text-slate-700 dark:text-slate-300">
+                  Vertical Time Barrier
+                </label>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {strategyConfig.maxHoldingBars} Bars
+                </span>
+              </div>
+              <input
+                id="horizon-slider"
+                type="range"
+                min={6}
+                max={32}
+                step={2}
+                value={strategyConfig.maxHoldingBars}
+                onChange={(e) => onUpdateConfig({ maxHoldingBars: Number(e.target.value) })}
+                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+              />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Max holding bars before vertical barrier exit resolves and labels trade outcome.
+              </p>
+            </div>
           </div>
 
           <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-3">
@@ -335,6 +403,54 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 {strategyConfig.useAdxRegimeGate ? 'Enabled' : 'Off'}
               </button>
             </div>
+
+            <div className="flex items-center justify-between gap-4 py-1">
+              <div>
+                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Cross-Asset SPY Beta-Residual Alpha
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Trades rolling beta-neutral residual Z-score dislocations relative to SPY instead of chasing market-wide moves.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({ useBetaResidualSpread: !strategyConfig.useBetaResidualSpread })
+                }
+                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  strategyConfig.useBetaResidualSpread
+                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
+                }`}
+              >
+                {strategyConfig.useBetaResidualSpread ? 'Enabled' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-1">
+              <div>
+                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Causal Triple-Barrier Meta-Label Gate
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Secondary precision classifier trained strictly on resolved TP/SL/Time-Barrier exits to veto low-quality BUY setups.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({ useMetaLabeling: !strategyConfig.useMetaLabeling })
+                }
+                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  strategyConfig.useMetaLabeling
+                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
+                }`}
+              >
+                {strategyConfig.useMetaLabeling ? 'Enabled' : 'Off'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -395,10 +511,48 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
               );
             })}
           </div>
+
+          <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  Triple-Barrier Meta-Labeler
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {metaUpdates} barrier updates · {metaTruePositives}/{metaTotalEvaluated} TP wins (
+                  {metaPrecisionPct.toFixed(0)}%)
+                </div>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                Bias {metaWeights.bias >= 0 ? '+' : ''}
+                {metaWeights.bias.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
+              {metaEntries.map((m) => (
+                <div key={m.label} className="flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-400 truncate pr-2">
+                    {m.label}
+                  </span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      m.value >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {m.value >= 0 ? '+' : ''}
+                    {m.value.toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
 
         <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50/50 dark:bg-[#070B12]/50">
-          Weights adapt automatically after each closed AI round-trip in Momentum Perceptron mode using the saved <strong>entry-bar feature snapshot</strong> and realized trade outcome.
+          Primary &amp; Meta-Labeler weights adapt strictly causally after resolved round-trips and remain frozen during Walk-Forward Out-of-Sample evaluation.
         </div>
       </div>
     </div>

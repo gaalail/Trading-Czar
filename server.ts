@@ -73,6 +73,18 @@ function getAlpacaPaperConfig() {
   };
 }
 
+async function readUpstreamJson<T>(response: Response, label: string): Promise<T> {
+  const raw = await response.text();
+  const trimmed = raw.trim();
+  if (!trimmed) return {} as T;
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const snippet = trimmed.slice(0, 120).replace(/\s+/g, ' ');
+    throw new Error(`${label} returned non-JSON response (HTTP ${response.status}): ${snippet}`);
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '256kb' }));
@@ -128,12 +140,12 @@ async function startServer() {
           error: `Alpaca account check failed (${response.status}): ${text.slice(0, 160)}`,
         });
       }
-      const account = (await response.json()) as {
+      const account = await readUpstreamJson<{
         status?: string;
         equity?: string;
         buying_power?: string;
         cash?: string;
-      };
+      }>(response, 'Alpaca account API');
       return res.json({
         connected: true,
         paperOnlyLocked: true,
@@ -168,9 +180,9 @@ async function startServer() {
       const text = await response.text();
       throw new Error(`Alpaca market data error (${response.status}) for ${symbol}: ${text.slice(0, 160)}`);
     }
-    const payload = (await response.json()) as {
+    const payload = await readUpstreamJson<{
       bars?: Array<{ t: string; o: number; h: number; l: number; c: number; v: number }>;
-    };
+    }>(response, `Alpaca bars (${symbol})`);
     const rawBars = (payload.bars ?? []).slice().reverse();
     return rawBars.map((b, idx) => {
       const d = new Date(b.t);
@@ -344,9 +356,9 @@ async function startServer() {
       let screenerLiveCount = 0;
 
       if (activesRes.ok) {
-        const activesData = (await activesRes.json()) as {
+        const activesData = await readUpstreamJson<{
           most_actives?: Array<{ symbol?: string }>;
-        };
+        }>(activesRes, 'Alpaca most-actives API');
         for (const item of (activesData.most_actives ?? []).slice(0, 15)) {
           if (item.symbol) {
             addSource(item.symbol, 'Most Active');
@@ -356,10 +368,10 @@ async function startServer() {
       }
 
       if (moversRes.ok) {
-        const moversData = (await moversRes.json()) as {
+        const moversData = await readUpstreamJson<{
           gainers?: Array<{ symbol?: string }>;
           losers?: Array<{ symbol?: string }>;
-        };
+        }>(moversRes, 'Alpaca movers API');
         for (const item of (moversData.gainers ?? []).slice(0, 12)) {
           if (item.symbol) {
             addSource(item.symbol, 'Top Gainer');
@@ -402,14 +414,16 @@ async function startServer() {
         throw new Error(`Alpaca snapshots error (${snapRes.status}): ${text.slice(0, 160)}`);
       }
 
-      const snapshots = (await snapRes.json()) as Record<
-        string,
-        {
-          latestTrade?: { p?: number };
-          dailyBar?: { o?: number; h?: number; l?: number; c?: number; v?: number };
-          prevDailyBar?: { c?: number; v?: number };
-        }
-      >;
+      const snapshots = await readUpstreamJson<
+        Record<
+          string,
+          {
+            latestTrade?: { p?: number };
+            dailyBar?: { o?: number; h?: number; l?: number; c?: number; v?: number };
+            prevDailyBar?: { c?: number; v?: number };
+          }
+        >
+      >(snapRes, 'Alpaca snapshots API');
 
       const movers = candidateSymbols
         .map((symbol) => {
@@ -527,7 +541,7 @@ async function startServer() {
         }),
       });
 
-      const data = await response.json();
+      const data = await readUpstreamJson<Record<string, unknown>>(response, 'Alpaca paper order API');
       if (!response.ok) {
         return res.status(response.status).json({ error: data });
       }
@@ -592,6 +606,25 @@ async function startServer() {
     return res.json({ deleted: id });
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (req.path.startsWith('/api')) {
+        const msg = err instanceof Error ? err.message : 'Unexpected server error.';
+        return res.status(500).json({ error: msg });
+      }
+      return next(err);
+    }
+  );
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -603,7 +636,7 @@ async function startServer() {
     const distPath = path.join(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
+      app.get('/{*splat}', (_req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }

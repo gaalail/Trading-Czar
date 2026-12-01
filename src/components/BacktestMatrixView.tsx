@@ -6,6 +6,7 @@ import {
   SYMBOL_LIST,
   type SampleScenarioId,
 } from '../engine/data/marketData';
+import { parseJsonResponse } from '../lib/safeJson';
 import {
   runPortfolioWalkForward,
   runWalkForwardMatrix,
@@ -33,6 +34,8 @@ interface BacktestMatrixViewProps {
       | 'useTimeOfDayFilter'
       | 'useVwapAnchor'
       | 'useAdxRegimeGate'
+      | 'useBetaResidualSpread'
+      | 'useMetaLabeling'
   ) => void;
   onSelectStrategyAndSymbol: (strategyId: StrategyId, symbol: BacktestRow['symbol']) => void;
   onSaveExperiment: (row: BacktestRow) => void;
@@ -175,11 +178,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       const resp = await fetch(
         `/api/alpaca/bars?symbol=${encodeURIComponent(csvTargetSymbol)}&limit=${horizonBars}`
       );
-      const data = (await resp.json()) as {
+      const data = await parseJsonResponse<{
         bars?: RawCandle[];
         fingerprint?: string;
         error?: string;
-      };
+      }>(resp, 'Alpaca Bars API');
       if (!resp.ok || !data.bars || data.bars.length < 60) {
         throw new Error(data.error || 'Insufficient historical bars returned from Alpaca.');
       }
@@ -381,6 +384,8 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 { key: 'useTimeOfDayFilter', label: 'Time-of-Day' },
                 { key: 'useVwapAnchor', label: 'VWAP Anchor' },
                 { key: 'useAdxRegimeGate', label: 'ADX Gate' },
+                { key: 'useBetaResidualSpread', label: 'Beta-Residual' },
+                { key: 'useMetaLabeling', label: 'Meta-Label' },
               ] as const
             ).map((item) => {
               const allOn = Object.values(strategyConfigs).every((c) => c[item.key]);
