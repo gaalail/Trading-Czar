@@ -352,16 +352,23 @@ export function App() {
             };
           }
 
-          const hasChanged = SYMBOL_LIST.some((profile) => {
+          const isNewBar = SYMBOL_LIST.some((profile) => {
             const prevLast = prev.candlesBySymbol[profile.id]?.[prev.candlesBySymbol[profile.id].length - 1];
             const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
-            return (
-              !prevLast ||
-              prevLast.timestamp !== nextLast.timestamp ||
-              prevLast.close !== nextLast.close ||
-              prevLast.volume !== nextLast.volume
-            );
+            return !prevLast || prevLast.timestamp !== nextLast.timestamp;
           });
+
+          const hasChanged =
+            isNewBar ||
+            SYMBOL_LIST.some((profile) => {
+              const prevLast = prev.candlesBySymbol[profile.id]?.[prev.candlesBySymbol[profile.id].length - 1];
+              const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
+              return (
+                !prevLast ||
+                prevLast.close !== nextLast.close ||
+                prevLast.volume !== nextLast.volume
+              );
+            });
 
           if (!hasChanged && !forceStep) {
             return prev;
@@ -376,7 +383,8 @@ export function App() {
               nextCandles,
               cfg,
               autoExecuteAI,
-              riskLimits
+              riskLimits,
+              { entriesEnabled: forceStep || isNewBar }
             );
             nextSleeves[strat.id] = markToMarketAndRecord(
               stepped.portfolio,

@@ -518,4 +518,74 @@ describe('Layer Separation & Research Integrity', () => {
     expect(shortDisc.horizonBars).toBe(30);
     expect(Number.isFinite(shortDisc.outOfSampleReturnPct)).toBe(true);
   });
+
+  it('Computes unpinned SPY beta-residual Z-score, enforces 09:30 opening stabilization, and records same-bar equity in-place', () => {
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 40, 1212);
+      market[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+
+    // Create a sharp idiosyncratic drop at the end of NVDA vs flat/steady SPY
+    const laggedNvda = market.NVDA.map((c, idx) =>
+      idx >= market.NVDA.length - 4 ? { ...c, close: c.close * (1 - 0.03 * (idx - (market.NVDA.length - 5))) } : c
+    );
+    const laggedBreadth = computeMarketBreadth({ ...market, NVDA: laggedNvda }, 'NVDA');
+    expect(laggedBreadth.residualZScore20).toBeLessThan(-0.8);
+
+    const spikedNvda = market.NVDA.map((c, idx) =>
+      idx >= market.NVDA.length - 4 ? { ...c, close: c.close * (1 + 0.03 * (idx - (market.NVDA.length - 5))) } : c
+    );
+    const spikedBreadth = computeMarketBreadth({ ...market, NVDA: spikedNvda }, 'NVDA');
+    expect(spikedBreadth.residualZScore20).toBeGreaterThan(0.8);
+
+    // 09:30 ET opening-bell stabilization blocks new BUY entries on the opening gap bar
+    const openGapCandles = market.NVDA.map((c, idx, arr) =>
+      idx === arr.length - 1
+        ? {
+            ...c,
+            timestamp: '12-02 09:30',
+            isRegularHours: true,
+            ema9: c.ema21 * 1.03,
+            macdHist: c.atr14 * 2,
+            rsi14: 66,
+            zScore20: -1.3,
+            volumeZ: 1.5,
+            close: c.open * 1.02,
+          }
+        : c
+    );
+    const openDecision = evaluateModel(
+      'NVDA',
+      openGapCandles,
+      { ...STRATEGIES['neural-perceptron'], useMetaLabeling: false, useTimeOfDayFilter: true },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(openDecision.action).toBe('HOLD');
+    expect(openDecision.rationale).toContain('Opening-bell stabilization');
+
+    // In-place equityCurve recording for repeated live 15s ticks inside the same bar timestamp
+    let portfolio = createInitialPortfolio('neural-perceptron', 100000, market);
+    const lenAfterInit = portfolio.equityCurve.length;
+    portfolio = markToMarketAndRecord(portfolio, market, 'NVDA');
+    expect(portfolio.equityCurve.length).toBe(lenAfterInit);
+
+    // Intrabar entriesEnabled: false skips BUYs while allowing SELL exits
+    portfolio.positions.SPY.quantity = 10;
+    portfolio.positions.SPY.avgEntryPrice = market.SPY[market.SPY.length - 1].close;
+    const lateSpy = { ...market.SPY[market.SPY.length - 1], timestamp: '12-02 15:45', isRegularHours: true };
+    const intrabarMarket = { ...market, SPY: [...market.SPY.slice(0, -1), lateSpy] };
+    const stepped = stepAISignals(
+      portfolio,
+      intrabarMarket,
+      STRATEGIES['neural-perceptron'],
+      true,
+      { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: true },
+      { entriesEnabled: false }
+    );
+    expect(stepped.portfolio.positions.SPY.quantity).toBe(0);
+    expect(stepped.portfolio.trades.some((t) => t.side === 'BUY')).toBe(false);
+  });
 });

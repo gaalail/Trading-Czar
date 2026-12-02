@@ -165,10 +165,10 @@ export function executeOrder(
     quantity = currentPos.quantity;
   }
 
-  // Spread + square-root market impact model scaled by bar participation
+  // Spread (~1 bps half-spread) + square-root market impact model scaled by bar participation
   const participation = latest.volume > 0 ? quantity / latest.volume : 0;
   const impactBps = Number(
-    (config.feeBps * 0.4 + Math.sqrt(Math.max(0, participation)) * 35).toFixed(2)
+    (1.0 + Math.sqrt(Math.max(0, participation)) * 35).toFixed(2)
   );
   const slippageMult =
     side === 'BUY' ? 1 + impactBps / 10000 : 1 - impactBps / 10000;
@@ -305,7 +305,8 @@ export function executeOrder(
           portfolio.metaWeights,
           currentPos.entryFeatures ?? candles,
           tripleBarrierLabel,
-          Math.max(0.05, config.learningRate)
+          Math.max(0.05, config.learningRate),
+          realized
         )
       : portfolio.metaWeights;
 
@@ -385,21 +386,26 @@ export function markToMarketAndRecord(
   const drawdownPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
   const maxDrawdownPct = Math.max(portfolio.maxDrawdownPct, drawdownPct);
   const activeCandle = marketBySymbol[activeSymbol][marketBySymbol[activeSymbol].length - 1];
+  const nextPoint = {
+    index: activeCandle.index,
+    timestamp: activeCandle.timestamp,
+    equity: Number(equity.toFixed(2)),
+    benchmarkEquity: Number(benchmarkEquity.toFixed(2)),
+    drawdownPct: Number(drawdownPct.toFixed(2)),
+  };
+
+  const prevCurve = portfolio.equityCurve;
+  const sameBarUpdate =
+    prevCurve.length > 0 && prevCurve[prevCurve.length - 1].timestamp === activeCandle.timestamp;
+  const nextCurve = sameBarUpdate
+    ? [...prevCurve.slice(0, -1), nextPoint]
+    : [...prevCurve.slice(-399), nextPoint];
 
   return {
     ...nextPortfolio,
     peakEquity,
     maxDrawdownPct,
-    equityCurve: [
-      ...portfolio.equityCurve.slice(-199),
-      {
-        index: activeCandle.index,
-        timestamp: activeCandle.timestamp,
-        equity: Number(equity.toFixed(2)),
-        benchmarkEquity: Number(benchmarkEquity.toFixed(2)),
-        drawdownPct: Number(drawdownPct.toFixed(2)),
-      },
-    ],
+    equityCurve: nextCurve,
   };
 }
 
@@ -424,12 +430,15 @@ export function stepAISignals(
   marketBySymbol: Record<SymbolId, Candle[]>,
   config: StrategyConfig,
   autoExecute: boolean,
-  limits: RiskLimits = DEFAULT_RISK_LIMITS
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  options?: { entriesEnabled?: boolean }
 ): { portfolio: PortfolioState; decisions: Record<SymbolId, ModelDecision> } {
+  const entriesEnabled = options?.entriesEnabled !== false;
   let nextPortfolio = portfolio;
   const decisions = {} as Record<SymbolId, ModelDecision>;
 
-  for (const profile of SYMBOL_LIST) {
+  // Phase 1: Evaluate all symbols cross-sectionally before allocating capital
+  const evaluated = SYMBOL_LIST.map((profile) => {
     const candles = marketBySymbol[profile.id];
     const latestBar = candles[candles.length - 1];
     const pos = nextPortfolio.positions[profile.id];
@@ -465,20 +474,51 @@ export function stepAISignals(
     }
 
     decisions[profile.id] = decision;
+    return { symbol: profile.id, candles, decision };
+  });
 
-    if (autoExecute && decision.action !== 'HOLD') {
-      nextPortfolio = executeOrder(
-        nextPortfolio,
-        profile.id,
-        decision.action,
-        candles,
-        marketBySymbol,
-        config,
-        'AI',
-        decision.confidence,
-        decision.rationale,
-        limits
-      );
+  if (autoExecute) {
+    // Phase 2: Execute all protective/signal SELL exits first to free cash & correlation headroom
+    for (const item of evaluated) {
+      if (item.decision.action === 'SELL') {
+        nextPortfolio = executeOrder(
+          nextPortfolio,
+          item.symbol,
+          'SELL',
+          item.candles,
+          marketBySymbol,
+          config,
+          'AI',
+          item.decision.confidence,
+          item.decision.rationale,
+          limits
+        );
+      }
+    }
+
+    // Phase 3: Rank BUY candidates cross-sectionally by highest conviction & score (eliminates NVDA-first bias)
+    if (entriesEnabled) {
+      const buyCandidates = evaluated
+        .filter((item) => item.decision.action === 'BUY')
+        .sort((a, b) => {
+          const confDiff = b.decision.confidence - a.decision.confidence;
+          return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
+        });
+
+      for (const item of buyCandidates) {
+        nextPortfolio = executeOrder(
+          nextPortfolio,
+          item.symbol,
+          'BUY',
+          item.candles,
+          marketBySymbol,
+          config,
+          'AI',
+          item.decision.confidence,
+          item.decision.rationale,
+          limits
+        );
+      }
     }
   }
 
@@ -487,6 +527,9 @@ export function stepAISignals(
     decisions,
   };
 }
+
+const BARS_PER_YEAR_15M = 252 * 26;
+const RF_PER_BAR_15M = 0.045 / BARS_PER_YEAR_15M;
 
 export function computePortfolioStats(portfolio: PortfolioState, totalEquity: number) {
   const closedTrades = portfolio.trades.filter((t) => t.realizedPnl !== null);
@@ -509,16 +552,19 @@ export function computePortfolioStats(portfolio: PortfolioState, totalEquity: nu
 
   let sharpeRatio = 0;
   let sortinoRatio = 0;
-  if (returns.length > 2) {
-    const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
-    const variance = returns.reduce((s, r) => s + (r - mean) ** 2, 0) / returns.length;
+  if (returns.length >= 4) {
+    const excess = returns.map((r) => r - RF_PER_BAR_15M);
+    const mean = excess.reduce((s, r) => s + r, 0) / excess.length;
+    const variance =
+      excess.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, excess.length - 1);
     const std = Math.sqrt(variance);
-    sharpeRatio = std > 0 ? (mean / std) * Math.sqrt(252) : 0;
+    sharpeRatio = std > 1e-8 ? (mean / std) * Math.sqrt(BARS_PER_YEAR_15M) : 0;
 
     const downsideSq =
-      returns.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / returns.length;
+      excess.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / Math.max(1, excess.length - 1);
     const downsideDev = Math.sqrt(downsideSq);
-    sortinoRatio = downsideDev > 0 ? (mean / downsideDev) * Math.sqrt(252) : sharpeRatio;
+    sortinoRatio =
+      downsideDev > 1e-8 ? (mean / downsideDev) * Math.sqrt(BARS_PER_YEAR_15M) : sharpeRatio;
   }
 
   const totalReturnPct =
@@ -550,17 +596,19 @@ export function computePortfolioStats(portfolio: PortfolioState, totalEquity: nu
 }
 
 function calcSharpeFromSeries(series: number[]): number {
-  if (series.length < 3) return 0;
+  if (series.length < 5) return 0;
   const returns: number[] = [];
   for (let i = 1; i < series.length; i++) {
     if (series[i - 1] > 0) {
-      returns.push((series[i] - series[i - 1]) / series[i - 1]);
+      returns.push((series[i] - series[i - 1]) / series[i - 1] - RF_PER_BAR_15M);
     }
   }
-  if (returns.length < 2) return 0;
+  if (returns.length < 4) return 0;
   const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
-  const std = Math.sqrt(returns.reduce((s, r) => s + (r - mean) ** 2, 0) / returns.length);
-  return std > 0 ? (mean / std) * Math.sqrt(252) : 0;
+  const std = Math.sqrt(
+    returns.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, returns.length - 1)
+  );
+  return std > 1e-8 ? (mean / std) * Math.sqrt(BARS_PER_YEAR_15M) : 0;
 }
 
 export interface CustomDatasetMap {
@@ -690,7 +738,7 @@ function simulateSingleSymbolWalkForward(params: {
       const feeRate = strategy.feeBps / 10000;
       const qty = Math.floor(usable / (bar.close * (1 + feeRate)));
       if (qty > 0 && (bar.volume === 0 || qty / bar.volume <= 0.05)) {
-        const impactMult = 1 + (strategy.feeBps * 0.4) / 10000;
+        const impactMult = 1 + 1.0 / 10000;
         const fillPx = bar.close * impactMult;
         const cost = qty * fillPx * (1 + feeRate);
         if (cost <= cash) {
@@ -703,7 +751,7 @@ function simulateSingleSymbolWalkForward(params: {
       }
     } else if (bar.isRegularHours && decision.action === 'SELL' && shares > 0) {
       const feeRate = strategy.feeBps / 10000;
-      const impactMult = 1 - (strategy.feeBps * 0.4) / 10000;
+      const impactMult = 1 - 1.0 / 10000;
       const fillPx = bar.close * impactMult;
       const proceeds = shares * fillPx * (1 - feeRate);
       const pnl = proceeds - shares * avgEntry;
@@ -722,7 +770,8 @@ function simulateSingleSymbolWalkForward(params: {
             metaWeights,
             entryFeatures ?? slice,
             pnl > 0 ? 1 : 0,
-            Math.max(0.05, strategy.learningRate)
+            Math.max(0.05, strategy.learningRate),
+            pnl
           );
         }
       }
@@ -876,18 +925,21 @@ export function runWalkForwardMatrix(
 }
 
 function calcSortinoFromSeries(series: number[]): number {
-  if (series.length < 3) return 0;
+  if (series.length < 5) return 0;
   const returns: number[] = [];
   for (let i = 1; i < series.length; i++) {
     if (series[i - 1] > 0) {
-      returns.push((series[i] - series[i - 1]) / series[i - 1]);
+      returns.push((series[i] - series[i - 1]) / series[i - 1] - RF_PER_BAR_15M);
     }
   }
-  if (returns.length < 2) return 0;
+  if (returns.length < 4) return 0;
   const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
-  const downsideSq = returns.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / returns.length;
+  const downsideSq =
+    returns.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / Math.max(1, returns.length - 1);
   const downsideDev = Math.sqrt(downsideSq);
-  return downsideDev > 0 ? (mean / downsideDev) * Math.sqrt(252) : calcSharpeFromSeries(series);
+  return downsideDev > 1e-8
+    ? (mean / downsideDev) * Math.sqrt(BARS_PER_YEAR_15M)
+    : calcSharpeFromSeries(series);
 }
 
 /**

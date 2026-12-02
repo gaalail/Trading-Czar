@@ -47,6 +47,7 @@ function computeBetaAndResidualZ(
   }
   const y = activeRets.slice(-n);
   const x = spyRets.slice(-n);
+
   const meanY = y.reduce((s, v) => s + v, 0) / n;
   const meanX = x.reduce((s, v) => s + v, 0) / n;
 
@@ -61,16 +62,16 @@ function computeBetaAndResidualZ(
   const rawBeta = varX > 1e-10 ? cov / varX : 1;
   const betaToSpy = Number(Math.max(-0.5, Math.min(3.0, rawBeta)).toFixed(3));
 
-  // Causal cumulative market-neutral residual curve across the trailing 20-bar window
+  // Unpinned hedged excess-return curve (long asset / short beta * SPY) without noisy alpha-drift extrapolation
   const cumResiduals: number[] = [];
   let running = 0;
   for (let i = 0; i < n; i++) {
-    const eps = (y[i] - meanY) - betaToSpy * (x[i] - meanX);
+    const eps = y[i] - betaToSpy * x[i];
     running += eps;
     cumResiduals.push(running);
   }
   const resMean = cumResiduals.reduce((s, v) => s + v, 0) / n;
-  const resVar = cumResiduals.reduce((s, v) => s + (v - resMean) ** 2, 0) / n;
+  const resVar = cumResiduals.reduce((s, v) => s + (v - resMean) ** 2, 0) / Math.max(1, n - 1);
   const resStd = Math.sqrt(resVar);
   const latestRes = cumResiduals[n - 1];
   const rawZ = resStd > 1e-6 ? (latestRes - resMean) / resStd : 0;

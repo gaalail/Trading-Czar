@@ -1,0 +1,11 @@
+ID,Timestamp,Symbol,Side,Origin,Quantity,FillPrice,Fee,ImpactBps,RealizedPnL,Confidence,Rationale
+QQQ-139-10,12-01 15:45,QQQ,SELL,AI,42,670.2264,14.07,8.70,72.71,98.0%,"Pre-close flatten guard triggered at 12-01 15:45 ET to avoid overnight gap exposure."
+TSLA-139-9,12-01 15:45,TSLA,SELL,AI,68,422.2328,14.36,9.28,-86.80,98.0%,"Pre-close flatten guard triggered at 12-01 15:45 ET to avoid overnight gap exposure."
+SPY-139-8,12-01 15:45,SPY,SELL,AI,36,739.3682,13.31,6.04,12.17,98.0%,"Pre-close flatten guard triggered at 12-01 15:45 ET to avoid overnight gap exposure."
+QQQ-139-7,12-01 13:30,QQQ,BUY,AI,42,668.1601,14.03,7.34,,79.7%,"Bullish primary (+1.37) & Meta-Labeler (80% pass prob) approved in Trend Up."
+SPY-139-6,12-01 13:30,SPY,BUY,AI,36,738.6603,13.30,5.49,,73.2%,"Bullish primary (+1.00) & Meta-Labeler (66% pass prob) approved in Consolidation."
+TSLA-139-5,12-01 13:30,TSLA,BUY,AI,68,423.2981,14.39,8.94,,80.3%,"Bullish primary (+1.40) & Meta-Labeler (72% pass prob) approved in Trend Up."
+SPY-139-4,12-01 13:30,SPY,SELL,AI,38,737.7018,14.02,7.02,39.61,88.0%,"Triple-Barrier vertical horizon (16/16 bars) reached; closing to lock outcome label."
+NVDA-139-3,12-01 13:30,NVDA,SELL,AI,207,156.4987,16.20,9.34,-231.27,88.0%,"Triple-Barrier vertical horizon (16/16 bars) reached; closing to lock outcome label."
+SPY-139-2,12-01 09:30,SPY,BUY,AI,38,736.2904,13.99,3.81,,78.0%,"Bullish primary (+1.26) & Meta-Labeler (72% pass prob) approved in Mean Reverting."
+NVDA-139-1,12-01 09:30,NVDA,BUY,AI,207,157.5377,16.31,4.30,,98.5%,"Bullish primary (+4.19) & Meta-Labeler (80% pass prob) approved in Trend Up."
