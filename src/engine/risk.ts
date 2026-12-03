@@ -5,6 +5,8 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   maxPortfolioExposurePct: 0.85,
   maxSinglePositionPct: 0.35,
   maxCorrelatedExposurePct: 0.55,
+  maxDeskAggregateExposurePct: 2.1,
+  maxDeskSymbolStackPct: 0.75,
   maxOrderNotional: 35000,
   maxBarVolumePct: 0.05,
   enforceMarketHours: true,
@@ -45,6 +47,9 @@ export function evaluateRiskGate(params: {
   latestCandle: Candle;
   symbolCorrToSpy?: number;
   correlatedOpenValue?: number;
+  deskAggregateInvestedRatio?: number;
+  deskSymbolStackRatio?: number;
+  forceExit?: boolean;
   nowMs?: number;
 }): RiskCheckResult {
   const {
@@ -59,6 +64,9 @@ export function evaluateRiskGate(params: {
     latestCandle,
     symbolCorrToSpy = 0,
     correlatedOpenValue = 0,
+    deskAggregateInvestedRatio,
+    deskSymbolStackRatio,
+    forceExit = false,
     nowMs = Date.now(),
   } = params;
 
@@ -67,14 +75,6 @@ export function evaluateRiskGate(params: {
       approved: false,
       rule: 'FAIL_CLOSED_PAPER_ONLY',
       detail: 'Order rejected: execution mode must be verified as PAPER_ONLY.',
-    };
-  }
-
-  if (limits.halted) {
-    return {
-      approved: false,
-      rule: 'EMERGENCY_CIRCUIT_BREAKER',
-      detail: 'Order rejected: Risk Gateway emergency halt is active.',
     };
   }
 
@@ -90,11 +90,50 @@ export function evaluateRiskGate(params: {
     };
   }
 
-  if (
-    side === 'BUY' &&
-    limits.maxBarAgeMinutes > 0 &&
-    typeof latestCandle.barEpochMs === 'number'
-  ) {
+  if (quantity <= 0) {
+    return {
+      approved: false,
+      rule: 'INVALID_QUANTITY',
+      detail: `Order rejected: computed quantity (${quantity}) must be positive.`,
+    };
+  }
+
+  const pos = portfolio.positions[symbol];
+  const notional = quantity * price;
+
+  // Position-Reduction / Exit Authority: closing existing longs is never trapped by BUY entry gates
+  if (side === 'SELL') {
+    if (limits.halted && !forceExit) {
+      return {
+        approved: false,
+        rule: 'EMERGENCY_CIRCUIT_BREAKER',
+        detail: 'Order rejected: Risk Gateway emergency halt is active (use Emergency Flatten to reduce open longs).',
+      };
+    }
+    if (!limits.allowShortSelling && quantity > pos.quantity) {
+      return {
+        approved: false,
+        rule: 'NO_SHORT_SELLING',
+        detail: `Sell quantity (${quantity}) exceeds held shares (${pos.quantity}); short selling is prohibited.`,
+      };
+    }
+    return {
+      approved: true,
+      rule: forceExit ? 'EMERGENCY_EXIT_APPROVED' : 'LONG_EXIT_APPROVED',
+      detail: `${forceExit ? 'Emergency flatten approved' : 'Approved'} closing ${quantity} shares of ${symbol} at $${price.toFixed(2)}.`,
+    };
+  }
+
+  // Normal Entry Authority (BUY)
+  if (limits.halted) {
+    return {
+      approved: false,
+      rule: 'EMERGENCY_CIRCUIT_BREAKER',
+      detail: 'Order rejected: Risk Gateway emergency halt is active.',
+    };
+  }
+
+  if (limits.maxBarAgeMinutes > 0 && typeof latestCandle.barEpochMs === 'number') {
     const ageMinutes = (nowMs - latestCandle.barEpochMs) / 60000;
     if (ageMinutes > limits.maxBarAgeMinutes) {
       return {
@@ -113,7 +152,7 @@ export function evaluateRiskGate(params: {
     };
   }
 
-  if (limits.flattenBeforeClose && side === 'BUY') {
+  if (limits.flattenBeforeClose) {
     const mins = getEtMinutesFromTimestamp(latestCandle.timestamp);
     if (mins !== null && mins >= 15 * 60 + 40 && mins < 16 * 60) {
       return {
@@ -124,40 +163,12 @@ export function evaluateRiskGate(params: {
     }
   }
 
-  if (quantity <= 0) {
+  const barParticipation = latestCandle.volume > 0 ? quantity / latestCandle.volume : 1;
+  if (barParticipation > limits.maxBarVolumePct) {
     return {
       approved: false,
-      rule: 'INVALID_QUANTITY',
-      detail: `Order rejected: computed quantity (${quantity}) must be positive.`,
-    };
-  }
-
-  if (side === 'BUY') {
-    const barParticipation = latestCandle.volume > 0 ? quantity / latestCandle.volume : 1;
-    if (barParticipation > limits.maxBarVolumePct) {
-      return {
-        approved: false,
-        rule: 'LIQUIDITY_PARTICIPATION_CAP',
-        detail: `Order (${quantity} sh) is ${(barParticipation * 100).toFixed(2)}% of bar volume (limit ${(limits.maxBarVolumePct * 100).toFixed(1)}%).`,
-      };
-    }
-  }
-
-  const pos = portfolio.positions[symbol];
-  const notional = quantity * price;
-
-  if (side === 'SELL') {
-    if (!limits.allowShortSelling && quantity > pos.quantity) {
-      return {
-        approved: false,
-        rule: 'NO_SHORT_SELLING',
-        detail: `Sell quantity (${quantity}) exceeds held shares (${pos.quantity}); short selling is prohibited.`,
-      };
-    }
-    return {
-      approved: true,
-      rule: 'LONG_EXIT_APPROVED',
-      detail: `Approved closing ${quantity} shares of ${symbol} at $${price.toFixed(2)}.`,
+      rule: 'LIQUIDITY_PARTICIPATION_CAP',
+      detail: `Order (${quantity} sh) is ${(barParticipation * 100).toFixed(2)}% of bar volume (limit ${(limits.maxBarVolumePct * 100).toFixed(1)}%).`,
     };
   }
 
@@ -205,6 +216,31 @@ export function evaluateRiskGate(params: {
         detail: `High-SPY-beta cluster (${symbol} corr +${symbolCorrToSpy.toFixed(2)}) would reach ${(projectedCorrelatedPct * 100).toFixed(1)}% of equity (limit ${(limits.maxCorrelatedExposurePct * 100).toFixed(0)}%).`,
       };
     }
+  }
+
+  const orderWeight = totalEquity > 0 ? notional / totalEquity : 0;
+  if (
+    typeof deskAggregateInvestedRatio === 'number' &&
+    typeof limits.maxDeskAggregateExposurePct === 'number' &&
+    deskAggregateInvestedRatio + orderWeight > limits.maxDeskAggregateExposurePct
+  ) {
+    return {
+      approved: false,
+      rule: 'DESK_AGGREGATE_EXPOSURE_CAP',
+      detail: `Cross-sleeve aggregate exposure would reach ${((deskAggregateInvestedRatio + orderWeight) * 100).toFixed(0)}% (limit ${(limits.maxDeskAggregateExposurePct * 100).toFixed(0)}% across 3 sleeves).`,
+    };
+  }
+
+  if (
+    typeof deskSymbolStackRatio === 'number' &&
+    typeof limits.maxDeskSymbolStackPct === 'number' &&
+    deskSymbolStackRatio + orderWeight > limits.maxDeskSymbolStackPct
+  ) {
+    return {
+      approved: false,
+      rule: 'DESK_SYMBOL_STACK_CAP',
+      detail: `Cross-sleeve ${symbol} concentration would reach ${((deskSymbolStackRatio + orderWeight) * 100).toFixed(0)}% (limit ${(limits.maxDeskSymbolStackPct * 100).toFixed(0)}% across 3 sleeves).`,
+    };
   }
 
   return {

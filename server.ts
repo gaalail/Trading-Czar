@@ -2,12 +2,36 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SYMBOL_LIST } from './src/engine/data/marketData';
+import { computeMarketBreadth } from './src/engine/intelligence/breadth';
+import { enrichMarketIntelligence } from './src/engine/intelligence/indicators';
+import {
+  computeBarsHeld,
+  createInitialPortfolio,
+  executeOrder,
+  flattenPortfolioPositions,
+  markToMarketAndRecord,
+  stepDeskSleeves,
+} from './src/engine/portfolio';
+import { DEFAULT_RISK_LIMITS } from './src/engine/risk';
+import { evaluateModel, STRATEGIES, STRATEGY_LIST } from './src/engine/strategies';
+import type {
+  Candle,
+  LiveDeskServerState,
+  ModelDecision,
+  PortfolioState,
+  RawCandle,
+  RiskLimits,
+  StrategyConfig,
+  StrategyId,
+  SymbolId,
+} from './src/engine/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 
-const ALLOWED_SYMBOLS = new Set(['NVDA', 'AAPL', 'MSFT', 'SPY', 'QQQ', 'TSLA']);
+const ALLOWED_SYMBOLS = new Set<SymbolId>(['NVDA', 'AAPL', 'MSFT', 'SPY', 'QQQ', 'TSLA']);
 const MOVER_SYMBOL_REGEX = /^[A-Z]{1,5}$/;
 const FALLBACK_LIQUID_WATCHPOOL = [
   'AMD',
@@ -26,10 +50,87 @@ const FALLBACK_LIQUID_WATCHPOOL = [
 const PAPER_BASE_URL = 'https://paper-api.alpaca.markets';
 const DATA_BASE_URL = 'https://data.alpaca.markets';
 const REGISTRY_PATH = path.join(__dirname, 'knowledge', 'experiments', 'registry.json');
+const LIVE_STATE_PATH = path.join(__dirname, 'knowledge', 'live', 'workspace.json');
+const INITIAL_CAPITAL = 100000;
 
 interface StoredExperiment {
   id: string;
   [key: string]: unknown;
+}
+
+function cloneDefaultStrategyConfigs(): Record<StrategyId, StrategyConfig> {
+  return {
+    'neural-perceptron': { ...STRATEGIES['neural-perceptron'] },
+    'mean-reversion': { ...STRATEGIES['mean-reversion'] },
+    'regime-ensemble': { ...STRATEGIES['regime-ensemble'] },
+  };
+}
+
+function createEmptyLiveState(): LiveDeskServerState {
+  return {
+    initialized: false,
+    active: false,
+    autoExecuteAI: true,
+    strategyConfigs: cloneDefaultStrategyConfigs(),
+    riskLimits: { ...DEFAULT_RISK_LIMITS },
+    candlesBySymbol: null,
+    sleeves: null,
+    decisionsByStrategy: null,
+    lastPollAtIso: null,
+    lastNewBarTimestamp: null,
+    lastFlattenDateEt: null,
+    serverTimeEt: '',
+    heartbeatAlert: null,
+  };
+}
+
+function readLiveStateFromDisk(): LiveDeskServerState {
+  try {
+    if (!fs.existsSync(LIVE_STATE_PATH)) {
+      return createEmptyLiveState();
+    }
+    const raw = fs.readFileSync(LIVE_STATE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<LiveDeskServerState>;
+    const defaults = createEmptyLiveState();
+    const strategyConfigs = cloneDefaultStrategyConfigs();
+    if (parsed.strategyConfigs) {
+      for (const strat of STRATEGY_LIST) {
+        if (parsed.strategyConfigs[strat.id]) {
+          strategyConfigs[strat.id] = {
+            ...strategyConfigs[strat.id],
+            ...parsed.strategyConfigs[strat.id],
+            version: STRATEGIES[strat.id].version,
+          };
+        }
+      }
+    }
+    const riskLimits: RiskLimits = {
+      ...DEFAULT_RISK_LIMITS,
+      ...(parsed.riskLimits ?? {}),
+      executionMode: 'PAPER_ONLY',
+      allowShortSelling: false,
+      allowMargin: false,
+    };
+    return {
+      ...defaults,
+      ...parsed,
+      strategyConfigs,
+      riskLimits,
+      initialized: Boolean(parsed.candlesBySymbol && parsed.sleeves),
+    };
+  } catch {
+    return createEmptyLiveState();
+  }
+}
+
+function writeLiveStateToDisk(state: LiveDeskServerState): void {
+  const dir = path.dirname(LIVE_STATE_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${LIVE_STATE_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state) + '\n', 'utf8');
+  fs.renameSync(tmpPath, LIVE_STATE_PATH);
 }
 
 function readRegistryFromDisk(): StoredExperiment[] {
@@ -97,6 +198,264 @@ async function startServer() {
     minute: '2-digit',
     hour12: false,
   });
+
+  const etClockFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+
+  function getCurrentEtClock() {
+    const parts = Object.fromEntries(
+      etClockFormatter.formatToParts(new Date()).map((p) => [p.type, p.value])
+    );
+    const hh = Number(parts.hour === '24' ? '00' : parts.hour);
+    const mm = Number(parts.minute);
+    const weekday = parts.weekday ?? '';
+    const isWeekday = !['Sat', 'Sun'].includes(weekday);
+    return {
+      dateKey: `${parts.month}-${parts.day}`,
+      hh,
+      mm,
+      mins: hh * 60 + mm,
+      isWeekday,
+      formatted: `${parts.month}-${parts.day} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} ET`,
+    };
+  }
+
+  let liveState: LiveDeskServerState = readLiveStateFromDisk();
+  let liveSyncInFlight: Promise<LiveDeskServerState> | null = null;
+
+  function hasAnyOpenPositions(sleeves: Record<StrategyId, PortfolioState> | null): boolean {
+    if (!sleeves) return false;
+    return STRATEGY_LIST.some((strat) =>
+      SYMBOL_LIST.some((sym) => (sleeves[strat.id]?.positions[sym.id]?.quantity ?? 0) > 0)
+    );
+  }
+
+  function buildInitialSleevesAndDecisions(
+    candlesBySymbol: Record<SymbolId, Candle[]>,
+    strategyConfigs: Record<StrategyId, StrategyConfig>
+  ): {
+    sleeves: Record<StrategyId, PortfolioState>;
+    decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
+  } {
+    const sleeves = {} as Record<StrategyId, PortfolioState>;
+    const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
+    for (const strat of STRATEGY_LIST) {
+      sleeves[strat.id] = createInitialPortfolio(strat.id, INITIAL_CAPITAL, candlesBySymbol);
+      decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
+      const cfg = strategyConfigs[strat.id];
+      for (const profile of SYMBOL_LIST) {
+        decisionsByStrategy[strat.id][profile.id] = evaluateModel(
+          profile.id,
+          candlesBySymbol[profile.id],
+          cfg,
+          sleeves[strat.id].weights,
+          false,
+          0,
+          computeMarketBreadth(candlesBySymbol, profile.id),
+          { metaWeights: sleeves[strat.id].metaWeights }
+        );
+      }
+    }
+    return { sleeves, decisionsByStrategy };
+  }
+
+  function evaluateAllDecisions(
+    sleeves: Record<StrategyId, PortfolioState>,
+    candlesBySymbol: Record<SymbolId, Candle[]>,
+    strategyConfigs: Record<StrategyId, StrategyConfig>
+  ): Record<StrategyId, Record<SymbolId, ModelDecision>> {
+    const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
+    for (const strat of STRATEGY_LIST) {
+      decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
+      const pf = sleeves[strat.id];
+      const cfg = strategyConfigs[strat.id];
+      for (const profile of SYMBOL_LIST) {
+        const candles = candlesBySymbol[profile.id];
+        const pos = pf.positions[profile.id];
+        decisionsByStrategy[strat.id][profile.id] = evaluateModel(
+          profile.id,
+          candles,
+          cfg,
+          pf.weights,
+          pos.quantity > 0,
+          pos.unrealizedPnlPct,
+          computeMarketBreadth(candlesBySymbol, profile.id),
+          { metaWeights: pf.metaWeights, barsHeld: computeBarsHeld(candles, pos) }
+        );
+      }
+    }
+    return decisionsByStrategy;
+  }
+
+  async function syncAndStepLiveServer(options?: {
+    forceStep?: boolean;
+    initializeOnly?: boolean;
+    resetSleeves?: boolean;
+  }): Promise<LiveDeskServerState> {
+    if (liveSyncInFlight) {
+      return liveSyncInFlight;
+    }
+    liveSyncInFlight = (async () => {
+      const cfg = getAlpacaPaperConfig();
+      const etClock = getCurrentEtClock();
+      liveState.serverTimeEt = etClock.formatted;
+
+      if (!cfg.isPaperUrl || !cfg.configured) {
+        liveState.heartbeatAlert = cfg.configured
+          ? 'Fail-closed guard: non-paper Alpaca URL blocked.'
+          : 'Alpaca paper keys not configured.';
+        return liveState;
+      }
+
+      try {
+        const entries = await Promise.all(
+          SYMBOL_LIST.map(async (profile) => {
+            const rawBars = await fetchSymbolBars(profile.id, 140, cfg);
+            return [profile.id, enrichMarketIntelligence(rawBars)] as const;
+          })
+        );
+        const nextCandles = Object.fromEntries(entries) as Record<SymbolId, Candle[]>;
+        const latestBarTs = nextCandles.NVDA[nextCandles.NVDA.length - 1]?.timestamp ?? null;
+
+        if (!liveState.sleeves || !liveState.candlesBySymbol || options?.resetSleeves) {
+          const { sleeves, decisionsByStrategy } = buildInitialSleevesAndDecisions(
+            nextCandles,
+            liveState.strategyConfigs
+          );
+          liveState = {
+            ...liveState,
+            initialized: true,
+            candlesBySymbol: nextCandles,
+            sleeves,
+            decisionsByStrategy,
+            lastPollAtIso: new Date().toISOString(),
+            lastNewBarTimestamp: latestBarTs,
+            lastFlattenDateEt: options?.resetSleeves ? null : liveState.lastFlattenDateEt,
+            serverTimeEt: etClock.formatted,
+            heartbeatAlert: null,
+          };
+          writeLiveStateToDisk(liveState);
+          return liveState;
+        }
+
+        const prevCandles = liveState.candlesBySymbol;
+        const isNewBar = SYMBOL_LIST.some((profile) => {
+          const prevLast = prevCandles[profile.id]?.[prevCandles[profile.id].length - 1];
+          const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
+          return !prevLast || prevLast.timestamp !== nextLast.timestamp;
+        });
+
+        const hasChanged =
+          isNewBar ||
+          SYMBOL_LIST.some((profile) => {
+            const prevLast = prevCandles[profile.id]?.[prevCandles[profile.id].length - 1];
+            const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
+            return (
+              !prevLast ||
+              prevLast.close !== nextLast.close ||
+              prevLast.volume !== nextLast.volume
+            );
+          });
+
+        let nextSleeves = liveState.sleeves;
+        let nextDecisions = liveState.decisionsByStrategy ?? evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+        let nextFlattenDate = liveState.lastFlattenDateEt;
+
+        // Independent wall-clock 15:45 ET flattener (fires even if browser tab closed or 16:00 crossed)
+        const inWallClockFlattenWindow =
+          etClock.isWeekday && etClock.mins >= 15 * 60 + 45 && etClock.mins < 16 * 60 + 15;
+        if (
+          liveState.riskLimits.flattenBeforeClose &&
+          inWallClockFlattenWindow &&
+          nextFlattenDate !== etClock.dateKey &&
+          hasAnyOpenPositions(nextSleeves)
+        ) {
+          const flattened = {} as Record<StrategyId, PortfolioState>;
+          for (const strat of STRATEGY_LIST) {
+            const closedPortfolio = flattenPortfolioPositions(
+              nextSleeves[strat.id],
+              nextCandles,
+              liveState.strategyConfigs[strat.id],
+              liveState.riskLimits,
+              `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`
+            );
+            flattened[strat.id] = markToMarketAndRecord(closedPortfolio, nextCandles, 'NVDA');
+          }
+          nextSleeves = flattened;
+          nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+          nextFlattenDate = etClock.dateKey;
+        } else if (!options?.initializeOnly && (options?.forceStep || isNewBar || hasChanged)) {
+          const stepped = stepDeskSleeves(
+            nextSleeves,
+            nextCandles,
+            liveState.strategyConfigs,
+            liveState.autoExecuteAI,
+            liveState.riskLimits,
+            { entriesEnabled: Boolean(options?.forceStep || isNewBar), activeSymbol: 'NVDA' }
+          );
+          nextSleeves = stepped.sleeves;
+          nextDecisions = stepped.decisionsByStrategy;
+        }
+
+        liveState = {
+          ...liveState,
+          initialized: true,
+          candlesBySymbol: nextCandles,
+          sleeves: nextSleeves,
+          decisionsByStrategy: nextDecisions,
+          lastPollAtIso: new Date().toISOString(),
+          lastNewBarTimestamp: isNewBar ? latestBarTs : liveState.lastNewBarTimestamp,
+          lastFlattenDateEt: nextFlattenDate,
+          serverTimeEt: etClock.formatted,
+          heartbeatAlert: null,
+        };
+        writeLiveStateToDisk(liveState);
+        return liveState;
+      } catch (err) {
+        liveState = {
+          ...liveState,
+          serverTimeEt: etClock.formatted,
+          heartbeatAlert:
+            err instanceof Error ? err.message : 'Server-side Alpaca sync failed.',
+        };
+        return liveState;
+      }
+    })();
+
+    try {
+      return await liveSyncInFlight;
+    } finally {
+      liveSyncInFlight = null;
+    }
+  }
+
+  function formatLiveStateResponse(): LiveDeskServerState {
+    const etClock = getCurrentEtClock();
+    let alert = liveState.heartbeatAlert;
+    if (liveState.active && liveState.lastPollAtIso && !alert) {
+      const ageMs = Date.now() - Date.parse(liveState.lastPollAtIso);
+      if (Number.isFinite(ageMs) && ageMs > 90_000) {
+        alert = `Missed heartbeat warning: last live Alpaca sync was ${Math.round(ageMs / 1000)}s ago.`;
+      }
+    }
+    return {
+      ...liveState,
+      serverTimeEt: etClock.formatted,
+      heartbeatAlert: alert,
+    };
+  }
+
+  const rawSymbolCheck = (reqSymbol: string): SymbolId | null => {
+    const sym = String(reqSymbol || '').toUpperCase() as SymbolId;
+    return ALLOWED_SYMBOLS.has(sym) ? sym : null;
+  };
 
   app.get('/api/alpaca/status', (_req, res) => {
     const cfg = getAlpacaPaperConfig();
@@ -167,7 +526,7 @@ async function startServer() {
     symbol: string,
     limit: number,
     cfg: ReturnType<typeof getAlpacaPaperConfig>
-  ) {
+  ): Promise<RawCandle[]> {
     const startIso = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
     const url = `${DATA_BASE_URL}/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=${limit}&sort=desc&adjustment=split&feed=${cfg.feed}`;
     const response = await fetch(url, {
@@ -223,9 +582,9 @@ async function startServer() {
       });
     }
 
-    const rawSymbol = String(req.query.symbol || 'NVDA').toUpperCase();
-    if (!ALLOWED_SYMBOLS.has(rawSymbol)) {
-      return res.status(400).json({ error: `Unsupported symbol ${rawSymbol}. US equities/ETFs only.` });
+    const rawSymbol = rawSymbolCheck(String(req.query.symbol || 'NVDA'));
+    if (!rawSymbol) {
+      return res.status(400).json({ error: `Unsupported symbol ${String(req.query.symbol || '')}. US equities/ETFs only.` });
     }
 
     const limit = Math.min(500, Math.max(60, Number(req.query.limit || 240)));
@@ -606,6 +965,189 @@ async function startServer() {
     return res.json({ deleted: id });
   });
 
+  app.get('/api/live/state', async (_req, res) => {
+    const cfg = getAlpacaPaperConfig();
+    if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
+      await syncAndStepLiveServer({ initializeOnly: true });
+    }
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/start', async (req, res) => {
+    const body = req.body as { autoExecuteAI?: boolean } | undefined;
+    if (typeof body?.autoExecuteAI === 'boolean') {
+      liveState.autoExecuteAI = body.autoExecuteAI;
+    }
+    liveState.active = true;
+    await syncAndStepLiveServer({ forceStep: false });
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/pause', (_req, res) => {
+    liveState.active = false;
+    if (liveState.initialized) {
+      writeLiveStateToDisk(liveState);
+    }
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/step', async (_req, res) => {
+    await syncAndStepLiveServer({ forceStep: true });
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/reset', async (_req, res) => {
+    liveState.active = false;
+    await syncAndStepLiveServer({ resetSleeves: true });
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/flatten', async (_req, res) => {
+    const cfg = getAlpacaPaperConfig();
+    if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
+      await syncAndStepLiveServer({ initializeOnly: true });
+    }
+    if (liveState.sleeves && liveState.candlesBySymbol) {
+      const etClock = getCurrentEtClock();
+      const flattened = {} as Record<StrategyId, PortfolioState>;
+      for (const strat of STRATEGY_LIST) {
+        const closed = flattenPortfolioPositions(
+          liveState.sleeves[strat.id],
+          liveState.candlesBySymbol,
+          liveState.strategyConfigs[strat.id],
+          liveState.riskLimits,
+          `Manual emergency position reduction triggered at ${etClock.formatted}.`
+        );
+        flattened[strat.id] = markToMarketAndRecord(closed, liveState.candlesBySymbol, 'NVDA');
+      }
+      liveState = {
+        ...liveState,
+        sleeves: flattened,
+        decisionsByStrategy: evaluateAllDecisions(
+          flattened,
+          liveState.candlesBySymbol,
+          liveState.strategyConfigs
+        ),
+        lastFlattenDateEt: etClock.dateKey,
+        serverTimeEt: etClock.formatted,
+      };
+      writeLiveStateToDisk(liveState);
+    }
+    res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/order', async (req, res) => {
+    const body = req.body as { strategyId?: string; symbol?: string; side?: string } | undefined;
+    const strategyId = body?.strategyId as StrategyId | undefined;
+    const symbol = rawSymbolCheck(String(body?.symbol || ''));
+    const side = body?.side === 'BUY' || body?.side === 'SELL' ? body.side : null;
+
+    if (!strategyId || !STRATEGIES[strategyId] || !symbol || !side) {
+      return res.status(400).json({ error: 'Invalid manual order payload.' });
+    }
+    if (!liveState.sleeves || !liveState.candlesBySymbol) {
+      await syncAndStepLiveServer({ initializeOnly: true });
+    }
+    if (!liveState.sleeves || !liveState.candlesBySymbol) {
+      return res.status(503).json({ error: 'Live market state not initialized yet.' });
+    }
+
+    const candles = liveState.candlesBySymbol[symbol];
+    const cfg = liveState.strategyConfigs[strategyId];
+    const executed = executeOrder(
+      liveState.sleeves[strategyId],
+      symbol,
+      side,
+      candles,
+      liveState.candlesBySymbol,
+      cfg,
+      'MANUAL',
+      null,
+      `Manual ${side.toLowerCase()} order executed on ${cfg.name} sleeve.`,
+      liveState.riskLimits,
+      { forceExit: side === 'SELL' }
+    );
+    const marked = markToMarketAndRecord(executed, liveState.candlesBySymbol, symbol);
+    const nextSleeves = {
+      ...liveState.sleeves,
+      [strategyId]: marked,
+    };
+    liveState = {
+      ...liveState,
+      sleeves: nextSleeves,
+      decisionsByStrategy: evaluateAllDecisions(
+        nextSleeves,
+        liveState.candlesBySymbol,
+        liveState.strategyConfigs
+      ),
+    };
+    writeLiveStateToDisk(liveState);
+    return res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/config', (req, res) => {
+    const body = req.body as {
+      autoExecuteAI?: boolean;
+      riskLimits?: Partial<RiskLimits>;
+      strategyConfigs?: Partial<Record<StrategyId, Partial<StrategyConfig>>>;
+      resetWeightsStrategyId?: StrategyId;
+    } | undefined;
+
+    if (typeof body?.autoExecuteAI === 'boolean') {
+      liveState.autoExecuteAI = body.autoExecuteAI;
+    }
+    if (body?.riskLimits && typeof body.riskLimits === 'object') {
+      liveState.riskLimits = {
+        ...liveState.riskLimits,
+        ...body.riskLimits,
+        executionMode: 'PAPER_ONLY',
+        allowShortSelling: false,
+        allowMargin: false,
+      };
+    }
+    if (body?.strategyConfigs && typeof body.strategyConfigs === 'object') {
+      const updated = { ...liveState.strategyConfigs };
+      for (const strat of STRATEGY_LIST) {
+        const patch = body.strategyConfigs[strat.id];
+        if (patch && typeof patch === 'object') {
+          updated[strat.id] = {
+            ...updated[strat.id],
+            ...patch,
+            id: strat.id,
+            version: STRATEGIES[strat.id].version,
+          };
+        }
+      }
+      liveState.strategyConfigs = updated;
+    }
+    if (body?.resetWeightsStrategyId && STRATEGIES[body.resetWeightsStrategyId] && liveState.sleeves) {
+      const sid = body.resetWeightsStrategyId;
+      const base = createInitialPortfolio(sid, INITIAL_CAPITAL, liveState.candlesBySymbol ?? ({} as Record<SymbolId, Candle[]>));
+      liveState.sleeves = {
+        ...liveState.sleeves,
+        [sid]: {
+          ...liveState.sleeves[sid],
+          weights: base.weights,
+          weightUpdates: 0,
+          metaWeights: base.metaWeights,
+          metaUpdates: 0,
+          metaTruePositives: 0,
+          metaTotalEvaluated: 0,
+          metaBrierSum: 0,
+          shadowTrades: [],
+          shadowUpdates: 0,
+          shadowEvaluated: 0,
+          shadowFalseNegatives: 0,
+          shadowBrierSum: 0,
+        },
+      };
+    }
+    if (liveState.initialized) {
+      writeLiveStateToDisk(liveState);
+    }
+    res.json(formatLiveStateResponse());
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
@@ -641,6 +1183,25 @@ async function startServer() {
       });
     }
   }
+
+  // Durable server-side scheduler: polls every 20s when active or in EOD flatten window
+  const timer = setInterval(() => {
+    const cfg = getAlpacaPaperConfig();
+    if (!cfg.configured) return;
+    const etClock = getCurrentEtClock();
+    const inFlattenWindow =
+      etClock.isWeekday && etClock.mins >= 15 * 60 + 45 && etClock.mins < 16 * 60 + 15;
+    const needsEodFlatten =
+      liveState.riskLimits.flattenBeforeClose &&
+      inFlattenWindow &&
+      liveState.lastFlattenDateEt !== etClock.dateKey &&
+      hasAnyOpenPositions(liveState.sleeves);
+
+    if (liveState.active || needsEodFlatten) {
+      void syncAndStepLiveServer({ forceStep: false });
+    }
+  }, 20000);
+  timer.unref();
 
   app.listen(PORT, HOST, () => {
     console.log(`Trading-Czar server listening on http://${HOST}:${PORT}`);

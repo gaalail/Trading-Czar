@@ -588,4 +588,136 @@ describe('Layer Separation & Research Integrity', () => {
     expect(stepped.portfolio.positions.SPY.quantity).toBe(0);
     expect(stepped.portfolio.trades.some((t) => t.side === 'BUY')).toBe(false);
   });
+
+  it('Computes strictly causal er5, er20, and atrPct20Norm and differentiates chop vs clean volatility in ER×ATR Chop Filter', () => {
+    const { rawCandles } = generateRawSeries('TSLA', 75, 1313);
+    const prefix = enrichMarketIntelligence(rawCandles.slice(0, 50));
+    const full = enrichMarketIntelligence(rawCandles);
+
+    expect(prefix[49].er5).toBeCloseTo(full[49].er5, 10);
+    expect(prefix[49].er20).toBeCloseTo(full[49].er20, 10);
+    expect(prefix[49].atrPct20Norm).toBeCloseTo(full[49].atrPct20Norm, 10);
+    expect(full[49].er5).toBeGreaterThanOrEqual(0);
+    expect(full[49].er5).toBeLessThanOrEqual(1);
+    expect(full[49].er20).toBeGreaterThanOrEqual(0);
+    expect(full[49].er20).toBeLessThanOrEqual(1);
+    expect(full[49].atrPct20Norm).toBeGreaterThan(0);
+
+    const cfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.52,
+      useMetaLabeling: true,
+      metaThreshold: 0.54,
+    };
+    const baseTail = full.slice(-1)[0];
+    const cleanVolCandles = [
+      ...full.slice(0, -1),
+      { ...baseTail, er5: 0.92, er20: 0.85, atrPct20Norm: 1.4 },
+    ];
+    const choppyVolCandles = [
+      ...full.slice(0, -1),
+      { ...baseTail, er5: 0.1, er20: 0.12, atrPct20Norm: 1.4 },
+    ];
+
+    const cleanDecision = evaluateModel('TSLA', cleanVolCandles, cfg, DEFAULT_WEIGHTS, false, 0);
+    const chopDecision = evaluateModel('TSLA', choppyVolCandles, cfg, DEFAULT_WEIGHTS, false, 0);
+    expect(cleanDecision.contributions.some((c) => c.label === 'ER×ATR Chop Filter')).toBe(true);
+    if (cleanDecision.metaPassProb !== undefined && chopDecision.metaPassProb !== undefined) {
+      expect(cleanDecision.metaPassProb).toBeGreaterThan(chopDecision.metaPassProb);
+    }
+  });
+
+  it('Tracks deduplicated counterfactual shadow labeling on vetoed setups and enforces 26-bar Sharpe guard + PF zero-loss flag', () => {
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 64, 1414);
+      market[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+
+    // Build two consecutive vetoed regular-hours bars on NVDA so overlapping shadow episodes track maxOverlap
+    const barA = {
+      ...market.NVDA[market.NVDA.length - 2],
+      timestamp: '12-02 10:00',
+      isRegularHours: true,
+      ema9: market.NVDA[market.NVDA.length - 2].ema21 * 1.04,
+      macdHist: market.NVDA[market.NVDA.length - 2].atr14 * 2,
+      rsi14: 66,
+      zScore20: -1.4,
+      volumeZ: 1.8,
+    };
+    const barB = {
+      ...market.NVDA[market.NVDA.length - 1],
+      timestamp: '12-02 10:15',
+      isRegularHours: true,
+      ema9: market.NVDA[market.NVDA.length - 1].ema21 * 1.04,
+      macdHist: market.NVDA[market.NVDA.length - 1].atr14 * 2,
+      rsi14: 66,
+      zScore20: -1.4,
+      volumeZ: 1.8,
+    };
+    const strictCfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.52,
+      useMetaLabeling: true,
+      metaThreshold: 0.99,
+      maxHoldingBars: 2,
+    };
+
+    let pf = createInitialPortfolio('neural-perceptron', 100000, market);
+    const m1 = { ...market, NVDA: [...market.NVDA.slice(0, -2), barA] };
+    pf = stepAISignals(pf, m1, strictCfg, true, DEFAULT_RISK_LIMITS).portfolio;
+    expect((pf.shadowTrades ?? []).some((s) => s.symbol === 'NVDA')).toBe(true);
+
+    const m2 = { ...market, NVDA: [...market.NVDA.slice(0, -2), barA, barB] };
+    pf = stepAISignals(pf, m2, strictCfg, true, DEFAULT_RISK_LIMITS).portfolio;
+    const nvdaShadows = (pf.shadowTrades ?? []).filter((s) => s.symbol === 'NVDA');
+    expect(nvdaShadows.length).toBeGreaterThanOrEqual(2);
+    expect(Math.max(...nvdaShadows.map((s) => s.maxOverlap))).toBeGreaterThanOrEqual(2);
+
+    // Advance enough bars with high close so the shadow barrier resolves profitably as a False Negative
+    const breakoutBar = {
+      ...barB,
+      index: barB.index + 1,
+      timestamp: '12-02 10:30',
+      close: barA.close * 1.08,
+    };
+    const m3 = { ...m2, NVDA: [...m2.NVDA, breakoutBar] };
+    pf = stepAISignals(pf, m3, strictCfg, true, DEFAULT_RISK_LIMITS).portfolio;
+    expect(pf.shadowEvaluated).toBeGreaterThanOrEqual(1);
+    expect(pf.shadowUpdates).toBeGreaterThanOrEqual(1);
+    expect(pf.shadowFalseNegatives).toBeGreaterThanOrEqual(1);
+    expect(pf.shadowBrierSum).toBeGreaterThanOrEqual(0);
+
+    // Verify computePortfolioStats small-sample Sharpe guard (<26 bars) & zero-loss Profit Factor flag
+    const shortStats = computePortfolioStats(pf, 100500);
+    expect(shortStats.sharpeSampleReady).toBe(false);
+    expect(shortStats.sharpeRatio).toBe(0);
+    expect(shortStats.sortinoRatio).toBe(0);
+    expect(shortStats.realizedPnl).toBe(0);
+
+    const zeroLossPf = {
+      ...pf,
+      trades: [
+        {
+          id: 't1',
+          clientOrderId: 'c1',
+          timestamp: '12-02 10:15',
+          candleIndex: 1,
+          symbol: 'NVDA' as const,
+          side: 'SELL' as const,
+          origin: 'AI' as const,
+          quantity: 10,
+          price: 105,
+          fee: 1,
+          impactBps: 1.5,
+          realizedPnl: 120,
+          confidence: 0.72,
+          reason: 'TP',
+        },
+      ],
+    };
+    const zeroLossStats = computePortfolioStats(zeroLossPf, 100120);
+    expect(zeroLossStats.hasZeroLosses).toBe(true);
+  });
 });
+

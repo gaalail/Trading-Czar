@@ -34,10 +34,10 @@ export const DEFAULT_META_WEIGHTS: MetaLabelWeights = {
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.5.0',
+    version: '1.5.1',
     name: 'Momentum Perceptron',
     summary:
-      'Online regularized logistic scorer combining EMA slope, MACD acceleration, SPY beta-residual alpha, and Triple-Barrier meta-labeling.',
+      'Online regularized logistic scorer combining EMA slope, MACD acceleration, SPY beta-residual alpha, ER×ATR chop gating, and counterfactual Triple-Barrier meta-labeling.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
     stopLossPct: 0.016,
@@ -56,7 +56,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.5.0',
+    version: '1.5.1',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Statistical arbitrage engine targeting 20-bar, VWAP, and unpinned SPY beta-residual dislocations with asymmetric profit-clearing exits.',
@@ -78,10 +78,10 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.5.0',
+    version: '1.5.1',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility parity, ADX(14), SPY beta-residual spread, trailing profit locks, and Triple-Barrier meta-labeling.',
+      'Combines ATR volatility parity, ADX(14), ER×ATR chop filtering, SPY beta-residual spread, trailing profit locks, and Triple-Barrier meta-labeling.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -160,6 +160,9 @@ export function extractModelFeatures(
     vwapDistPct: current.vwapDistancePct,
     adx14: current.adx14,
     atrPct,
+    atrPct20Norm: current.atrPct20Norm ?? 1,
+    er5: current.er5 ?? 0.5,
+    er20: current.er20 ?? 0.5,
     betaToSpy: breadth?.betaToSpy,
     residualZScore20: breadth?.residualZScore20,
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
@@ -181,14 +184,20 @@ export function extractMetaFeatures(
   primaryConfidence: number,
   breadth?: MarketBreadthSnapshot
 ): MetaFeatureVector {
-  const atrPct = (candle.atr14 / Math.max(0.01, candle.close)) * 100;
+  const er5 = candle.er5 ?? 0.5;
+  const er20 = candle.er20 ?? 0.5;
+  const erBlend = 0.6 * er5 + 0.4 * er20;
+  const atrNorm = candle.atrPct20Norm ?? 1;
+  // Penalize instrument-normalized ATR expansion only when price action is inefficient chop (1 - ER)
+  const volatilityPenalty = clampValue((atrNorm - 0.85) * (1 - erBlend) * 1.6, 0, 2);
+
   return {
     primaryConviction: clampValue((primaryConfidence - 0.5) * 2, 0, 1),
     trendRegimeFit: clampValue((candle.adx14 - 20) / 15, -1, 1.5),
     vwapFairness: clampValue(-Math.abs(candle.vwapDistancePct) / 2.5 + 0.4, -1, 0.6),
     breadthAlignment: breadth ? clampValue((breadth.aboveEma21Pct - 50) / 50, -1, 1) : 0,
     residualSpread: breadth ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.5, 1.5) : 0,
-    volatilityPenalty: clampValue(atrPct - 1.2, 0, 2),
+    volatilityPenalty,
   };
 }
 
@@ -545,6 +554,15 @@ export function evaluateModel(
         const metaWeights = metaContext?.metaWeights ?? DEFAULT_META_WEIGHTS;
         const metaFeatures = extractMetaFeatures(current, buyProb, breadth);
         metaPassProb = evaluateMetaProbability(metaWeights, metaFeatures);
+        const er5 = current.er5 ?? 0.5;
+        const er20 = current.er20 ?? 0.5;
+        const atrNorm = current.atrPct20Norm ?? 1;
+
+        contributions.push({
+          label: 'ER×ATR Chop Filter',
+          rawValue: `ER5 ${(er5 * 100).toFixed(0)}% / ER20 ${(er20 * 100).toFixed(0)}% · ${atrNorm.toFixed(2)}x`,
+          contribution: metaWeights.volatilityPenalty * metaFeatures.volatilityPenalty,
+        });
 
         if (metaPassProb < config.metaThreshold) {
           action = 'HOLD';
@@ -555,7 +573,7 @@ export function evaluateModel(
             rawValue: `P=${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}%`,
             contribution: -(config.metaThreshold - metaPassProb) * 2,
           });
-          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}% precision gate).`;
+          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}% precision gate; chop=${metaFeatures.volatilityPenalty.toFixed(2)}).`;
         } else {
           metaVetoed = false;
           contributions.push({
@@ -563,7 +581,7 @@ export function evaluateModel(
             rawValue: `P=${(metaPassProb * 100).toFixed(0)}% PASS`,
             contribution: (metaPassProb - 0.5) * 0.8,
           });
-          rationale = `Bullish primary (+${rawScore.toFixed(2)}) & Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob) approved in ${current.regime}.`;
+          rationale = `Bullish primary (+${rawScore.toFixed(2)}) & Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob, ER5 ${(er5 * 100).toFixed(0)}%) approved in ${current.regime}.`;
         }
       }
     }
@@ -607,6 +625,7 @@ export function evaluateModel(
     score: rawScore,
     rationale,
     contributions,
+    buyProb,
     metaPassProb,
     metaVetoed,
   };
@@ -616,15 +635,17 @@ export function adaptPerceptronWeights(
   weights: StrategyWeights,
   entrySnapshotOrCandles: EntryFeatureSnapshot | Candle[],
   realizedPnl: number,
-  learningRate: number
+  learningRate: number,
+  weightScale = 1
 ): StrategyWeights {
   const features = Array.isArray(entrySnapshotOrCandles)
     ? extractModelFeatures(entrySnapshotOrCandles)
     : entrySnapshotOrCandles;
 
   const reward = Math.tanh(realizedPnl / 400);
-  const effLr = learningRate * 0.65;
-  const shrink = 0.985;
+  const scale = clampValue(weightScale, 0.05, 1);
+  const effLr = learningRate * 0.65 * scale;
+  const shrink = 1 - 0.015 * scale;
   const prior = 1 - shrink;
   const clamp = (v: number) => Number(Math.max(-2.5, Math.min(2.5, v)).toFixed(3));
 
@@ -671,7 +692,8 @@ export function adaptMetaWeights(
   entrySnapshotOrCandles: EntryFeatureSnapshot | Candle[],
   tripleBarrierLabel: 0 | 1,
   learningRate: number,
-  realizedPnl?: number
+  realizedPnl?: number,
+  weightScale = 1
 ): MetaLabelWeights {
   let metaFeatures: MetaFeatureVector;
   if (Array.isArray(entrySnapshotOrCandles)) {
@@ -679,14 +701,18 @@ export function adaptMetaWeights(
     metaFeatures = extractMetaFeatures(last, 0.65);
   } else {
     const s = entrySnapshotOrCandles;
-    const atrPct = s.atrPct ?? 1.2;
+    const er5 = s.er5 ?? 0.5;
+    const er20 = s.er20 ?? 0.5;
+    const erBlend = 0.6 * er5 + 0.4 * er20;
+    const atrNorm = s.atrPct20Norm ?? (typeof s.atrPct === 'number' ? clampValue(s.atrPct / 1.2, 0.4, 2.5) : 1);
+    const volatilityPenalty = clampValue((atrNorm - 0.85) * (1 - erBlend) * 1.6, 0, 2);
     metaFeatures = {
       primaryConviction: clampValue(((s.primaryConfidence ?? 0.65) - 0.5) * 2, 0, 1),
       trendRegimeFit: clampValue(((s.adx14 ?? 20) - 20) / 15, -1, 1.5),
       vwapFairness: clampValue(-Math.abs(s.vwapDistPct ?? 0) / 2.5 + 0.4, -1, 0.6),
       breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
       residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.5, 1.5),
-      volatilityPenalty: clampValue(atrPct - 1.2, 0, 2),
+      volatilityPenalty,
     };
   }
 
@@ -696,8 +722,9 @@ export function adaptMetaWeights(
       ? clampValue(Math.abs(realizedPnl) / 150, 0.35, 1.5)
       : 1;
   const error = (tripleBarrierLabel - pred) * payoffWeight;
-  const effLr = learningRate * 0.5;
-  const shrink = 0.988;
+  const scale = clampValue(weightScale, 0.05, 1);
+  const effLr = learningRate * 0.5 * scale;
+  const shrink = 1 - 0.012 * scale;
   const prior = 1 - shrink;
   const clamp = (v: number) => Number(Math.max(-2.5, Math.min(2.5, v)).toFixed(3));
 

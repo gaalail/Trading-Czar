@@ -39,6 +39,17 @@ function classifyRegime(
   return 'Consolidation';
 }
 
+function computeEfficiencyRatio(rawCandles: RawCandle[], endIdx: number, lookback: number): number {
+  if (endIdx < lookback || lookback <= 0) return 0.5;
+  const netMove = Math.abs(rawCandles[endIdx].close - rawCandles[endIdx - lookback].close);
+  let pathSum = 0;
+  for (let k = endIdx - lookback + 1; k <= endIdx; k++) {
+    pathSum += Math.abs(rawCandles[k].close - rawCandles[k - 1].close);
+  }
+  if (pathSum <= 1e-8) return 0.5;
+  return Math.max(0, Math.min(1, netMove / pathSum));
+}
+
 export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   const result: Candle[] = [];
   const k9 = 2 / (9 + 1);
@@ -56,6 +67,7 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   let avgGain = 0;
   let avgLoss = 0;
   let atr14 = 0;
+  const atrPctHistory: number[] = [];
 
   // Causal Wilder ADX(14) state
   let tr14 = 0;
@@ -171,6 +183,13 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
 
     const emaSpreadPct = ((ema9 - ema21) / Math.max(0.01, ema21)) * 100;
     const atrPct = atr14 / Math.max(0.01, c.close);
+    const atrPctBps = atrPct * 100;
+    atrPctHistory.push(atrPctBps);
+    const atrWin = atrPctHistory.slice(-20);
+    const atrMean20 = atrWin.reduce((s, x) => s + x, 0) / Math.max(1, atrWin.length);
+    const atrPct20Norm = Math.max(0.4, Math.min(2.8, atrPctBps / Math.max(0.15, atrMean20)));
+    const er5 = computeEfficiencyRatio(rawCandles, i, 5);
+    const er20 = computeEfficiencyRatio(rawCandles, i, 20);
     const regime = classifyRegime(emaSpreadPct, atrPct, zScore20, adx14);
 
     const bbMiddle20 = meanClose;
@@ -197,6 +216,9 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       adx14,
       plusDi14,
       minusDi14,
+      er5,
+      er20,
+      atrPct20Norm,
     });
   }
 

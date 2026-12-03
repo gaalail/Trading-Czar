@@ -40,6 +40,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'FillPrice',
       'Fee',
       'ImpactBps',
+      'IEXParticipationPct',
       'RealizedPnL',
       'Confidence',
       'Rationale',
@@ -54,6 +55,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       t.price.toFixed(4),
       t.fee.toFixed(2),
       t.impactBps.toFixed(2),
+      t.iexParticipationPct !== undefined ? `${t.iexParticipationPct.toFixed(2)}%` : '',
       t.realizedPnl !== null ? t.realizedPnl.toFixed(2) : '',
       t.confidence !== null ? `${(t.confidence * 100).toFixed(1)}%` : '',
       `"${t.reason.replace(/"/g, '""')}"`,
@@ -166,7 +168,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                 <th className="py-2.5 px-4 text-right">Qty</th>
                 <th className="py-2.5 px-4 text-right">Fill Price</th>
                 <th className="py-2.5 px-4 text-right">Fee</th>
-                <th className="py-2.5 px-4 text-right">Impact</th>
+                <th className="py-2.5 px-4 text-right">Impact (IEX Proxy)</th>
                 <th className="py-2.5 px-4 text-right">Realized P&amp;L</th>
                 <th className="py-2.5 px-4">Decision Rationale</th>
               </tr>
@@ -205,8 +207,13 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                   <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400">
                     ${t.fee.toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400">
+                  <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {t.impactBps.toFixed(1)}bp
+                    {typeof t.iexParticipationPct === 'number' && (
+                      <span className="ml-1 text-[10px] text-slate-400 dark:text-slate-500">
+                        ({t.iexParticipationPct.toFixed(1)}% IEX)
+                      </span>
+                    )}
                   </td>
                   <td
                     className={`py-2.5 px-4 text-right font-mono font-medium whitespace-nowrap ${

@@ -307,4 +307,128 @@ describe('Fail-Closed Risk Gateway', () => {
     });
     expect(sellRes.approved).toBe(true);
   });
+
+  it('allows after-hours position-reduction SELLs and forceExit emergency flattens while preserving NO_SHORT_SELLING and PAPER_ONLY', () => {
+    const market = buildTestMarket();
+    const portfolio = createInitialPortfolio('neural-perceptron', 100000, market);
+    portfolio.positions.NVDA.quantity = 15;
+    portfolio.positions.NVDA.avgEntryPrice = market.NVDA[market.NVDA.length - 1].close;
+    const afterHoursCandle = {
+      ...market.NVDA[market.NVDA.length - 1],
+      timestamp: '12-02 16:15',
+      isRegularHours: false,
+    };
+
+    const ahBuy = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'BUY',
+      quantity: 5,
+      price: afterHoursCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, enforceMarketHours: true },
+      latestCandle: afterHoursCandle,
+    });
+    expect(ahBuy.approved).toBe(false);
+    expect(ahBuy.rule).toBe('OUTSIDE_REGULAR_MARKET_HOURS');
+
+    const ahSell = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'SELL',
+      quantity: 15,
+      price: afterHoursCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, enforceMarketHours: true },
+      latestCandle: afterHoursCandle,
+    });
+    expect(ahSell.approved).toBe(true);
+
+    const haltedForceSell = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'SELL',
+      quantity: 15,
+      price: afterHoursCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, halted: true },
+      latestCandle: afterHoursCandle,
+      forceExit: true,
+    });
+    expect(haltedForceSell.approved).toBe(true);
+
+    const forcedShort = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'SELL',
+      quantity: 25,
+      price: afterHoursCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, halted: true },
+      latestCandle: afterHoursCandle,
+      forceExit: true,
+    });
+    expect(forcedShort.approved).toBe(false);
+    expect(forcedShort.rule).toBe('NO_SHORT_SELLING');
+
+    const forcedLive = evaluateRiskGate({
+      portfolio,
+      symbol: 'NVDA',
+      side: 'SELL',
+      quantity: 15,
+      price: afterHoursCandle.close,
+      fee: 1,
+      totalEquity: 100000,
+      limits: {
+        ...DEFAULT_RISK_LIMITS,
+        executionMode: 'LIVE' as unknown as RiskLimits['executionMode'],
+      },
+      latestCandle: afterHoursCandle,
+      forceExit: true,
+    });
+    expect(forcedLive.approved).toBe(false);
+    expect(forcedLive.rule).toBe('FAIL_CLOSED_PAPER_ONLY');
+  });
+
+  it('enforces DESK_AGGREGATE_EXPOSURE_CAP and DESK_SYMBOL_STACK_CAP across strategy sleeves', () => {
+    const market = buildTestMarket();
+    const portfolio = createInitialPortfolio('neural-perceptron', 100000, market);
+    const regularCandle = { ...market.MSFT[market.MSFT.length - 1], isRegularHours: true };
+
+    const aggBlocked = evaluateRiskGate({
+      portfolio,
+      symbol: 'MSFT',
+      side: 'BUY',
+      quantity: 20,
+      price: 400,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, maxDeskAggregateExposurePct: 2.1 },
+      latestCandle: regularCandle,
+      deskAggregateInvestedRatio: 2.05,
+    });
+    expect(aggBlocked.approved).toBe(false);
+    expect(aggBlocked.rule).toBe('DESK_AGGREGATE_EXPOSURE_CAP');
+
+    const stackBlocked = evaluateRiskGate({
+      portfolio,
+      symbol: 'MSFT',
+      side: 'BUY',
+      quantity: 20,
+      price: 400,
+      fee: 1,
+      totalEquity: 100000,
+      limits: { ...DEFAULT_RISK_LIMITS, maxDeskSymbolStackPct: 0.75 },
+      latestCandle: regularCandle,
+      deskAggregateInvestedRatio: 1.0,
+      deskSymbolStackRatio: 0.7,
+    });
+    expect(stackBlocked.approved).toBe(false);
+    expect(stackBlocked.rule).toBe('DESK_SYMBOL_STACK_CAP');
+  });
 });
+

@@ -12,6 +12,12 @@ interface StrategyConfigViewProps {
   metaUpdates: number;
   metaTruePositives: number;
   metaTotalEvaluated: number;
+  metaBrierSum?: number;
+  shadowUpdates?: number;
+  shadowEvaluated?: number;
+  shadowFalseNegatives?: number;
+  shadowBrierSum?: number;
+  activeShadowCount?: number;
   onSelectStrategy: (id: StrategyId) => void;
   onUpdateConfig: (patch: Partial<StrategyConfig>) => void;
   onResetWeights: () => void;
@@ -26,6 +32,12 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
   metaUpdates,
   metaTruePositives,
   metaTotalEvaluated,
+  metaBrierSum = 0,
+  shadowUpdates = 0,
+  shadowEvaluated = 0,
+  shadowFalseNegatives = 0,
+  shadowBrierSum = 0,
+  activeShadowCount = 0,
   onSelectStrategy,
   onUpdateConfig,
   onResetWeights,
@@ -45,11 +57,15 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
     { label: 'VWAP Fairness', value: metaWeights.vwapFairness },
     { label: 'Breadth Alignment', value: metaWeights.breadthAlignment },
     { label: 'SPY Residual Spread', value: metaWeights.residualSpread },
-    { label: 'ATR Volatility Penalty', value: metaWeights.volatilityPenalty },
+    { label: 'ER×ATR Chop Penalty', value: metaWeights.volatilityPenalty },
   ];
 
   const metaPrecisionPct =
     metaTotalEvaluated > 0 ? (metaTruePositives / metaTotalEvaluated) * 100 : 0;
+  const metaBrier = metaTotalEvaluated > 0 ? metaBrierSum / metaTotalEvaluated : null;
+  const shadowFnRatePct =
+    shadowEvaluated > 0 ? (shadowFalseNegatives / shadowEvaluated) * 100 : 0;
+  const shadowBrier = shadowEvaluated > 0 ? shadowBrierSum / shadowEvaluated : null;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -548,11 +564,32 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 </div>
               ))}
             </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  Counterfactual Shadow Labeling
+                </span>
+                <span className="font-mono text-slate-500 dark:text-slate-400">
+                  {activeShadowCount} open · 0.25/overlap lr
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                <span>
+                  {shadowUpdates} updates · {shadowFalseNegatives}/{shadowEvaluated} FN (
+                  {shadowFnRatePct.toFixed(0)}%)
+                </span>
+                <span>
+                  Brier {metaBrier !== null ? metaBrier.toFixed(3) : '—'} live ·{' '}
+                  {shadowBrier !== null ? shadowBrier.toFixed(3) : '—'} shadow
+                </span>
+              </div>
+            </div>
           </div>
         </div>
 
         <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50/50 dark:bg-[#070B12]/50">
-          Primary &amp; Meta-Labeler weights adapt strictly causally after resolved round-trips and remain frozen during Walk-Forward Out-of-Sample evaluation.
+          Primary &amp; Meta-Labeler weights adapt causally from resolved trades and deduplicated counterfactual shadow episodes, and remain frozen during Walk-Forward Out-of-Sample evaluation.
         </div>
       </div>
     </div>

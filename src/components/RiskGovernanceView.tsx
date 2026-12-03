@@ -13,10 +13,21 @@ export interface AlpacaBridgeStatus {
   error?: string;
 }
 
+export interface LiveServerMeta {
+  active?: boolean;
+  lastPollAtIso?: string | null;
+  lastFlattenDateEt?: string | null;
+  serverTimeEt?: string | null;
+  heartbeatAlert?: string | null;
+}
+
 interface RiskGovernanceViewProps {
   limits: RiskLimits;
   riskEvents: RiskEvent[];
   alpacaStatus: AlpacaBridgeStatus;
+  serverMeta?: LiveServerMeta;
+  hasAnyOpenPositions?: boolean;
+  onEmergencyFlatten?: () => void;
   onUpdateLimits: (patch: Partial<RiskLimits>) => void;
 }
 
@@ -24,6 +35,9 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
   limits,
   riskEvents,
   alpacaStatus,
+  serverMeta,
+  hasAnyOpenPositions = false,
+  onEmergencyFlatten,
   onUpdateLimits,
 }) => {
   const blockedCount = riskEvents.filter((e) => e.status === 'BLOCKED').length;
@@ -32,36 +46,48 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5 desk-surface rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
+          <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 Fail-Closed Risk Gateway
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Independent boundary enforced before every AI and manual order
+                Position-reduction exits bypass BUY-only session &amp; liquidity gates
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onUpdateLimits({ halted: !limits.halted })}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                limits.halted
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'bg-rose-600 text-white hover:bg-rose-700'
-              }`}
-            >
-              {limits.halted ? (
-                <>
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Resume Gateway
-                </>
-              ) : (
-                <>
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  Emergency Halt
-                </>
+            <div className="flex items-center gap-2 shrink-0">
+              {onEmergencyFlatten && (
+                <button
+                  type="button"
+                  onClick={onEmergencyFlatten}
+                  disabled={!hasAnyOpenPositions}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Flatten All
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => onUpdateLimits({ halted: !limits.halted })}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  limits.halted
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-rose-600 text-white hover:bg-rose-700'
+                }`}
+              >
+                {limits.halted ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Resume Gateway
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    Emergency Halt
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <div className="p-5 space-y-5">
@@ -81,7 +107,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                       : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {limits.halted ? 'HALTED (All Orders Blocked)' : 'ACTIVE (Enforcing)'}
+                  {limits.halted ? 'HALTED (Buys Blocked · Force Exits Allowed)' : 'ACTIVE (Enforcing)'}
                 </div>
               </div>
               <div>
@@ -124,6 +150,13 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                     Paper Equity ${alpacaStatus.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     {typeof alpacaStatus.buyingPower === 'number' &&
                       ` · Buying Power $${alpacaStatus.buyingPower.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  </div>
+                )}
+                {serverMeta?.serverTimeEt && (
+                  <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                    Durable Server Clock: {serverMeta.serverTimeEt}
+                    {serverMeta.lastFlattenDateEt ? ` · Last EOD Flatten ${serverMeta.lastFlattenDateEt}` : ''}
+                    {serverMeta.active ? ' · Auto-Scheduler Running' : ' · Scheduler Paused'}
                   </div>
                 )}
               </div>
@@ -301,7 +334,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
             <div>
               <div className="flex items-center justify-between text-xs mb-2">
                 <label htmlFor="vol-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Bar Liquidity Participation
+                  Max Bar Liquidity Participation (Entries)
                 </label>
                 <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                   {(limits.maxBarVolumePct * 100).toFixed(1)}%
@@ -319,6 +352,58 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                 }
                 className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
               />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="desk-exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                  Max Desk Aggregate Exposure (3 Sleeves)
+                </label>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {((limits.maxDeskAggregateExposurePct ?? 2.1) * 100).toFixed(0)}%
+                </span>
+              </div>
+              <input
+                id="desk-exp-cap"
+                type="range"
+                min={100}
+                max={300}
+                step={10}
+                value={Math.round((limits.maxDeskAggregateExposurePct ?? 2.1) * 100)}
+                onChange={(e) =>
+                  onUpdateLimits({ maxDeskAggregateExposurePct: Number(e.target.value) / 100 })
+                }
+                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+              />
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Prevents all 3 sleeves from simultaneously reaching full 100% risk-on exposure
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="desk-stack-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                  Max Cross-Sleeve Symbol Stack
+                </label>
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {((limits.maxDeskSymbolStackPct ?? 0.75) * 100).toFixed(0)}%
+                </span>
+              </div>
+              <input
+                id="desk-stack-cap"
+                type="range"
+                min={30}
+                max={150}
+                step={5}
+                value={Math.round((limits.maxDeskSymbolStackPct ?? 0.75) * 100)}
+                onChange={(e) =>
+                  onUpdateLimits({ maxDeskSymbolStackPct: Number(e.target.value) / 100 })
+                }
+                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+              />
+              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Caps combined weight of the same symbol summed across Momentum, Z-Score &amp; Ensemble sleeves
+              </div>
             </div>
           </div>
         </div>

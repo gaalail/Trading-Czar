@@ -21,7 +21,11 @@ import { DiscoveryRadarPanel } from './components/DiscoveryRadarPanel';
 import { EquityChart } from './components/EquityChart';
 import { ExperimentRegistryView } from './components/ExperimentRegistryView';
 import { PriceChart } from './components/PriceChart';
-import { RiskGovernanceView, type AlpacaBridgeStatus } from './components/RiskGovernanceView';
+import {
+  RiskGovernanceView,
+  type AlpacaBridgeStatus,
+  type LiveServerMeta,
+} from './components/RiskGovernanceView';
 import { StrategyConfigView } from './components/StrategyConfigView';
 import { TradeLedgerView } from './components/TradeLedgerView';
 import { parseJsonResponse } from './lib/safeJson';
@@ -47,9 +51,10 @@ import {
   computeTotalEquity,
   createInitialPortfolio,
   executeOrder,
+  flattenPortfolioPositions,
   markToMarketAndRecord,
   runDiscoveredSymbolWalkForward,
-  stepAISignals,
+  stepDeskSleeves,
 } from './engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from './engine/risk';
 import {
@@ -63,6 +68,7 @@ import type {
   BacktestRow,
   Candle,
   ExperimentRecord,
+  LiveDeskServerState,
   ModelDecision,
   PortfolioBacktestSummary,
   PortfolioState,
@@ -130,11 +136,13 @@ function createWorkspace(
       seedsBySymbol[profile.id] = next.nextSeed;
     }
 
+    const deskStep = stepDeskSleeves(sleeves, candlesBySymbol, strategyConfigs, true, limits, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+    });
     for (const strat of STRATEGY_LIST) {
-      const cfg = strategyConfigs[strat.id];
-      const res = stepAISignals(sleeves[strat.id], candlesBySymbol, cfg, true, limits);
-      sleeves[strat.id] = markToMarketAndRecord(res.portfolio, candlesBySymbol, 'NVDA');
-      decisionsByStrategy[strat.id] = res.decisions;
+      sleeves[strat.id] = deskStep.sleeves[strat.id];
+      decisionsByStrategy[strat.id] = deskStep.decisionsByStrategy[strat.id];
     }
   }
 
@@ -194,6 +202,13 @@ export function App() {
   const [feedMode, setFeedMode] = useState<'simulated' | 'alpaca'>('simulated');
   const [alpacaSyncing, setAlpacaSyncing] = useState(false);
   const [alpacaFeedError, setAlpacaFeedError] = useState<string | null>(null);
+  const [liveServerMeta, setLiveServerMeta] = useState<LiveServerMeta>({
+    active: false,
+    lastPollAtIso: null,
+    lastFlattenDateEt: null,
+    serverTimeEt: null,
+    heartbeatAlert: null,
+  });
   const [discoveryMovers, setDiscoveryMovers] = useState<RankedDiscoveryMover[]>(() =>
     rankDiscoveryMovers(buildSimulatedDiscoverySnapshots(101))
   );
@@ -301,117 +316,75 @@ export function App() {
     [feedMode, alpacaStatus.configured]
   );
 
-  const syncAlpacaLiveWorkspace = useCallback(
-    async (resetSleeves: boolean, forceStep: boolean): Promise<boolean> => {
+  const applyServerLiveState = useCallback((data: LiveDeskServerState) => {
+    setLiveServerMeta({
+      active: data.active,
+      lastPollAtIso: data.lastPollAtIso,
+      lastFlattenDateEt: data.lastFlattenDateEt,
+      serverTimeEt: data.serverTimeEt,
+      heartbeatAlert: data.heartbeatAlert,
+    });
+    setIsRunning(Boolean(data.active));
+    setAutoExecuteAI(Boolean(data.autoExecuteAI));
+    if (data.strategyConfigs) {
+      setStrategyConfigs(data.strategyConfigs);
+    }
+    if (data.riskLimits) {
+      setRiskLimits(data.riskLimits);
+    }
+    if (data.candlesBySymbol && data.sleeves && data.decisionsByStrategy) {
+      const candles = data.candlesBySymbol;
+      const sleeves = data.sleeves;
+      const decisions = data.decisionsByStrategy;
+      setWorkspace((prev) => ({
+        candlesBySymbol: candles,
+        seedsBySymbol: prev.seedsBySymbol,
+        sleeves,
+        decisionsByStrategy: decisions,
+      }));
+    }
+  }, []);
+
+  const callLiveEndpoint = useCallback(
+    async (endpoint: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<boolean> => {
       setAlpacaSyncing(true);
       try {
-        const res = await fetch('/api/alpaca/universe-bars?limit=140');
-        const payload = await parseJsonResponse<{
-          barsBySymbol?: Record<string, RawCandle[]>;
-          error?: string;
-        }>(res, 'Alpaca Universe Bars API');
-        if (!res.ok || !payload.barsBySymbol) {
-          throw new Error(payload.error || 'Failed to load Alpaca market bars.');
-        }
-
-        const nextCandles = {} as Record<SymbolId, Candle[]>;
-        for (const profile of SYMBOL_LIST) {
-          const raw = payload.barsBySymbol[profile.id];
-          if (!Array.isArray(raw) || raw.length < 25) {
-            throw new Error(`Insufficient Alpaca bars returned for ${profile.id}.`);
-          }
-          nextCandles[profile.id] = enrichMarketIntelligence(raw);
-        }
-
-        setWorkspace((prev) => {
-          if (resetSleeves) {
-            const sleeves = {} as Record<StrategyId, PortfolioState>;
-            const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
-            for (const strat of STRATEGY_LIST) {
-              sleeves[strat.id] = createInitialPortfolio(strat.id, INITIAL_CAPITAL, nextCandles);
-              decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
-              const cfg = strategyConfigs[strat.id];
-              for (const profile of SYMBOL_LIST) {
-                decisionsByStrategy[strat.id][profile.id] = evaluateModel(
-                  profile.id,
-                  nextCandles[profile.id],
-                  cfg,
-                  sleeves[strat.id].weights,
-                  false,
-                  0,
-                  computeMarketBreadth(nextCandles, profile.id),
-                  { metaWeights: sleeves[strat.id].metaWeights }
-                );
-              }
-            }
-            return {
-              candlesBySymbol: nextCandles,
-              seedsBySymbol: prev.seedsBySymbol,
-              sleeves,
-              decisionsByStrategy,
-            };
-          }
-
-          const isNewBar = SYMBOL_LIST.some((profile) => {
-            const prevLast = prev.candlesBySymbol[profile.id]?.[prev.candlesBySymbol[profile.id].length - 1];
-            const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
-            return !prevLast || prevLast.timestamp !== nextLast.timestamp;
-          });
-
-          const hasChanged =
-            isNewBar ||
-            SYMBOL_LIST.some((profile) => {
-              const prevLast = prev.candlesBySymbol[profile.id]?.[prev.candlesBySymbol[profile.id].length - 1];
-              const nextLast = nextCandles[profile.id][nextCandles[profile.id].length - 1];
-              return (
-                !prevLast ||
-                prevLast.close !== nextLast.close ||
-                prevLast.volume !== nextLast.volume
-              );
-            });
-
-          if (!hasChanged && !forceStep) {
-            return prev;
-          }
-
-          const nextSleeves = { ...prev.sleeves };
-          const nextDecisions = { ...prev.decisionsByStrategy };
-          for (const strat of STRATEGY_LIST) {
-            const cfg = strategyConfigs[strat.id];
-            const stepped = stepAISignals(
-              prev.sleeves[strat.id],
-              nextCandles,
-              cfg,
-              autoExecuteAI,
-              riskLimits,
-              { entriesEnabled: forceStep || isNewBar }
-            );
-            nextSleeves[strat.id] = markToMarketAndRecord(
-              stepped.portfolio,
-              nextCandles,
-              activeSymbol
-            );
-            nextDecisions[strat.id] = stepped.decisions;
-          }
-
-          return {
-            candlesBySymbol: nextCandles,
-            seedsBySymbol: prev.seedsBySymbol,
-            sleeves: nextSleeves,
-            decisionsByStrategy: nextDecisions,
-          };
+        const res = await fetch(endpoint, {
+          method,
+          headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
         });
-
-        setAlpacaFeedError(null);
-        return true;
+        const payload = await parseJsonResponse<LiveDeskServerState & { error?: string }>(
+          res,
+          `Live Desk API (${endpoint})`
+        );
+        if (!res.ok) {
+          throw new Error(payload.error || `Live server request failed (${res.status}).`);
+        }
+        applyServerLiveState(payload);
+        setAlpacaFeedError(payload.heartbeatAlert ?? null);
+        return Boolean(payload.candlesBySymbol && payload.sleeves);
       } catch (err) {
-        setAlpacaFeedError(err instanceof Error ? err.message : 'Unable to sync Alpaca bars.');
+        setAlpacaFeedError(err instanceof Error ? err.message : 'Unable to sync durable live server.');
         return false;
       } finally {
         setAlpacaSyncing(false);
       }
     },
-    [strategyConfigs, autoExecuteAI, riskLimits, activeSymbol]
+    [applyServerLiveState]
+  );
+
+  const syncAlpacaLiveWorkspace = useCallback(
+    async (resetSleeves: boolean, forceStep: boolean): Promise<boolean> => {
+      if (resetSleeves) {
+        return callLiveEndpoint('/api/live/reset', 'POST');
+      }
+      if (forceStep) {
+        return callLiveEndpoint('/api/live/step', 'POST');
+      }
+      return callLiveEndpoint('/api/live/state', 'GET');
+    },
+    [callLiveEndpoint]
   );
 
   useEffect(() => {
@@ -445,7 +418,8 @@ export function App() {
               error: acc.error,
             });
             if (acc.connected) {
-              const ok = await syncAlpacaLiveWorkspace(true, false);
+              // Hydrate persisted durable server state on boot instead of resetting sleeves
+              const ok = await syncAlpacaLiveWorkspace(false, false);
               if (active && ok) {
                 setFeedMode('alpaca');
                 void scanMarketMovers('alpaca', true);
@@ -531,48 +505,49 @@ export function App() {
         nextSeeds[profile.id] = appended.nextSeed;
       }
 
-      const nextSleeves = { ...prev.sleeves };
-      const nextDecisions = { ...prev.decisionsByStrategy };
-
-      for (const strat of STRATEGY_LIST) {
-        const cfg = strategyConfigs[strat.id];
-        const stepped = stepAISignals(
-          prev.sleeves[strat.id],
-          nextCandles,
-          cfg,
-          autoExecuteAI,
-          riskLimits
-        );
-        nextSleeves[strat.id] = markToMarketAndRecord(
-          stepped.portfolio,
-          nextCandles,
-          activeSymbol
-        );
-        nextDecisions[strat.id] = stepped.decisions;
-      }
+      const stepped = stepDeskSleeves(
+        prev.sleeves,
+        nextCandles,
+        strategyConfigs,
+        autoExecuteAI,
+        riskLimits,
+        { entriesEnabled: true, activeSymbol }
+      );
 
       return {
         candlesBySymbol: nextCandles,
         seedsBySymbol: nextSeeds,
-        sleeves: nextSleeves,
-        decisionsByStrategy: nextDecisions,
+        sleeves: stepped.sleeves,
+        decisionsByStrategy: stepped.decisionsByStrategy,
       };
     });
   }, [feedMode, syncAlpacaLiveWorkspace, strategyConfigs, autoExecuteAI, activeSymbol, riskLimits]);
 
   useEffect(() => {
-    if (!isRunning) return;
     if (feedMode === 'alpaca') {
       const timer = window.setInterval(() => {
         void syncAlpacaLiveWorkspace(false, false);
       }, 15000);
       return () => window.clearInterval(timer);
     }
+    if (!isRunning) return;
     const timer = window.setInterval(() => {
       advanceMarketBar();
     }, speedMs);
     return () => window.clearInterval(timer);
   }, [isRunning, feedMode, speedMs, advanceMarketBar, syncAlpacaLiveWorkspace]);
+
+  const handleToggleStartPause = useCallback(() => {
+    if (feedMode === 'alpaca') {
+      if (isRunning) {
+        void callLiveEndpoint('/api/live/pause', 'POST');
+      } else {
+        void callLiveEndpoint('/api/live/start', 'POST', { autoExecuteAI });
+      }
+      return;
+    }
+    setIsRunning((r) => !r);
+  }, [feedMode, isRunning, callLiveEndpoint, autoExecuteAI]);
 
   const handleReset = useCallback(() => {
     setIsRunning(false);
@@ -585,17 +560,58 @@ export function App() {
     setWorkspace(createWorkspace(strategyConfigs, riskLimits, 0, nextSalt));
   }, [feedMode, syncAlpacaLiveWorkspace, resetSalt, strategyConfigs, riskLimits]);
 
+  const handleEmergencyFlatten = useCallback(() => {
+    if (feedMode === 'alpaca') {
+      void callLiveEndpoint('/api/live/flatten', 'POST');
+      return;
+    }
+    setWorkspace((prev) => {
+      const nextSleeves = { ...prev.sleeves };
+      const nextDecisions = { ...prev.decisionsByStrategy };
+      for (const strat of STRATEGY_LIST) {
+        const closed = flattenPortfolioPositions(
+          prev.sleeves[strat.id],
+          prev.candlesBySymbol,
+          strategyConfigs[strat.id],
+          riskLimits,
+          'Manual emergency flatten executed across desk sleeve.'
+        );
+        nextSleeves[strat.id] = markToMarketAndRecord(closed, prev.candlesBySymbol, activeSymbol);
+        nextDecisions[strat.id] = { ...prev.decisionsByStrategy[strat.id] };
+        for (const profile of SYMBOL_LIST) {
+          const candles = prev.candlesBySymbol[profile.id];
+          const pos = nextSleeves[strat.id].positions[profile.id];
+          nextDecisions[strat.id][profile.id] = evaluateModel(
+            profile.id,
+            candles,
+            strategyConfigs[strat.id],
+            nextSleeves[strat.id].weights,
+            pos.quantity > 0,
+            pos.unrealizedPnlPct,
+            computeMarketBreadth(prev.candlesBySymbol, profile.id),
+            { metaWeights: nextSleeves[strat.id].metaWeights, barsHeld: computeBarsHeld(candles, pos) }
+          );
+        }
+      }
+      return {
+        ...prev,
+        sleeves: nextSleeves,
+        decisionsByStrategy: nextDecisions,
+      };
+    });
+  }, [feedMode, callLiveEndpoint, strategyConfigs, riskLimits, activeSymbol]);
+
   const handleToggleFeedMode = useCallback(() => {
-    setIsRunning(false);
     setInspectedTicker(null);
     if (feedMode === 'simulated') {
-      void syncAlpacaLiveWorkspace(true, false).then((ok) => {
+      void syncAlpacaLiveWorkspace(false, false).then((ok) => {
         if (ok) {
           setFeedMode('alpaca');
           void scanMarketMovers('alpaca', true);
         }
       });
     } else {
+      setIsRunning(false);
       setFeedMode('simulated');
       setAlpacaFeedError(null);
       setWorkspace(createWorkspace(strategyConfigs, riskLimits, 18, resetSalt));
@@ -603,7 +619,34 @@ export function App() {
     }
   }, [feedMode, syncAlpacaLiveWorkspace, scanMarketMovers, strategyConfigs, riskLimits, resetSalt]);
 
+  const syncLiveConfig = useCallback(
+    (payload: {
+      autoExecuteAI?: boolean;
+      riskLimits?: Partial<RiskLimits>;
+      strategyConfigs?: Partial<Record<StrategyId, Partial<StrategyConfig>>>;
+      resetWeightsStrategyId?: StrategyId;
+    }) => {
+      if (feedMode !== 'alpaca') return;
+      void fetch('/api/live/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {
+        // Live server sync retry occurs on next poll
+      });
+    },
+    [feedMode]
+  );
+
   const handleManualOrder = (side: 'BUY' | 'SELL', targetSymbol: SymbolId = activeSymbol) => {
+    if (feedMode === 'alpaca') {
+      void callLiveEndpoint('/api/live/order', 'POST', {
+        strategyId: activeStrategyId,
+        symbol: targetSymbol,
+        side,
+      });
+      return;
+    }
     setWorkspace((prev) => {
       const candles = prev.candlesBySymbol[targetSymbol];
       const sleeve = prev.sleeves[activeStrategyId];
@@ -617,7 +660,8 @@ export function App() {
         'MANUAL',
         null,
         `Manual ${side.toLowerCase()} order executed on ${currentStrategyConfig.name} sleeve.`,
-        riskLimits
+        riskLimits,
+        { forceExit: side === 'SELL' }
       );
       const marked = markToMarketAndRecord(nextPortfolio, prev.candlesBySymbol, activeSymbol);
       const pos = marked.positions[targetSymbol];
@@ -661,6 +705,7 @@ export function App() {
         ...patch,
       },
     }));
+    syncLiveConfig({ strategyConfigs: { [activeStrategyId]: patch } });
   };
 
   const handleToggleGlobalFilter = (
@@ -673,9 +718,10 @@ export function App() {
       | 'useBetaResidualSpread'
       | 'useMetaLabeling'
   ) => {
+    let nextVal = true;
     setStrategyConfigs((prev) => {
       const allOn = Object.values(prev).every((c) => c[key]);
-      const nextVal = !allOn;
+      nextVal = !allOn;
       const updated = { ...prev };
       for (const strat of STRATEGY_LIST) {
         updated[strat.id] = {
@@ -684,6 +730,13 @@ export function App() {
         };
       }
       return updated;
+    });
+    syncLiveConfig({
+      strategyConfigs: {
+        'neural-perceptron': { [key]: nextVal },
+        'mean-reversion': { [key]: nextVal },
+        'regime-ensemble': { [key]: nextVal },
+      },
     });
   };
 
@@ -700,9 +753,16 @@ export function App() {
           metaUpdates: 0,
           metaTruePositives: 0,
           metaTotalEvaluated: 0,
+          metaBrierSum: 0,
+          shadowTrades: [],
+          shadowUpdates: 0,
+          shadowEvaluated: 0,
+          shadowFalseNegatives: 0,
+          shadowBrierSum: 0,
         },
       },
     }));
+    syncLiveConfig({ resetWeightsStrategyId: activeStrategyId });
   };
 
   const handleSaveBacktestExperiment = (row: BacktestRow) => {
@@ -1001,6 +1061,14 @@ export function App() {
   const investedValue = totalEquity - activePortfolio.cash;
   const investedPct = totalEquity > 0 ? (investedValue / totalEquity) * 100 : 0;
 
+  const hasAnyOpenPositions = useMemo(
+    () =>
+      STRATEGY_LIST.some((strat) =>
+        Object.values(workspace.sleeves[strat.id].positions).some((p) => p.quantity > 0)
+      ),
+    [workspace.sleeves]
+  );
+
   const equitySeriesForChart = useMemo(
     () =>
       STRATEGY_LIST.map((strat) => ({
@@ -1173,16 +1241,21 @@ export function App() {
       <div className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400">
         <div>
           {feedMode === 'alpaca'
-            ? `Alpaca ${alpacaStatus.feed.toUpperCase()} Live Feed · Local Paper`
+            ? `Alpaca ${alpacaStatus.feed.toUpperCase()} Live Feed · Durable Paper`
             : 'Simulated Feed · Paper Mode'}
         </div>
         <div className="mt-0.5 font-mono">
           {riskLimits.halted
-            ? 'Gateway Halted'
+            ? 'Gateway Halted (Exits Open)'
             : latestCandle.isRegularHours
               ? 'US Session Open (09:30–16:00)'
-              : 'Extended Hours (Gated)'}
+              : 'Extended Hours (Entries Gated)'}
         </div>
+        {feedMode === 'alpaca' && liveServerMeta.serverTimeEt && (
+          <div className="mt-0.5 font-mono text-[11px] text-slate-400 dark:text-slate-500">
+            Server {liveServerMeta.serverTimeEt}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1268,9 +1341,21 @@ export function App() {
               {feedMode === 'alpaca' ? 'Sync Live' : 'Step Bar'}
             </button>
 
+            {hasAnyOpenPositions && (
+              <button
+                type="button"
+                onClick={handleEmergencyFlatten}
+                disabled={alpacaSyncing}
+                title="Close all open long positions across all three strategy sleeves"
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 rounded-md hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Flatten All
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setIsRunning((r) => !r)}
+              onClick={handleToggleStartPause}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isRunning
                   ? 'bg-rose-600 text-white hover:bg-rose-700'
@@ -1301,16 +1386,29 @@ export function App() {
             </button>
           </div>
         </header>
-        {alpacaFeedError && (
-          <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/60 px-6 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between">
-            <span>{alpacaFeedError}</span>
-            <button
-              type="button"
-              onClick={() => setAlpacaFeedError(null)}
-              className="underline cursor-pointer"
-            >
-              Dismiss
-            </button>
+        {(alpacaFeedError || (feedMode === 'alpaca' && liveServerMeta.heartbeatAlert)) && (
+          <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/60 px-6 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-4">
+            <span>{alpacaFeedError ?? liveServerMeta.heartbeatAlert}</span>
+            <div className="flex items-center gap-3 shrink-0">
+              {feedMode === 'alpaca' && (
+                <button
+                  type="button"
+                  onClick={() => void syncAlpacaLiveWorkspace(false, false)}
+                  className="underline cursor-pointer"
+                >
+                  Retry Sync
+                </button>
+              )}
+              {alpacaFeedError && (
+                <button
+                  type="button"
+                  onClick={() => setAlpacaFeedError(null)}
+                  className="underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1358,6 +1456,10 @@ export function App() {
                 Alpha vs. Bench {stats.alphaPct >= 0 ? '+' : ''}
                 {stats.alphaPct.toFixed(2)}% · Fees ${activePortfolio.totalFees.toFixed(2)}
               </div>
+              <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                Realized {stats.realizedPnl >= 0 ? '+' : ''}${stats.realizedPnl.toFixed(2)} · Open{' '}
+                {stats.unrealizedPnl >= 0 ? '+' : ''}${stats.unrealizedPnl.toFixed(2)}
+              </div>
               {openMetricHelp === 'return' && (
                 <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
                   <strong>Alpha vs. Bench</strong> shows how much better (or worse) the AI did than simply buying and holding all 6 stocks equally over the same window.
@@ -1380,15 +1482,20 @@ export function App() {
                 </button>
               </div>
               <div className="mt-1 text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                {stats.sharpeRatio.toFixed(2)} Sharpe
+                {stats.sharpeSampleReady
+                  ? `${stats.sharpeRatio.toFixed(2)} Sharpe`
+                  : `Warming (${stats.sharpeSampleCount}/26b)`}
               </div>
               <div className="mt-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                Sortino {stats.sortinoRatio.toFixed(2)} · Calmar {stats.calmarRatio.toFixed(2)} · DD -
+                {stats.sharpeSampleReady
+                  ? `Sortino ${stats.sortinoRatio.toFixed(2)}`
+                  : 'Sortino Warming'}{' '}
+                · Calmar {stats.calmarRatio.toFixed(2)} · DD -
                 {activePortfolio.maxDrawdownPct.toFixed(2)}%
               </div>
               {openMetricHelp === 'risk' && (
                 <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                  <strong>Sharpe</strong> grades return vs. total bumps. <strong>Sortino</strong> only penalizes losing drops. <strong>Calmar</strong> compares gain to <strong>Max Drawdown</strong> (worst peak-to-trough drop).
+                  <strong>Sharpe</strong> grades return vs. total bumps after at least 26 observed 15m bars (1 full US session) to avoid small-sample inflation. <strong>Sortino</strong> only penalizes losing drops. <strong>Calmar</strong> compares gain to <strong>Max Drawdown</strong>.
                 </p>
               )}
             </div>
@@ -1413,11 +1520,12 @@ export function App() {
                 {stats.winRatePct.toFixed(1)}% Win
               </div>
               <div className="mt-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {stats.closedCount} Closed · Profit Factor {stats.profitFactor.toFixed(2)}
+                {stats.closedCount} Closed · PF{' '}
+                {stats.hasZeroLosses ? '∞' : stats.profitFactor.toFixed(2)}
               </div>
               {openMetricHelp === 'accuracy' && (
                 <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                  <strong>Profit Factor</strong> is total dollars won divided by total dollars lost. Above 1.0 means winners outweigh losers even if Win Rate is under 50%.
+                  <strong>Profit Factor</strong> is total dollars won divided by total dollars lost. Displays ∞ when winners have zero offsetting losses.
                 </p>
               )}
             </div>
@@ -1457,7 +1565,10 @@ export function App() {
                       <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
                         <span>${item.equity.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>
                         <span>
-                          Sharpe {item.stats.sharpeRatio.toFixed(2)} · {item.openCount} open · {item.portfolio.trades.length} fills
+                          {item.stats.sharpeSampleReady
+                            ? `Sharpe ${item.stats.sharpeRatio.toFixed(2)}`
+                            : `Sharpe ${item.stats.sharpeSampleCount}/26b`}{' '}
+                          · {item.openCount} open · {item.portfolio.trades.length} fills
                         </span>
                       </div>
                     </button>
@@ -1530,7 +1641,11 @@ export function App() {
 
                       <button
                         type="button"
-                        onClick={() => setAutoExecuteAI((v) => !v)}
+                        onClick={() => {
+                          const nextVal = !autoExecuteAI;
+                          setAutoExecuteAI(nextVal);
+                          syncLiveConfig({ autoExecuteAI: nextVal });
+                        }}
                         className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
                           autoExecuteAI
                             ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
@@ -2007,6 +2122,12 @@ export function App() {
               metaUpdates={activePortfolio.metaUpdates}
               metaTruePositives={activePortfolio.metaTruePositives}
               metaTotalEvaluated={activePortfolio.metaTotalEvaluated}
+              metaBrierSum={activePortfolio.metaBrierSum ?? 0}
+              shadowUpdates={activePortfolio.shadowUpdates ?? 0}
+              shadowEvaluated={activePortfolio.shadowEvaluated ?? 0}
+              shadowFalseNegatives={activePortfolio.shadowFalseNegatives ?? 0}
+              shadowBrierSum={activePortfolio.shadowBrierSum ?? 0}
+              activeShadowCount={activePortfolio.shadowTrades?.length ?? 0}
               onSelectStrategy={handleSelectStrategy}
               onUpdateConfig={handleUpdateStrategyConfig}
               onResetWeights={handleResetWeights}
@@ -2025,7 +2146,13 @@ export function App() {
               limits={riskLimits}
               riskEvents={activePortfolio.riskEvents}
               alpacaStatus={alpacaStatus}
-              onUpdateLimits={(patch) => setRiskLimits((prev) => ({ ...prev, ...patch }))}
+              serverMeta={feedMode === 'alpaca' ? liveServerMeta : undefined}
+              hasAnyOpenPositions={hasAnyOpenPositions}
+              onEmergencyFlatten={handleEmergencyFlatten}
+              onUpdateLimits={(patch) => {
+                setRiskLimits((prev) => ({ ...prev, ...patch }));
+                syncLiveConfig({ riskLimits: patch });
+              }}
             />
           )}
 

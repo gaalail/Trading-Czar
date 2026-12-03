@@ -46,6 +46,9 @@ export interface Candle extends RawCandle {
   adx14: number;
   plusDi14: number;
   minusDi14: number;
+  er5: number;
+  er20: number;
+  atrPct20Norm: number;
 }
 
 export type StrategyId = 'neural-perceptron' | 'mean-reversion' | 'regime-ensemble';
@@ -108,6 +111,7 @@ export interface ModelDecision {
   score: number;
   rationale: string;
   contributions: FeatureContribution[];
+  buyProb?: number;
   metaPassProb?: number;
   metaVetoed?: boolean;
 }
@@ -121,10 +125,29 @@ export interface EntryFeatureSnapshot {
   vwapDistPct?: number;
   adx14?: number;
   atrPct?: number;
+  atrPct20Norm?: number;
+  er5?: number;
+  er20?: number;
   betaToSpy?: number;
   residualZScore20?: number;
   breadthSupport?: number;
   primaryConfidence?: number;
+}
+
+export interface ShadowTrade {
+  id: string;
+  symbol: SymbolId;
+  source: 'META_VETO' | 'CONFIDENCE_GATE';
+  openedAtTimestamp: string;
+  openedAtIndex: number;
+  barsHeld: number;
+  entryPrice: number;
+  stopLossPct: number;
+  takeProfitPct: number;
+  maxHoldingBars: number;
+  predictedProb: number;
+  maxOverlap: number;
+  entryFeatures: EntryFeatureSnapshot;
 }
 
 export interface Position {
@@ -151,6 +174,7 @@ export interface TradeFill {
   price: number;
   fee: number;
   impactBps: number;
+  iexParticipationPct?: number;
   realizedPnl: number | null;
   confidence: number | null;
   reason: string;
@@ -161,6 +185,8 @@ export interface RiskLimits {
   maxPortfolioExposurePct: number;
   maxSinglePositionPct: number;
   maxCorrelatedExposurePct: number;
+  maxDeskAggregateExposurePct?: number;
+  maxDeskSymbolStackPct?: number;
   maxOrderNotional: number;
   maxBarVolumePct: number;
   enforceMarketHours: boolean;
@@ -209,6 +235,28 @@ export interface PortfolioState {
   metaUpdates: number;
   metaTruePositives: number;
   metaTotalEvaluated: number;
+  metaBrierSum?: number;
+  shadowTrades?: ShadowTrade[];
+  shadowUpdates?: number;
+  shadowEvaluated?: number;
+  shadowFalseNegatives?: number;
+  shadowBrierSum?: number;
+}
+
+export interface LiveDeskServerState {
+  initialized: boolean;
+  active: boolean;
+  autoExecuteAI: boolean;
+  strategyConfigs: Record<StrategyId, StrategyConfig>;
+  riskLimits: RiskLimits;
+  candlesBySymbol: Record<SymbolId, Candle[]> | null;
+  sleeves: Record<StrategyId, PortfolioState> | null;
+  decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>> | null;
+  lastPollAtIso: string | null;
+  lastNewBarTimestamp: string | null;
+  lastFlattenDateEt: string | null;
+  serverTimeEt: string;
+  heartbeatAlert: string | null;
 }
 
 export interface BacktestRow {
