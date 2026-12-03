@@ -132,6 +132,7 @@ export interface EntryFeatureSnapshot {
   residualZScore20?: number;
   breadthSupport?: number;
   primaryConfidence?: number;
+  metaPassProb?: number;
 }
 
 export interface ShadowTrade {

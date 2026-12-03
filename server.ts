@@ -294,13 +294,31 @@ async function startServer() {
     return decisionsByStrategy;
   }
 
+  function pickLatestBarSymbol(candlesBySymbol: Record<SymbolId, Candle[]>): SymbolId {
+    let bestSym: SymbolId = 'SPY';
+    let bestEpoch = -Infinity;
+    for (const sym of ['SPY', 'NVDA', 'AAPL', 'MSFT', 'QQQ', 'TSLA'] as SymbolId[]) {
+      const arr = candlesBySymbol[sym];
+      const last = arr?.[arr.length - 1];
+      const epoch = last?.barEpochMs ?? 0;
+      if (last && epoch > bestEpoch) {
+        bestEpoch = epoch;
+        bestSym = sym;
+      }
+    }
+    return bestSym;
+  }
+
   async function syncAndStepLiveServer(options?: {
     forceStep?: boolean;
     initializeOnly?: boolean;
     resetSleeves?: boolean;
   }): Promise<LiveDeskServerState> {
     if (liveSyncInFlight) {
-      return liveSyncInFlight;
+      if (!options?.forceStep && !options?.resetSleeves) {
+        return liveSyncInFlight;
+      }
+      await liveSyncInFlight.catch(() => {});
     }
     liveSyncInFlight = (async () => {
       const cfg = getAlpacaPaperConfig();
@@ -322,7 +340,8 @@ async function startServer() {
           })
         );
         const nextCandles = Object.fromEntries(entries) as Record<SymbolId, Candle[]>;
-        const latestBarTs = nextCandles.NVDA[nextCandles.NVDA.length - 1]?.timestamp ?? null;
+        const canonicalSymbol = pickLatestBarSymbol(nextCandles);
+        const latestBarTs = nextCandles[canonicalSymbol][nextCandles[canonicalSymbol].length - 1]?.timestamp ?? null;
 
         if (!liveState.sleeves || !liveState.candlesBySymbol || options?.resetSleeves) {
           const { sleeves, decisionsByStrategy } = buildInitialSleevesAndDecisions(
@@ -368,11 +387,11 @@ async function startServer() {
         let nextDecisions = liveState.decisionsByStrategy ?? evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
         let nextFlattenDate = liveState.lastFlattenDateEt;
 
-        // Independent wall-clock 15:45 ET flattener (fires even if browser tab closed or 16:00 crossed)
-        const inWallClockFlattenWindow =
-          etClock.isWeekday && etClock.mins >= 15 * 60 + 45 && etClock.mins < 16 * 60 + 15;
+        // Independent wall-clock >= 15:45 ET flattener (catches late wakeups past 16:15 ET too)
+        const inWallClockFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
         if (
           liveState.riskLimits.flattenBeforeClose &&
+          liveState.riskLimits.enforceMarketHours &&
           inWallClockFlattenWindow &&
           nextFlattenDate !== etClock.dateKey &&
           hasAnyOpenPositions(nextSleeves)
@@ -386,7 +405,7 @@ async function startServer() {
               liveState.riskLimits,
               `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`
             );
-            flattened[strat.id] = markToMarketAndRecord(closedPortfolio, nextCandles, 'NVDA');
+            flattened[strat.id] = markToMarketAndRecord(closedPortfolio, nextCandles, canonicalSymbol);
           }
           nextSleeves = flattened;
           nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
@@ -398,7 +417,7 @@ async function startServer() {
             liveState.strategyConfigs,
             liveState.autoExecuteAI,
             liveState.riskLimits,
-            { entriesEnabled: Boolean(options?.forceStep || isNewBar), activeSymbol: 'NVDA' }
+            { entriesEnabled: Boolean(options?.forceStep || isNewBar), activeSymbol: canonicalSymbol }
           );
           nextSleeves = stepped.sleeves;
           nextDecisions = stepped.decisionsByStrategy;
@@ -1184,15 +1203,15 @@ async function startServer() {
     }
   }
 
-  // Durable server-side scheduler: polls every 20s when active or in EOD flatten window
+  // Durable server-side scheduler: polls every 20s when active or in EOD flatten window (>= 15:45 ET)
   const timer = setInterval(() => {
     const cfg = getAlpacaPaperConfig();
     if (!cfg.configured) return;
     const etClock = getCurrentEtClock();
-    const inFlattenWindow =
-      etClock.isWeekday && etClock.mins >= 15 * 60 + 45 && etClock.mins < 16 * 60 + 15;
+    const inFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
     const needsEodFlatten =
       liveState.riskLimits.flattenBeforeClose &&
+      liveState.riskLimits.enforceMarketHours &&
       inFlattenWindow &&
       liveState.lastFlattenDateEt !== etClock.dateKey &&
       hasAnyOpenPositions(liveState.sleeves);

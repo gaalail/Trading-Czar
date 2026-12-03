@@ -136,7 +136,8 @@ export function computeAtrScaledRiskGuards(
 export function extractModelFeatures(
   candles: Candle[],
   breadth?: MarketBreadthSnapshot,
-  primaryConfidence?: number
+  primaryConfidence?: number,
+  metaPassProb?: number
 ): EntryFeatureSnapshot {
   const current = candles[candles.length - 1];
   const prev = candles[Math.max(0, candles.length - 2)];
@@ -167,6 +168,7 @@ export function extractModelFeatures(
     residualZScore20: breadth?.residualZScore20,
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
     primaryConfidence,
+    metaPassProb,
   };
 }
 

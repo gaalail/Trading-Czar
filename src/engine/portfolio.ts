@@ -154,6 +154,7 @@ export function executeOrder(
     forceExit?: boolean;
     deskAggregateInvestedRatio?: number;
     deskSymbolStackRatio?: number;
+    metaPassProb?: number;
   }
 ): PortfolioState {
   const latest = candles[candles.length - 1];
@@ -182,7 +183,7 @@ export function executeOrder(
   const iexParticipationPct =
     latest.volume > 0 ? Number((participation * 100).toFixed(2)) : quantity > 0 ? 100 : 0;
   const impactBps = Number(
-    (1.0 + Math.sqrt(Math.max(0, participation)) * 35).toFixed(2)
+    Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35).toFixed(2)
   );
   const slippageMult =
     side === 'BUY' ? 1 + impactBps / 10000 : 1 - impactBps / 10000;
@@ -257,7 +258,12 @@ export function executeOrder(
       unrealizedPnlPct: (latest.close - newAvg) / newAvg,
       entryFeatures:
         currentPos.quantity === 0
-          ? extractModelFeatures(candles, entryBreadth, confidence ?? undefined)
+          ? extractModelFeatures(
+              candles,
+              entryBreadth,
+              confidence ?? undefined,
+              extraContext?.metaPassProb
+            )
           : currentPos.entryFeatures,
     };
 
@@ -318,9 +324,11 @@ export function executeOrder(
 
   const tripleBarrierLabel: 0 | 1 = realized > 0 ? 1 : 0;
   const entryMetaProb =
-    typeof currentPos.entryFeatures?.primaryConfidence === 'number'
-      ? currentPos.entryFeatures.primaryConfidence
-      : 0.6;
+    typeof currentPos.entryFeatures?.metaPassProb === 'number'
+      ? currentPos.entryFeatures.metaPassProb
+      : typeof currentPos.entryFeatures?.primaryConfidence === 'number'
+        ? currentPos.entryFeatures.primaryConfidence
+        : 0.6;
   const metaBrierIncrement =
     origin === 'AI' ? (entryMetaProb - tripleBarrierLabel) ** 2 : 0;
   const nextMetaWeights =
@@ -533,8 +541,7 @@ function advanceAndRecordShadowTrades(
     const isNearMiss =
       !isMetaVeto &&
       item.decision.action === 'HOLD' &&
-      buyProb >= 0.5 &&
-      buyProb < config.confidenceThreshold;
+      buyProb >= 0.5;
 
     if (!isMetaVeto && !isNearMiss) continue;
 
@@ -684,9 +691,10 @@ export function stepAISignals(
   }
 
   if (autoExecute) {
-    // Phase 2: Execute all protective/signal SELL exits first to free cash & correlation headroom
+    // Phase 2: Execute all protective/signal SELL exits first to free cash & cross-sleeve headroom
     for (const item of evaluated) {
       if (item.decision.action === 'SELL') {
+        const beforeTrades = nextPortfolio.trades.length;
         nextPortfolio = executeOrder(
           nextPortfolio,
           item.symbol,
@@ -699,6 +707,19 @@ export function stepAISignals(
           item.decision.rationale,
           limits
         );
+        if (options?.deskExposures && nextPortfolio.trades.length > beforeTrades) {
+          const fill = nextPortfolio.trades[0];
+          const eq = Math.max(1, computeTotalEquity(nextPortfolio, marketBySymbol));
+          const freedWeight = (fill.quantity * fill.price) / eq;
+          options.deskExposures.totalInvestedRatio = Math.max(
+            0,
+            options.deskExposures.totalInvestedRatio - freedWeight
+          );
+          options.deskExposures.symbolStackRatio[item.symbol] = Math.max(
+            0,
+            (options.deskExposures.symbolStackRatio[item.symbol] ?? 0) - freedWeight
+          );
+        }
       }
     }
 
@@ -724,12 +745,15 @@ export function stepAISignals(
           item.decision.confidence,
           item.decision.rationale,
           limits,
-          options?.deskExposures
-            ? {
-                deskAggregateInvestedRatio: options.deskExposures.totalInvestedRatio,
-                deskSymbolStackRatio: options.deskExposures.symbolStackRatio[item.symbol],
-              }
-            : undefined
+          {
+            metaPassProb: item.decision.metaPassProb,
+            ...(options?.deskExposures
+              ? {
+                  deskAggregateInvestedRatio: options.deskExposures.totalInvestedRatio,
+                  deskSymbolStackRatio: options.deskExposures.symbolStackRatio[item.symbol],
+                }
+              : {}),
+          }
         );
         if (options?.deskExposures && nextPortfolio.trades.length > beforeTrades) {
           const fill = nextPortfolio.trades[0];

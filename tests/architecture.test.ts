@@ -17,6 +17,7 @@ import {
   computePortfolioStats,
   computeTotalEquity,
   createInitialPortfolio,
+  executeOrder,
   markToMarketAndRecord,
   runDiscoveredSymbolWalkForward,
   runPortfolioWalkForward,
@@ -719,5 +720,54 @@ describe('Layer Separation & Research Integrity', () => {
     const zeroLossStats = computePortfolioStats(zeroLossPf, 100120);
     expect(zeroLossStats.hasZeroLosses).toBe(true);
   });
+
+  it('Uses stored metaPassProb rather than primary buyProb for live Meta-Labeler Brier calibration and caps thin-IEX impactBps', () => {
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 64, 1515);
+      market[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+    const thinBar = {
+      ...market.SPY[market.SPY.length - 1],
+      isRegularHours: true,
+      volume: 1000,
+    };
+    const thinMarket = { ...market, SPY: [...market.SPY.slice(0, -1), thinBar] };
+    let pf = createInitialPortfolio('neural-perceptron', 100000, thinMarket);
+    pf = executeOrder(
+      pf,
+      'SPY',
+      'BUY',
+      thinMarket.SPY,
+      thinMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.85, // primary buyProb
+      'Entry',
+      { ...DEFAULT_RISK_LIMITS, maxBarVolumePct: 0.5 },
+      { metaPassProb: 0.55 }
+    );
+    expect(pf.positions.SPY.entryFeatures?.metaPassProb).toBe(0.55);
+    expect(pf.trades[0].iexParticipationPct).toBeGreaterThan(0);
+
+    // Force thin-bar exit and check Brier increment = (0.55 - 0)^2 = 0.3025, not (0.85 - 0)^2 = 0.7225
+    const exitBar = { ...thinBar, close: thinBar.close * 0.99, volume: 1 };
+    const exitMarket = { ...thinMarket, SPY: [...thinMarket.SPY.slice(0, -1), exitBar] };
+    pf = executeOrder(
+      pf,
+      'SPY',
+      'SELL',
+      exitMarket.SPY,
+      exitMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.9,
+      'Exit',
+      DEFAULT_RISK_LIMITS
+    );
+    expect(pf.trades[0].impactBps).toBeLessThanOrEqual(25);
+    expect(pf.metaBrierSum).toBeCloseTo(0.3025, 4);
+  });
 });
+
 

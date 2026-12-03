@@ -718,10 +718,9 @@ export function App() {
       | 'useBetaResidualSpread'
       | 'useMetaLabeling'
   ) => {
-    let nextVal = true;
+    const allOn = Object.values(strategyConfigs).every((c) => c[key]);
+    const nextVal = !allOn;
     setStrategyConfigs((prev) => {
-      const allOn = Object.values(prev).every((c) => c[key]);
-      nextVal = !allOn;
       const updated = { ...prev };
       for (const strat of STRATEGY_LIST) {
         updated[strat.id] = {
