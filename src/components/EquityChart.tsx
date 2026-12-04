@@ -10,6 +10,7 @@ interface SleeveSeries {
 interface EquityChartProps {
   sleeves: SleeveSeries[];
   activeStrategyId: StrategyId;
+  metaAllocatorCurve?: EquityPoint[];
 }
 
 const SLEEVE_COLORS: Record<
@@ -33,7 +34,11 @@ const SLEEVE_COLORS: Record<
   },
 };
 
-export const EquityChart: React.FC<EquityChartProps> = ({ sleeves, activeStrategyId }) => {
+export const EquityChart: React.FC<EquityChartProps> = ({
+  sleeves,
+  activeStrategyId,
+  metaAllocatorCurve,
+}) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const primaryCurve = useMemo(() => {
@@ -58,13 +63,19 @@ export const EquityChart: React.FC<EquityChartProps> = ({ sleeves, activeStrateg
         max = Math.max(max, p.equity, p.benchmarkEquity);
       }
     }
+    if (metaAllocatorCurve) {
+      for (const p of metaAllocatorCurve) {
+        min = Math.min(min, p.equity);
+        max = Math.max(max, p.equity);
+      }
+    }
     if (!Number.isFinite(min) || !Number.isFinite(max)) {
       return { minVal: 99000, maxVal: 101000 };
     }
     const spread = max - min;
     const pad = spread > 10 ? spread * 0.14 : 400;
     return { minVal: min - pad, maxVal: max + pad };
-  }, [sleeves]);
+  }, [sleeves, metaAllocatorCurve]);
 
   const len = Math.max(1, primaryCurve.length);
   const xForIdx = (i: number) =>
@@ -138,6 +149,15 @@ export const EquityChart: React.FC<EquityChartProps> = ({ sleeves, activeStrateg
               </span>
             );
           })}
+          {metaAllocatorCurve && metaAllocatorCurve.length > 0 && (
+            <span className="flex items-center gap-1.5 text-violet-600 dark:text-violet-300">
+              <span className="inline-block w-2.5 h-0.5 bg-violet-500 dark:bg-violet-400" />
+              Meta ${(
+                (metaAllocatorCurve[Math.min(activePointIdx, metaAllocatorCurve.length - 1)]?.equity ?? 100000) /
+                1000
+              ).toFixed(1)}k
+            </span>
+          )}
           <span className="flex items-center gap-1.5">
             <span className="inline-block w-2.5 h-0.5 bg-slate-500" />
             Bench ${(activeBench / 1000).toFixed(1)}k
@@ -213,6 +233,21 @@ export const EquityChart: React.FC<EquityChartProps> = ({ sleeves, activeStrateg
               />
             );
           })}
+
+          {metaAllocatorCurve && metaAllocatorCurve.length > 1 && (
+            <path
+              d={metaAllocatorCurve
+                .map(
+                  (p, i) =>
+                    `${i === 0 ? 'M' : 'L'}${xForIdx(i).toFixed(1)},${yForVal(p.equity).toFixed(1)}`
+                )
+                .join(' ')}
+              fill="none"
+              className="stroke-violet-500 dark:stroke-violet-400"
+              strokeDasharray="6 2"
+              strokeWidth={1.75}
+            />
+          )}
 
           {activePoint && primaryCurve.length > 0 && (
             <circle

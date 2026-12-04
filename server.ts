@@ -4,9 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SYMBOL_LIST } from './src/engine/data/marketData';
 import { computeMarketBreadth } from './src/engine/intelligence/breadth';
+import {
+  createInitialMetaAllocator,
+  stepMetaAllocator,
+} from './src/engine/intelligence/allocator';
 import { enrichMarketIntelligence } from './src/engine/intelligence/indicators';
 import {
   computeBarsHeld,
+  computeTotalEquity,
   createInitialPortfolio,
   executeOrder,
   flattenPortfolioPositions,
@@ -17,6 +22,7 @@ import { DEFAULT_RISK_LIMITS } from './src/engine/risk';
 import { evaluateModel, STRATEGIES, STRATEGY_LIST } from './src/engine/strategies';
 import type {
   Candle,
+  DeskMetaAllocatorState,
   LiveDeskServerState,
   ModelDecision,
   PortfolioState,
@@ -75,6 +81,7 @@ function createEmptyLiveState(): LiveDeskServerState {
     riskLimits: { ...DEFAULT_RISK_LIMITS },
     candlesBySymbol: null,
     sleeves: null,
+    metaAllocator: null,
     decisionsByStrategy: null,
     lastPollAtIso: null,
     lastNewBarTimestamp: null,
@@ -243,6 +250,7 @@ async function startServer() {
   ): {
     sleeves: Record<StrategyId, PortfolioState>;
     decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
+    metaAllocator: DeskMetaAllocatorState;
   } {
     const sleeves = {} as Record<StrategyId, PortfolioState>;
     const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
@@ -259,11 +267,16 @@ async function startServer() {
           false,
           0,
           computeMarketBreadth(candlesBySymbol, profile.id),
-          { metaWeights: sleeves[strat.id].metaWeights }
+          {
+            metaWeights: sleeves[strat.id].metaWeights,
+            flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
+            assumedEquity: INITIAL_CAPITAL,
+          }
         );
       }
     }
-    return { sleeves, decisionsByStrategy };
+    const metaAllocator = createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, 'NVDA');
+    return { sleeves, decisionsByStrategy, metaAllocator };
   }
 
   function evaluateAllDecisions(
@@ -276,6 +289,7 @@ async function startServer() {
       decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
       const pf = sleeves[strat.id];
       const cfg = strategyConfigs[strat.id];
+      const eq = computeTotalEquity(pf, candlesBySymbol);
       for (const profile of SYMBOL_LIST) {
         const candles = candlesBySymbol[profile.id];
         const pos = pf.positions[profile.id];
@@ -287,7 +301,15 @@ async function startServer() {
           pos.quantity > 0,
           pos.unrealizedPnlPct,
           computeMarketBreadth(candlesBySymbol, profile.id),
-          { metaWeights: pf.metaWeights, barsHeld: computeBarsHeld(candles, pos) }
+          {
+            metaWeights: pf.metaWeights,
+            barsHeld: computeBarsHeld(candles, pos),
+            highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
+            avgEntryPrice: pos.avgEntryPrice,
+            cusumLocked: pf.cusumLocked,
+            flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
+            assumedEquity: eq,
+          }
         );
       }
     }
@@ -344,7 +366,7 @@ async function startServer() {
         const latestBarTs = nextCandles[canonicalSymbol][nextCandles[canonicalSymbol].length - 1]?.timestamp ?? null;
 
         if (!liveState.sleeves || !liveState.candlesBySymbol || options?.resetSleeves) {
-          const { sleeves, decisionsByStrategy } = buildInitialSleevesAndDecisions(
+          const { sleeves, decisionsByStrategy, metaAllocator } = buildInitialSleevesAndDecisions(
             nextCandles,
             liveState.strategyConfigs
           );
@@ -353,6 +375,7 @@ async function startServer() {
             initialized: true,
             candlesBySymbol: nextCandles,
             sleeves,
+            metaAllocator,
             decisionsByStrategy,
             lastPollAtIso: new Date().toISOString(),
             lastNewBarTimestamp: latestBarTs,
@@ -384,7 +407,12 @@ async function startServer() {
           });
 
         let nextSleeves = liveState.sleeves;
-        let nextDecisions = liveState.decisionsByStrategy ?? evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+        let nextAllocator =
+          liveState.metaAllocator ??
+          createInitialMetaAllocator(INITIAL_CAPITAL, nextCandles, nextSleeves, canonicalSymbol);
+        let nextDecisions =
+          liveState.decisionsByStrategy ??
+          evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
         let nextFlattenDate = liveState.lastFlattenDateEt;
 
         // Independent wall-clock >= 15:45 ET flattener (catches late wakeups past 16:15 ET too)
@@ -396,8 +424,11 @@ async function startServer() {
           nextFlattenDate !== etClock.dateKey &&
           hasAnyOpenPositions(nextSleeves)
         ) {
+          const preFlattenEquities = {} as Record<StrategyId, number>;
+          const postFlattenEquities = {} as Record<StrategyId, number>;
           const flattened = {} as Record<StrategyId, PortfolioState>;
           for (const strat of STRATEGY_LIST) {
+            preFlattenEquities[strat.id] = computeTotalEquity(nextSleeves[strat.id], nextCandles);
             const closedPortfolio = flattenPortfolioPositions(
               nextSleeves[strat.id],
               nextCandles,
@@ -406,9 +437,18 @@ async function startServer() {
               `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`
             );
             flattened[strat.id] = markToMarketAndRecord(closedPortfolio, nextCandles, canonicalSymbol);
+            postFlattenEquities[strat.id] = computeTotalEquity(flattened[strat.id], nextCandles);
           }
           nextSleeves = flattened;
           nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+          nextAllocator = stepMetaAllocator(
+            nextAllocator,
+            preFlattenEquities,
+            nextSleeves,
+            postFlattenEquities,
+            nextCandles,
+            canonicalSymbol
+          );
           nextFlattenDate = etClock.dateKey;
         } else if (!options?.initializeOnly && (options?.forceStep || isNewBar || hasChanged)) {
           const stepped = stepDeskSleeves(
@@ -417,10 +457,15 @@ async function startServer() {
             liveState.strategyConfigs,
             liveState.autoExecuteAI,
             liveState.riskLimits,
-            { entriesEnabled: Boolean(options?.forceStep || isNewBar), activeSymbol: canonicalSymbol }
+            {
+              entriesEnabled: Boolean(options?.forceStep || isNewBar),
+              activeSymbol: canonicalSymbol,
+              metaAllocator: nextAllocator,
+            }
           );
           nextSleeves = stepped.sleeves;
           nextDecisions = stepped.decisionsByStrategy;
+          nextAllocator = stepped.metaAllocator;
         }
 
         liveState = {
@@ -428,6 +473,7 @@ async function startServer() {
           initialized: true,
           candlesBySymbol: nextCandles,
           sleeves: nextSleeves,
+          metaAllocator: nextAllocator,
           decisionsByStrategy: nextDecisions,
           lastPollAtIso: new Date().toISOString(),
           lastNewBarTimestamp: isNewBar ? latestBarTs : liveState.lastNewBarTimestamp,
@@ -1153,6 +1199,10 @@ async function startServer() {
           metaTruePositives: 0,
           metaTotalEvaluated: 0,
           metaBrierSum: 0,
+          brierCusum: 0,
+          rollingBrierEma: 0.22,
+          cusumLocked: false,
+          cusumLockTrips: 0,
           shadowTrades: [],
           shadowUpdates: 0,
           shadowEvaluated: 0,
@@ -1160,6 +1210,13 @@ async function startServer() {
           shadowBrierSum: 0,
         },
       };
+    }
+    if (liveState.sleeves && liveState.candlesBySymbol) {
+      liveState.decisionsByStrategy = evaluateAllDecisions(
+        liveState.sleeves,
+        liveState.candlesBySymbol,
+        liveState.strategyConfigs
+      );
     }
     if (liveState.initialized) {
       writeLiveStateToDisk(liveState);

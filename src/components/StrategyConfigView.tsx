@@ -18,6 +18,10 @@ interface StrategyConfigViewProps {
   shadowFalseNegatives?: number;
   shadowBrierSum?: number;
   activeShadowCount?: number;
+  brierCusum?: number;
+  rollingBrierEma?: number;
+  cusumLocked?: boolean;
+  cusumLockTrips?: number;
   onSelectStrategy: (id: StrategyId) => void;
   onUpdateConfig: (patch: Partial<StrategyConfig>) => void;
   onResetWeights: () => void;
@@ -38,6 +42,10 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
   shadowFalseNegatives = 0,
   shadowBrierSum = 0,
   activeShadowCount = 0,
+  brierCusum = 0,
+  rollingBrierEma = 0.22,
+  cusumLocked = false,
+  cusumLockTrips = 0,
   onSelectStrategy,
   onUpdateConfig,
   onResetWeights,
@@ -467,6 +475,30 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 {strategyConfig.useMetaLabeling ? 'Enabled' : 'Off'}
               </button>
             </div>
+
+            <div className="flex items-center justify-between gap-4 py-1">
+              <div>
+                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Cost-Cleared EV &amp; Fractional Kelly Gate
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Blocks late-session or thin-IEX flips unless horizon-adjusted EV clears 2× fee + impact, and scales sizing via half-Kelly.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig({ useEvKellyGate: !(strategyConfig.useEvKellyGate !== false) })
+                }
+                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  strategyConfig.useEvKellyGate !== false
+                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
+                }`}
+              >
+                {strategyConfig.useEvKellyGate !== false ? 'Enabled' : 'Off'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -583,6 +615,29 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                   Brier {metaBrier !== null ? metaBrier.toFixed(3) : '—'} live ·{' '}
                   {shadowBrier !== null ? shadowBrier.toFixed(3) : '—'} shadow
                 </span>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  Brier CUSUM Calibration Lock
+                </span>
+                <span
+                  className={`font-mono font-semibold ${
+                    cusumLocked
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {cusumLocked ? 'DRIFT LOCKED' : 'CALIBRATED'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                <span>
+                  CUSUM S={brierCusum.toFixed(3)} · EMA Brier {rollingBrierEma.toFixed(3)}
+                </span>
+                <span>{cusumLockTrips} lock trip(s)</span>
               </div>
             </div>
           </div>

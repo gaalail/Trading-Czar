@@ -49,9 +49,24 @@ export interface Candle extends RawCandle {
   er5: number;
   er20: number;
   atrPct20Norm: number;
+  rvol20?: number;
 }
 
 export type StrategyId = 'neural-perceptron' | 'mean-reversion' | 'regime-ensemble';
+
+export type DeskRegime = 'TREND' | 'MEAN_REVERT' | 'CHOP';
+
+export interface DeskMetaAllocatorState {
+  initialCapital: number;
+  equity: number;
+  peakEquity: number;
+  maxDrawdownPct: number;
+  activeRegime: DeskRegime;
+  regimeWeights: Record<DeskRegime, Record<StrategyId, number>>;
+  currentWeights: Record<StrategyId, number>;
+  equityCurve: EquityPoint[];
+  updates: number;
+}
 
 export interface StrategyWeights {
   emaCross: number;
@@ -90,6 +105,7 @@ export interface StrategyConfig {
   useAdxRegimeGate: boolean;
   useBetaResidualSpread: boolean;
   useMetaLabeling: boolean;
+  useEvKellyGate?: boolean;
   metaThreshold: number;
   maxHoldingBars: number;
 }
@@ -114,6 +130,8 @@ export interface ModelDecision {
   buyProb?: number;
   metaPassProb?: number;
   metaVetoed?: boolean;
+  kellyScale?: number;
+  netEvBps?: number;
 }
 
 export interface EntryFeatureSnapshot {
@@ -158,6 +176,7 @@ export interface Position {
   marketPrice: number;
   openedAtIndex: number;
   openedAtTimestamp?: string;
+  highWaterPrice?: number;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
   entryFeatures?: EntryFeatureSnapshot;
@@ -237,6 +256,10 @@ export interface PortfolioState {
   metaTruePositives: number;
   metaTotalEvaluated: number;
   metaBrierSum?: number;
+  brierCusum?: number;
+  rollingBrierEma?: number;
+  cusumLocked?: boolean;
+  cusumLockTrips?: number;
   shadowTrades?: ShadowTrade[];
   shadowUpdates?: number;
   shadowEvaluated?: number;
@@ -252,6 +275,7 @@ export interface LiveDeskServerState {
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;
   sleeves: Record<StrategyId, PortfolioState> | null;
+  metaAllocator?: DeskMetaAllocatorState | null;
   decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>> | null;
   lastPollAtIso: string | null;
   lastNewBarTimestamp: string | null;

@@ -1,0 +1,13 @@
+ID,Timestamp,Symbol,Side,Origin,Quantity,FillPrice,Fee,ImpactBps,IEXParticipationPct,RealizedPnL,Confidence,Rationale
+TSLA-139-12,12-03 15:30,TSLA,SELL,AI,56,425.3173,2.38,2.65,0.22%,-4.67,99.0%,"Server-side 15:45 ET EOD flatten (12-03 15:45 ET) executed independently of browser session."
+MSFT-139-11,12-03 15:30,MSFT,SELL,AI,48,466.8799,2.24,2.25,0.13%,-46.76,99.0%,"Server-side 15:45 ET EOD flatten (12-03 15:45 ET) executed independently of browser session."
+NVDA-139-10,12-03 15:30,NVDA,SELL,AI,165,149.7498,2.47,2.35,0.15%,36.42,99.0%,"Server-side 15:45 ET EOD flatten (12-03 15:45 ET) executed independently of browser session."
+TSLA-139-9,12-03 15:15,TSLA,BUY,AI,56,425.3582,2.38,6.31,2.30%,,79.3%,"Bullish primary (+1.72) & Meta-Labeler (61% pass prob, ER5 27%) approved in Consolidation."
+NVDA-139-8,12-03 14:15,NVDA,BUY,AI,165,149.5141,2.47,5.63,1.75%,,84.0%,"Bullish primary (+2.13) & Meta-Labeler (66% pass prob, ER5 83%) approved in Consolidation."
+MSFT-139-7,12-03 13:45,MSFT,BUY,AI,48,467.8074,2.25,7.11,3.05%,,72.4%,"Bullish primary (+1.24) & Meta-Labeler (59% pass prob, ER5 72%) approved in Consolidation."
+MSFT-139-6,12-03 13:15,MSFT,SELL,AI,53,467.4882,2.48,11.15,8.41%,-32.23,88.0%,"Triple-Barrier vertical horizon (14/14 bars) reached; closing to lock outcome label."
+AAPL-139-5,12-03 13:15,AAPL,SELL,AI,74,345.7559,2.56,10.52,7.40%,-57.33,88.0%,"Triple-Barrier vertical horizon (14/14 bars) reached; closing to lock outcome label."
+NVDA-139-4,12-03 10:45,NVDA,SELL,AI,152,150.9963,2.30,1.90,0.07%,429.41,68.0%,"Mean-reversion target cleared (z=0.42, P&L +1.72%); locking reversion profit."
+NVDA-139-3,12-03 09:45,NVDA,BUY,AI,152,148.1561,2.25,2.44,0.17%,,72.3%,"Bullish primary (+1.23) & Meta-Labeler (62% pass prob, ER5 18%) approved in Trend Up."
+MSFT-139-2,12-03 09:45,MSFT,BUY,AI,53,468.0495,2.48,4.05,0.76%,,86.7%,"Bullish primary (+2.40) & Meta-Labeler (70% pass prob, ER5 73%) approved in Trend Up."
+AAPL-139-1,12-03 09:45,AAPL,BUY,AI,74,346.4961,2.56,3.64,0.57%,,90.6%,"Bullish primary (+2.90) & Meta-Labeler (72% pass prob, ER5 53%) approved in Trend Up."

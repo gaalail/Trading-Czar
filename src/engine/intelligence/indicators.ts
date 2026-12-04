@@ -180,6 +180,8 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       windowSlice.reduce((s, x) => s + (x.volume - meanVol) ** 2, 0) / windowSlice.length;
     const volStd = Math.sqrt(volVar) || meanVol * 0.15;
     const volumeZ = (c.volume - meanVol) / volStd;
+    const rvol20 =
+      meanVol > 0 ? Number(Math.max(0.1, Math.min(8, c.volume / meanVol)).toFixed(3)) : 1;
 
     const emaSpreadPct = ((ema9 - ema21) / Math.max(0.01, ema21)) * 100;
     const atrPct = atr14 / Math.max(0.01, c.close);
@@ -219,6 +221,7 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       er5,
       er20,
       atrPct20Norm,
+      rvol20,
     });
   }
 

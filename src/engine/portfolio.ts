@@ -4,6 +4,10 @@ import {
   computeMarketBreadthAtBar,
   computeUniverseSpyCorrelations,
 } from './intelligence/breadth';
+import {
+  getRegimeSleevePriorityOrder,
+  stepMetaAllocator,
+} from './intelligence/allocator';
 import { enrichMarketIntelligence } from './intelligence/indicators';
 import {
   createRiskEvent,
@@ -15,6 +19,7 @@ import {
   adaptMetaWeights,
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
+  computeDynamicVerticalBarrier,
   DEFAULT_META_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateModel,
@@ -25,6 +30,7 @@ import {
 import type {
   BacktestRow,
   Candle,
+  DeskMetaAllocatorState,
   EntryFeatureSnapshot,
   ModelDecision,
   PortfolioBacktestSummary,
@@ -104,11 +110,60 @@ export function createInitialPortfolio(
     metaTruePositives: 0,
     metaTotalEvaluated: 0,
     metaBrierSum: 0,
+    brierCusum: 0,
+    rollingBrierEma: 0.22,
+    cusumLocked: false,
+    cusumLockTrips: 0,
     shadowTrades: [],
     shadowUpdates: 0,
     shadowEvaluated: 0,
     shadowFalseNegatives: 0,
     shadowBrierSum: 0,
+  };
+}
+
+export function updateBrierCusumState(
+  prev: {
+    brierCusum?: number;
+    rollingBrierEma?: number;
+    cusumLocked?: boolean;
+    cusumLockTrips?: number;
+  },
+  brierScore: number,
+  totalEvaluated: number,
+  sampleScale = 1
+): {
+  brierCusum: number;
+  rollingBrierEma: number;
+  cusumLocked: boolean;
+  cusumLockTrips: number;
+} {
+  const scale = Math.max(0.1, Math.min(1, sampleScale));
+  const prevCusum = prev.brierCusum ?? 0;
+  const prevEma = prev.rollingBrierEma ?? 0.22;
+  const b0 = 0.24;
+  const slack = 0.04;
+  const nextCusum = Number(
+    Math.max(0, prevCusum + scale * (brierScore - b0 - slack)).toFixed(4)
+  );
+  const alpha = 0.25 * scale;
+  const nextEma = Number(((1 - alpha) * prevEma + alpha * brierScore).toFixed(4));
+  const wasLocked = Boolean(prev.cusumLocked);
+  let nextLocked = wasLocked;
+  let nextTrips = prev.cusumLockTrips ?? 0;
+
+  if (!wasLocked && totalEvaluated >= 3 && nextCusum >= 0.45) {
+    nextLocked = true;
+    nextTrips += 1;
+  } else if (wasLocked && nextCusum <= 0.18 && nextEma < 0.23) {
+    nextLocked = false;
+  }
+
+  return {
+    brierCusum: nextCusum,
+    rollingBrierEma: nextEma,
+    cusumLocked: nextLocked,
+    cusumLockTrips: nextTrips,
   };
 }
 
@@ -155,6 +210,7 @@ export function executeOrder(
     deskAggregateInvestedRatio?: number;
     deskSymbolStackRatio?: number;
     metaPassProb?: number;
+    kellyScale?: number;
   }
 ): PortfolioState {
   const latest = candles[candles.length - 1];
@@ -169,9 +225,13 @@ export function executeOrder(
       origin === 'AI' && config.useMetaLabeling && confidence !== null
         ? Math.max(0.7, Math.min(1.1, 0.75 + 0.35 * Math.max(0, (confidence - 0.5) * 2)))
         : 1;
+    const kellyMult =
+      origin === 'AI' && typeof extraContext?.kellyScale === 'number'
+        ? Math.max(0.5, Math.min(1.15, extraContext.kellyScale))
+        : 1;
     const budget = Math.min(
       portfolio.cash * 0.98,
-      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale
+      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult
     );
     quantity = Math.floor(budget / (latest.close * (1 + feeRate)));
   } else {
@@ -254,6 +314,15 @@ export function executeOrder(
       openedAtIndex: currentPos.quantity === 0 ? latest.index : currentPos.openedAtIndex,
       openedAtTimestamp:
         currentPos.quantity === 0 ? latest.timestamp : currentPos.openedAtTimestamp,
+      highWaterPrice:
+        currentPos.quantity === 0
+          ? latest.close
+          : Math.max(
+              currentPos.highWaterPrice && currentPos.highWaterPrice > 0
+                ? currentPos.highWaterPrice
+                : newAvg,
+              latest.close
+            ),
       unrealizedPnl: (latest.close - newAvg) * newQty,
       unrealizedPnlPct: (latest.close - newAvg) / newAvg,
       entryFeatures:
@@ -307,20 +376,11 @@ export function executeOrder(
     marketPrice: latest.close,
     openedAtIndex: 0,
     openedAtTimestamp: undefined,
+    highWaterPrice: 0,
     unrealizedPnl: 0,
     unrealizedPnlPct: 0,
     entryFeatures: undefined,
   };
-
-  const nextWeights =
-    origin === 'AI' && config.id === 'neural-perceptron'
-      ? adaptPerceptronWeights(
-          portfolio.weights,
-          currentPos.entryFeatures ?? candles,
-          realized,
-          config.learningRate
-        )
-      : portfolio.weights;
 
   const tripleBarrierLabel: 0 | 1 = realized > 0 ? 1 : 0;
   const entryMetaProb =
@@ -331,6 +391,30 @@ export function executeOrder(
         : 0.6;
   const metaBrierIncrement =
     origin === 'AI' ? (entryMetaProb - tripleBarrierLabel) ** 2 : 0;
+  const nextMetaTotalEvaluated =
+    origin === 'AI' ? portfolio.metaTotalEvaluated + 1 : portfolio.metaTotalEvaluated;
+
+  const nextCusumState =
+    origin === 'AI'
+      ? updateBrierCusumState(portfolio, metaBrierIncrement, nextMetaTotalEvaluated, 1)
+      : {
+          brierCusum: portfolio.brierCusum ?? 0,
+          rollingBrierEma: portfolio.rollingBrierEma ?? 0.22,
+          cusumLocked: Boolean(portfolio.cusumLocked),
+          cusumLockTrips: portfolio.cusumLockTrips ?? 0,
+        };
+
+  const canAdaptPrimary = origin === 'AI' && config.id === 'neural-perceptron' && !nextCusumState.cusumLocked;
+  const nextWeights = canAdaptPrimary
+    ? adaptPerceptronWeights(
+        portfolio.weights,
+        currentPos.entryFeatures ?? candles,
+        realized,
+        config.learningRate
+      )
+    : portfolio.weights;
+
+  const metaScale = nextCusumState.cusumLocked ? 0.5 : 1;
   const nextMetaWeights =
     origin === 'AI' && config.useMetaLabeling
       ? adaptMetaWeights(
@@ -338,7 +422,8 @@ export function executeOrder(
           currentPos.entryFeatures ?? candles,
           tripleBarrierLabel,
           Math.max(0.05, config.learningRate),
-          realized
+          realized,
+          metaScale
         )
       : portfolio.metaWeights;
 
@@ -372,18 +457,15 @@ export function executeOrder(
     trades: [fill, ...portfolio.trades],
     riskEvents: updatedRiskEvents,
     weights: nextWeights,
-    weightUpdates:
-      origin === 'AI' && config.id === 'neural-perceptron'
-        ? portfolio.weightUpdates + 1
-        : portfolio.weightUpdates,
+    weightUpdates: canAdaptPrimary ? portfolio.weightUpdates + 1 : portfolio.weightUpdates,
     metaWeights: nextMetaWeights,
     metaUpdates:
       origin === 'AI' && config.useMetaLabeling ? portfolio.metaUpdates + 1 : portfolio.metaUpdates,
     metaTruePositives:
       origin === 'AI' ? portfolio.metaTruePositives + tripleBarrierLabel : portfolio.metaTruePositives,
-    metaTotalEvaluated:
-      origin === 'AI' ? portfolio.metaTotalEvaluated + 1 : portfolio.metaTotalEvaluated,
+    metaTotalEvaluated: nextMetaTotalEvaluated,
     metaBrierSum: Number(((portfolio.metaBrierSum ?? 0) + metaBrierIncrement).toFixed(6)),
+    ...nextCusumState,
   };
 }
 
@@ -404,6 +486,13 @@ export function markToMarketAndRecord(
     nextPositions[profile.id] = {
       ...pos,
       marketPrice: latestPrice,
+      highWaterPrice:
+        pos.quantity > 0
+          ? Math.max(
+              pos.highWaterPrice && pos.highWaterPrice > 0 ? pos.highWaterPrice : pos.avgEntryPrice,
+              latestPrice
+            )
+          : 0,
       unrealizedPnl: unrealized,
       unrealizedPnlPct: unrealizedPct,
     };
@@ -472,6 +561,12 @@ function advanceAndRecordShadowTrades(
   let shadowEvaluated = portfolio.shadowEvaluated ?? 0;
   let shadowFalseNegatives = portfolio.shadowFalseNegatives ?? 0;
   let shadowBrierSum = portfolio.shadowBrierSum ?? 0;
+  let cusumState = {
+    brierCusum: portfolio.brierCusum ?? 0,
+    rollingBrierEma: portfolio.rollingBrierEma ?? 0.22,
+    cusumLocked: Boolean(portfolio.cusumLocked),
+    cusumLockTrips: portfolio.cusumLockTrips ?? 0,
+  };
   const remainingShadows: ShadowTrade[] = [];
 
   for (const shadow of portfolio.shadowTrades ?? []) {
@@ -493,16 +588,28 @@ function advanceAndRecordShadowTrades(
 
     const hitSl = virtualPnlPct <= -shadow.stopLossPct;
     const hitTp = virtualPnlPct >= shadow.takeProfitPct;
-    const hitVertical = nextHeld >= shadow.maxHoldingBars;
+    const { effectiveMaxBars: shadowDynamicMaxBars } = computeDynamicVerticalBarrier(
+      latestBar,
+      config.maxHoldingBars
+    );
+    const hitVertical = nextHeld >= shadowDynamicMaxBars;
     const hitEod = limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar);
 
     if (hitSl || hitTp || hitVertical || hitEod) {
       const label: 0 | 1 = virtualPnlPct > 0 ? 1 : 0;
+      const brierInc = (shadow.predictedProb - label) ** 2;
       shadowEvaluated += 1;
       if (label === 1) shadowFalseNegatives += 1;
-      shadowBrierSum += (shadow.predictedProb - label) ** 2;
+      shadowBrierSum += brierInc;
 
       const dedupScale = 0.25 / Math.max(1, shadow.maxOverlap);
+      cusumState = updateBrierCusumState(
+        cusumState,
+        brierInc,
+        portfolio.metaTotalEvaluated + shadowEvaluated,
+        dedupScale
+      );
+
       const virtualRealized = virtualPnlPct * 20000;
       if (config.useMetaLabeling) {
         metaWeights = adaptMetaWeights(
@@ -511,10 +618,10 @@ function advanceAndRecordShadowTrades(
           label,
           Math.max(0.05, config.learningRate),
           virtualRealized,
-          dedupScale
+          dedupScale * (cusumState.cusumLocked ? 0.5 : 1)
         );
       }
-      if (config.id === 'neural-perceptron') {
+      if (config.id === 'neural-perceptron' && !cusumState.cusumLocked) {
         weights = adaptPerceptronWeights(
           weights,
           shadow.entryFeatures,
@@ -562,6 +669,7 @@ function advanceAndRecordShadowTrades(
     }
 
     const guards = computeAtrScaledRiskGuards(latestBar, config);
+    const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
     const entryBreadth = computeMarketBreadth(marketBySymbol, item.symbol);
     remainingShadows.push({
       id: `shadow-${config.id}-${item.symbol}-${latestBar.timestamp}-${shadowEvaluated + remainingShadows.length + 1}`,
@@ -573,7 +681,7 @@ function advanceAndRecordShadowTrades(
       entryPrice: Number((latestBar.close * (1 + 2.5 / 10000)).toFixed(4)),
       stopLossPct: guards.stopLossPct,
       takeProfitPct: guards.takeProfitPct,
-      maxHoldingBars: Math.max(4, config.maxHoldingBars),
+      maxHoldingBars: Math.max(4, effectiveMaxBars),
       predictedProb: item.decision.metaPassProb ?? buyProb,
       maxOverlap: concurrentOverlap,
       entryFeatures: extractModelFeatures(item.candles, entryBreadth, buyProb),
@@ -584,6 +692,7 @@ function advanceAndRecordShadowTrades(
     ...portfolio,
     weights,
     metaWeights,
+    ...cusumState,
     shadowTrades: remainingShadows.slice(-60),
     shadowUpdates,
     shadowEvaluated,
@@ -641,6 +750,7 @@ export function stepAISignals(
   const decisions = {} as Record<SymbolId, ModelDecision>;
 
   // Phase 1: Evaluate all symbols cross-sectionally before allocating capital
+  const currentEquity = computeTotalEquity(nextPortfolio, marketBySymbol);
   const evaluated = SYMBOL_LIST.map((profile) => {
     const candles = marketBySymbol[profile.id];
     const latestBar = candles[candles.length - 1];
@@ -658,6 +768,11 @@ export function stepAISignals(
       {
         metaWeights: nextPortfolio.metaWeights,
         barsHeld,
+        highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
+        avgEntryPrice: pos.avgEntryPrice,
+        cusumLocked: nextPortfolio.cusumLocked,
+        flattenBeforeClose: limits.flattenBeforeClose,
+        assumedEquity: currentEquity,
       }
     );
 
@@ -747,6 +862,7 @@ export function stepAISignals(
           limits,
           {
             metaPassProb: item.decision.metaPassProb,
+            kellyScale: item.decision.kellyScale,
             ...(options?.deskExposures
               ? {
                   deskAggregateInvestedRatio: options.deskExposures.totalInvestedRatio,
@@ -779,56 +895,90 @@ export function stepDeskSleeves(
   strategyConfigs: Record<StrategyId, StrategyConfig>,
   autoExecute: boolean,
   limits: RiskLimits = DEFAULT_RISK_LIMITS,
-  options?: { entriesEnabled?: boolean; activeSymbol?: SymbolId }
+  options?: {
+    entriesEnabled?: boolean;
+    activeSymbol?: SymbolId;
+    metaAllocator?: DeskMetaAllocatorState | null;
+  }
 ): {
   sleeves: Record<StrategyId, PortfolioState>;
   decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
+  metaAllocator: DeskMetaAllocatorState;
 } {
-  const deskExposures = {
-    totalInvestedRatio: 0,
-    symbolStackRatio: {
-      NVDA: 0,
-      AAPL: 0,
-      MSFT: 0,
-      SPY: 0,
-      QQQ: 0,
-      TSLA: 0,
-    } as Record<SymbolId, number>,
-  };
-
-  for (const strat of STRATEGY_LIST) {
-    const pf = sleeves[strat.id];
-    const eq = Math.max(1, computeTotalEquity(pf, marketBySymbol));
-    deskExposures.totalInvestedRatio += Math.max(0, eq - pf.cash) / eq;
-    for (const profile of SYMBOL_LIST) {
-      const pos = pf.positions[profile.id];
-      const px = marketBySymbol[profile.id]?.[marketBySymbol[profile.id].length - 1]?.close ?? pos.marketPrice;
-      if (pos.quantity > 0) {
-        deskExposures.symbolStackRatio[profile.id] += (pos.quantity * px) / eq;
+  const recomputeDeskExposures = (
+    currentSleeves: Record<StrategyId, PortfolioState>
+  ): { totalInvestedRatio: number; symbolStackRatio: Record<SymbolId, number> } => {
+    const nextExp = {
+      totalInvestedRatio: 0,
+      symbolStackRatio: {
+        NVDA: 0,
+        AAPL: 0,
+        MSFT: 0,
+        SPY: 0,
+        QQQ: 0,
+        TSLA: 0,
+      } as Record<SymbolId, number>,
+    };
+    for (const strat of STRATEGY_LIST) {
+      const pf = currentSleeves[strat.id];
+      const eq = Math.max(1, computeTotalEquity(pf, marketBySymbol));
+      nextExp.totalInvestedRatio += Math.max(0, eq - pf.cash) / eq;
+      for (const profile of SYMBOL_LIST) {
+        const pos = pf.positions[profile.id];
+        const px =
+          marketBySymbol[profile.id]?.[marketBySymbol[profile.id].length - 1]?.close ??
+          pos.marketPrice;
+        if (pos.quantity > 0) {
+          nextExp.symbolStackRatio[profile.id] += (pos.quantity * px) / eq;
+        }
       }
     }
+    return nextExp;
+  };
+
+  let deskExposures = recomputeDeskExposures(sleeves);
+  const preEquities = {} as Record<StrategyId, number>;
+  for (const strat of STRATEGY_LIST) {
+    preEquities[strat.id] = Math.max(1, computeTotalEquity(sleeves[strat.id], marketBySymbol));
   }
 
   const nextSleeves = { ...sleeves };
   const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
   const activeSymbol = options?.activeSymbol ?? 'NVDA';
 
-  for (const strat of STRATEGY_LIST) {
+  // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
+  const priorityOrder = getRegimeSleevePriorityOrder(options?.metaAllocator);
+  const postEquities = {} as Record<StrategyId, number>;
+
+  for (const sid of priorityOrder) {
     const stepped = stepAISignals(
-      sleeves[strat.id],
+      sleeves[sid],
       marketBySymbol,
-      strategyConfigs[strat.id],
+      strategyConfigs[sid],
       autoExecute,
       limits,
       { entriesEnabled: options?.entriesEnabled, deskExposures }
     );
-    nextSleeves[strat.id] = markToMarketAndRecord(stepped.portfolio, marketBySymbol, activeSymbol);
-    decisionsByStrategy[strat.id] = stepped.decisions;
+    nextSleeves[sid] = markToMarketAndRecord(stepped.portfolio, marketBySymbol, activeSymbol);
+    postEquities[sid] = computeTotalEquity(nextSleeves[sid], marketBySymbol);
+    decisionsByStrategy[sid] = stepped.decisions;
+    // Update shared desk exposures before lower-priority sleeves evaluate on the same bar
+    deskExposures = recomputeDeskExposures(nextSleeves);
   }
+
+  const nextAllocator = stepMetaAllocator(
+    options?.metaAllocator,
+    preEquities,
+    nextSleeves,
+    postEquities,
+    marketBySymbol,
+    activeSymbol
+  );
 
   return {
     sleeves: nextSleeves,
     decisionsByStrategy,
+    metaAllocator: nextAllocator,
   };
 }
 
@@ -1000,12 +1150,20 @@ function simulateSingleSymbolWalkForward(params: {
   let cash = initialCapital;
   let shares = 0;
   let avgEntry = 0;
+  let highWaterPrice = 0;
   let openedAtIndex = 0;
   let entryFeatures: EntryFeatureSnapshot | undefined;
   let peak = initialCapital;
   let maxDd = 0;
   let weights = { ...DEFAULT_WEIGHTS };
   let metaWeights = { ...DEFAULT_META_WEIGHTS };
+  let cusumState = {
+    brierCusum: 0,
+    rollingBrierEma: 0.22,
+    cusumLocked: false,
+    cusumLockTrips: 0,
+  };
+  let metaEvaluatedCount = 0;
   const closedPnls: number[] = [];
   const isEquitySeries: number[] = [];
   const oosEquitySeries: number[] = [];
@@ -1015,9 +1173,13 @@ function simulateSingleSymbolWalkForward(params: {
   for (let i = warmup; i < effectiveBars; i++) {
     const slice = candles.slice(0, i + 1);
     const bar = candles[i];
+    if (shares > 0) {
+      highWaterPrice = Math.max(highWaterPrice, bar.close);
+    }
     const unrealizedPct = shares > 0 && avgEntry > 0 ? (bar.close - avgEntry) / avgEntry : 0;
     const breadth = breadthAtBar ? breadthAtBar(i) : undefined;
     const barsHeld = shares > 0 ? Math.max(0, bar.index - openedAtIndex) : 0;
+    const currentEq = cash + shares * bar.close;
     let decision = evaluateModel(
       symbol,
       slice,
@@ -1029,6 +1191,11 @@ function simulateSingleSymbolWalkForward(params: {
       {
         metaWeights,
         barsHeld,
+        highWaterPrice,
+        avgEntryPrice: avgEntry,
+        cusumLocked: cusumState.cusumLocked,
+        flattenBeforeClose: limits.flattenBeforeClose,
+        assumedEquity: currentEq,
       }
     );
 
@@ -1051,7 +1218,11 @@ function simulateSingleSymbolWalkForward(params: {
       const metaSizeScale = strategy.useMetaLabeling
         ? Math.max(0.7, Math.min(1.1, 0.75 + 0.35 * Math.max(0, (decision.confidence - 0.5) * 2)))
         : 1;
-      const budget = cash * strategy.maxPositionPct * 2.5 * sizeScale * metaSizeScale;
+      const kellyMult =
+        typeof decision.kellyScale === 'number'
+          ? Math.max(0.5, Math.min(1.15, decision.kellyScale))
+          : 1;
+      const budget = cash * strategy.maxPositionPct * 2.5 * sizeScale * metaSizeScale * kellyMult;
       const usable = Math.min(cash * 0.98, budget);
       const feeRate = strategy.feeBps / 10000;
       const qty = Math.floor(usable / (bar.close * (1 + feeRate)));
@@ -1063,8 +1234,9 @@ function simulateSingleSymbolWalkForward(params: {
           cash -= cost;
           shares = qty;
           avgEntry = fillPx;
+          highWaterPrice = bar.close;
           openedAtIndex = bar.index;
-          entryFeatures = extractModelFeatures(slice, breadth, decision.confidence);
+          entryFeatures = extractModelFeatures(slice, breadth, decision.confidence, decision.metaPassProb);
         }
       }
     } else if (bar.isRegularHours && decision.action === 'SELL' && shares > 0) {
@@ -1075,7 +1247,13 @@ function simulateSingleSymbolWalkForward(params: {
       const pnl = proceeds - shares * avgEntry;
       closedPnls.push(pnl);
       if (!inOos) {
-        if (strategy.id === 'neural-perceptron') {
+        const label: 0 | 1 = pnl > 0 ? 1 : 0;
+        const predProb = entryFeatures?.metaPassProb ?? entryFeatures?.primaryConfidence ?? 0.6;
+        const brier = (predProb - label) ** 2;
+        metaEvaluatedCount += 1;
+        cusumState = updateBrierCusumState(cusumState, brier, metaEvaluatedCount, 1);
+
+        if (strategy.id === 'neural-perceptron' && !cusumState.cusumLocked) {
           weights = adaptPerceptronWeights(
             weights,
             entryFeatures ?? slice,
@@ -1087,15 +1265,17 @@ function simulateSingleSymbolWalkForward(params: {
           metaWeights = adaptMetaWeights(
             metaWeights,
             entryFeatures ?? slice,
-            pnl > 0 ? 1 : 0,
+            label,
             Math.max(0.05, strategy.learningRate),
-            pnl
+            pnl,
+            cusumState.cusumLocked ? 0.5 : 1
           );
         }
       }
       cash += proceeds;
       shares = 0;
       avgEntry = 0;
+      highWaterPrice = 0;
       openedAtIndex = 0;
       entryFeatures = undefined;
     }
@@ -1357,6 +1537,23 @@ export function runPortfolioWalkForward(
         oosStartEquity = computeTotalEquity(portfolio, prefixMarket);
       }
 
+      // Causally update highWaterPrice & markPrice on open positions before evaluating
+      const markedPositions = { ...portfolio.positions };
+      for (const profile of SYMBOL_LIST) {
+        const p = markedPositions[profile.id];
+        if (p.quantity > 0) {
+          const px = prefixMarket[profile.id][prefixMarket[profile.id].length - 1].close;
+          markedPositions[profile.id] = {
+            ...p,
+            marketPrice: px,
+            highWaterPrice: Math.max(p.highWaterPrice ?? p.avgEntryPrice, px),
+            unrealizedPnl: (px - p.avgEntryPrice) * p.quantity,
+            unrealizedPnlPct: (px - p.avgEntryPrice) / Math.max(0.01, p.avgEntryPrice),
+          };
+        }
+      }
+      portfolio = { ...portfolio, positions: markedPositions };
+
       const prevWeights = portfolio.weights;
       const prevMetaWeights = portfolio.metaWeights;
       const prevMetaUpdates = portfolio.metaUpdates;
@@ -1364,6 +1561,10 @@ export function runPortfolioWalkForward(
       const prevShadowEvaluated = portfolio.shadowEvaluated;
       const prevShadowFn = portfolio.shadowFalseNegatives;
       const prevShadowBrier = portfolio.shadowBrierSum;
+      const prevCusum = portfolio.brierCusum;
+      const prevEma = portfolio.rollingBrierEma;
+      const prevLocked = portfolio.cusumLocked;
+      const prevTrips = portfolio.cusumLockTrips;
       const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, limits);
       portfolio = inOos
         ? {
@@ -1375,7 +1576,11 @@ export function runPortfolioWalkForward(
             shadowEvaluated: prevShadowEvaluated,
             shadowFalseNegatives: prevShadowFn,
             shadowBrierSum: prevShadowBrier,
-          } // Freeze primary, meta-labeler & shadow weights during OOS validation
+            brierCusum: prevCusum,
+            rollingBrierEma: prevEma,
+            cusumLocked: prevLocked,
+            cusumLockTrips: prevTrips,
+          } // Freeze primary, meta-labeler, CUSUM & shadow weights during OOS validation
         : stepped.portfolio;
 
       const eq = computeTotalEquity(portfolio, prefixMarket);

@@ -7,6 +7,11 @@ import {
 } from '../src/engine/data/marketData';
 import { computeMarketBreadth } from '../src/engine/intelligence/breadth';
 import {
+  createInitialMetaAllocator,
+  detectDeskRegime,
+  stepMetaAllocator,
+} from '../src/engine/intelligence/allocator';
+import {
   buildSimulatedDiscoveredBars,
   buildSimulatedDiscoverySnapshots,
   rankDiscoveryMovers,
@@ -23,12 +28,17 @@ import {
   runPortfolioWalkForward,
   runWalkForwardMatrix,
   stepAISignals,
+  stepDeskSleeves,
+  updateBrierCusumState,
 } from '../src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from '../src/engine/risk';
 import {
   adaptMetaWeights,
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
+  computeDynamicVerticalBarrier,
+  computeErAtrChopPenalty,
+  computeSessionEvAndKelly,
   DEFAULT_META_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateModel,
@@ -440,7 +450,7 @@ describe('Layer Separation & Research Integrity', () => {
       true,
       0.005,
       b1,
-      { metaWeights: DEFAULT_META_WEIGHTS, barsHeld: 10 }
+      { metaWeights: DEFAULT_META_WEIGHTS, barsHeld: 14 }
     );
     expect(timeBarrierExit.action).toBe('SELL');
     expect(timeBarrierExit.rationale).toContain('vertical horizon');
@@ -768,6 +778,342 @@ describe('Layer Separation & Research Integrity', () => {
     expect(pf.trades[0].impactBps).toBeLessThanOrEqual(25);
     expect(pf.metaBrierSum).toBeCloseTo(0.3025, 4);
   });
+
+  it('Eliminates ER×ATR dead-zone collapse, scales dynamic ER×RVOL vertical barrier, and fires ATR Chandelier trailing stops', () => {
+    // Low-ATR dead chop (ER20=0.05, atrNorm=0.81) must still produce a meaningful chop penalty (> 0.25)
+    const lowAtrChop = computeErAtrChopPenalty(0.43, 0.05, 0.81);
+    const cleanTrend = computeErAtrChopPenalty(0.88, 0.82, 1.05);
+    expect(lowAtrChop).toBeGreaterThan(0.25);
+    expect(cleanTrend).toBeLessThan(0.1);
+
+    const { rawCandles } = generateRawSeries('NVDA', 64, 1616);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const tail = candles[candles.length - 1];
+
+    // Causal rvol20 populated
+    expect(typeof tail.rvol20).toBe('number');
+    expect(tail.rvol20).toBeGreaterThan(0);
+
+    // Dynamic Joint ER×RVOL Vertical Barrier compresses chop and extends high-RVOL breakouts
+    const chopBarrier = computeDynamicVerticalBarrier(
+      { ...tail, er5: 0.2, er20: 0.25, rvol20: 1.5 },
+      16
+    );
+    const breakoutBarrier = computeDynamicVerticalBarrier(
+      { ...tail, er5: 0.72, er20: 0.68, rvol20: 1.65 },
+      16
+    );
+    expect(chopBarrier.effectiveMaxBars).toBeLessThan(16);
+    expect(breakoutBarrier.effectiveMaxBars).toBeGreaterThan(16);
+
+    // ATR Chandelier trailing stop exits after meaningful peak gain & ATR pullback without 1-bar micro-dip whipsaws
+    const avgEntry = 100;
+    const highWater = 103.6; // +3.6% peak gain (below ~4.5% TP)
+    const pullbackClose = 100.8; // +0.8% open gain, -2.7% pullback from highWater
+    const chandelierCandles = [
+      ...candles.slice(0, -1),
+      { ...tail, close: pullbackClose, atr14: 0.9, ema21: 100.2, ema9: 100.4 },
+    ];
+    const chandelierExit = evaluateModel(
+      'NVDA',
+      chandelierCandles,
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      true,
+      (pullbackClose - avgEntry) / avgEntry,
+      undefined,
+      {
+        metaWeights: DEFAULT_META_WEIGHTS,
+        barsHeld: 4,
+        highWaterPrice: highWater,
+        avgEntryPrice: avgEntry,
+      }
+    );
+    expect(chandelierExit.action).toBe('SELL');
+    expect(chandelierExit.rationale).toContain('ATR Chandelier trailing stop');
+  });
+
+  it('Enforces Cost-Cleared EV & Session-Horizon Gate on late-session entries and computes fractional Kelly scaling', () => {
+    const { rawCandles } = generateRawSeries('TSLA', 64, 1717);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const tail = candles[candles.length - 1];
+    const cfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.54,
+      useMetaLabeling: false,
+      useEvKellyGate: true,
+    };
+
+    const bullTail: Candle = {
+      ...tail,
+      isRegularHours: true,
+      ema9: tail.ema21 * 1.03,
+      macdHist: tail.atr14 * 1.8,
+      rsi14: 64,
+      zScore20: -0.9,
+      volumeZ: 1.4,
+      er5: 0.75,
+      er20: 0.65,
+      volume: 120000,
+      close: tail.open * 1.015,
+    };
+
+    const earlyBar = { ...bullTail, timestamp: '12-03 10:00' };
+    const lateBar = { ...bullTail, timestamp: '12-03 15:15' }; // only 2 bars to 15:45 flatten
+
+    const earlyEv = computeSessionEvAndKelly({
+      candle: earlyBar,
+      config: cfg,
+      guards: computeAtrScaledRiskGuards(earlyBar, cfg),
+      winProb: 0.64,
+      effectiveMaxBars: 16,
+      flattenBeforeClose: true,
+    });
+    const lateEv = computeSessionEvAndKelly({
+      candle: lateBar,
+      config: cfg,
+      guards: computeAtrScaledRiskGuards(lateBar, cfg),
+      winProb: 0.64,
+      effectiveMaxBars: 16,
+      flattenBeforeClose: true,
+    });
+    expect(earlyEv.netEvBps).toBeGreaterThan(lateEv.netEvBps);
+    expect(earlyEv.kellyScale).toBeGreaterThanOrEqual(0.55);
+    expect(earlyEv.kellyScale).toBeLessThanOrEqual(1.15);
+
+    const earlyDecision = evaluateModel(
+      'TSLA',
+      [...candles.slice(0, -1), earlyBar],
+      cfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { flattenBeforeClose: true }
+    );
+    expect(earlyDecision.action).toBe('BUY');
+    expect(earlyDecision.kellyScale).toBeGreaterThanOrEqual(0.55);
+
+    // Late 15:15 bar with marginal conviction (~0.58-0.63), lower ER, and thin liquidity is blocked by EV floor
+    const marginalLateBar: Candle = {
+      ...lateBar,
+      er5: 0.22,
+      er20: 0.25,
+      ema9: lateBar.ema21 * 1.004,
+      macdHist: lateBar.atr14 * 0.35,
+      rsi14: 53,
+      zScore20: -0.25,
+      volumeZ: 0.4,
+      close: lateBar.open * 1.003,
+      vwapDistancePct: 0.2,
+      adx14: 18,
+      volume: 2200, // thin IEX liquidity increases estImpactBps
+    };
+    const lateDecision = evaluateModel(
+      'TSLA',
+      [...candles.slice(0, -1), marginalLateBar],
+      cfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { flattenBeforeClose: true }
+    );
+    expect(lateDecision.action).toBe('HOLD');
+    expect(lateDecision.rationale).toContain('Session-Horizon EV Gate');
+  });
+
+  it('Trips Brier CUSUM drift lock with hysteresis, freezes primary perceptron weights while locked, and updates Causal Meta-Allocator cleanly', () => {
+    // 1. Brier CUSUM hysteresis trip and recovery
+    let cusum = {
+      brierCusum: 0,
+      rollingBrierEma: 0.22,
+      cusumLocked: false,
+      cusumLockTrips: 0,
+    };
+    for (let i = 1; i <= 3; i++) {
+      cusum = updateBrierCusumState(cusum, 0.62, i, 1);
+    }
+    expect(cusum.cusumLocked).toBe(true);
+    expect(cusum.cusumLockTrips).toBe(1);
+
+    // Single good outcome should NOT unlock prematurely (hysteresis check)
+    const afterOneGood = updateBrierCusumState(cusum, 0.05, 4, 1);
+    expect(afterOneGood.cusumLocked).toBe(true);
+
+    // Sustained well-calibrated outcomes recover lock
+    let recovered = afterOneGood;
+    for (let i = 5; i <= 12; i++) {
+      recovered = updateBrierCusumState(recovered, 0.02, i, 1);
+    }
+    expect(recovered.cusumLocked).toBe(false);
+    expect(recovered.cusumLockTrips).toBe(1);
+
+    // 2. While cusumLocked is true, closing a trade freezes primary perceptron weights
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 64, 1818);
+      market[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+    let lockedPf = createInitialPortfolio('neural-perceptron', 100000, market);
+    lockedPf = executeOrder(
+      lockedPf,
+      'NVDA',
+      'BUY',
+      market.NVDA,
+      market,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.7,
+      'Entry',
+      DEFAULT_RISK_LIMITS,
+      { metaPassProb: 0.6 }
+    );
+    lockedPf = {
+      ...lockedPf,
+      cusumLocked: true,
+      brierCusum: 0.55,
+      rollingBrierEma: 0.34,
+      cusumLockTrips: 1,
+    };
+    const weightsBeforeExit = { ...lockedPf.weights };
+    const exitCandles = market.NVDA.map((c, idx, arr) =>
+      idx === arr.length - 1 ? { ...c, close: c.close * 0.96 } : c
+    );
+    const closedLocked = executeOrder(
+      lockedPf,
+      'NVDA',
+      'SELL',
+      exitCandles,
+      { ...market, NVDA: exitCandles },
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.9,
+      'Stop-loss exit',
+      DEFAULT_RISK_LIMITS,
+      { forceExit: true }
+    );
+    expect(closedLocked.weights).toEqual(weightsBeforeExit);
+    expect(closedLocked.weightUpdates).toBe(0);
+
+    // 3. Causal Regime-Conditioned Meta-Allocator uses pre-bar weights w_t against post-bar returns r_{t+1}
+    const sleeves = {
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, market),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, market),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, market),
+    };
+    const regime = detectDeskRegime(market);
+    expect(['TREND', 'MEAN_REVERT', 'CHOP']).toContain(regime);
+
+    const initAlloc = createInitialMetaAllocator(100000, market, sleeves, 'NVDA');
+    const weightSum = Object.values(initAlloc.currentWeights).reduce((s, w) => s + w, 0);
+    expect(weightSum).toBeCloseTo(1, 2);
+
+    const preEq = {
+      'neural-perceptron': 100000,
+      'mean-reversion': 100000,
+      'regime-ensemble': 100000,
+    };
+    const postEq = {
+      'neural-perceptron': 101000, // +1%
+      'mean-reversion': 100000, // 0%
+      'regime-ensemble': 100500, // +0.5%
+    };
+    const expectedBlend =
+      initAlloc.currentWeights['neural-perceptron'] * 0.01 +
+      initAlloc.currentWeights['regime-ensemble'] * 0.005;
+    const steppedAlloc = stepMetaAllocator(initAlloc, preEq, sleeves, postEq, market, 'NVDA');
+    expect(steppedAlloc.equity).toBeCloseTo(100000 * (1 + expectedBlend), 1);
+    // Same-bar intrabar poll must NOT increment Hedge updates or drift currentWeights
+    expect(steppedAlloc.updates).toBe(0);
+    expect(steppedAlloc.currentWeights).toEqual(initAlloc.currentWeights);
+
+    // Advancing to a new bar timestamp DOES run Hedge update & increment updates
+    const nextBarNvda = {
+      ...market.NVDA[market.NVDA.length - 1],
+      index: market.NVDA[market.NVDA.length - 1].index + 1,
+      timestamp: '12-03 15:30',
+    };
+    const nextBarMarket = { ...market, NVDA: [...market.NVDA, nextBarNvda] };
+    const newBarAlloc = stepMetaAllocator(
+      steppedAlloc,
+      postEq,
+      sleeves,
+      { 'neural-perceptron': 101800, 'mean-reversion': 100000, 'regime-ensemble': 100600 },
+      nextBarMarket,
+      'NVDA'
+    );
+    expect(newBarAlloc.updates).toBe(1);
+    expect(newBarAlloc.equityCurve.length).toBe(initAlloc.equityCurve.length + 1);
+
+    // Sequential deskSymbolStackPct contention across priorityOrder prevents simultaneous cap breaches
+    const tightDeskLimits = {
+      ...DEFAULT_RISK_LIMITS,
+      maxDeskSymbolStackPct: 0.28,
+      maxDeskAggregateExposurePct: 0.9,
+      enforceMarketHours: false,
+      flattenBeforeClose: false,
+    };
+    const bullMarket = {
+      ...market,
+      NVDA: market.NVDA.map((c, idx, arr) =>
+        idx === arr.length - 1
+          ? {
+              ...c,
+              isRegularHours: true,
+              timestamp: '12-03 10:30',
+              ema9: c.ema21 * 1.03,
+              macdHist: c.atr14 * 2,
+              rsi14: 66,
+              zScore20: -1.4,
+              volumeZ: 1.8,
+              er5: 0.85,
+              er20: 0.78,
+              close: c.open * 1.02,
+            }
+          : c
+      ),
+    };
+    const contentionCfg = {
+      'neural-perceptron': {
+        ...STRATEGIES['neural-perceptron'],
+        confidenceThreshold: 0.54,
+        useMetaLabeling: false,
+        useEvKellyGate: false,
+      },
+      'mean-reversion': {
+        ...STRATEGIES['mean-reversion'],
+        confidenceThreshold: 0.54,
+        useMetaLabeling: false,
+        useEvKellyGate: false,
+      },
+      'regime-ensemble': {
+        ...STRATEGIES['regime-ensemble'],
+        confidenceThreshold: 0.54,
+        useMetaLabeling: false,
+        useEvKellyGate: false,
+      },
+    };
+    const deskStep = stepDeskSleeves(sleeves, bullMarket, contentionCfg, true, tightDeskLimits, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+      metaAllocator: initAlloc,
+    });
+    expect(deskStep.metaAllocator.equityCurve.length).toBeGreaterThanOrEqual(1);
+    const nvdaSleevesHolding = Object.values(deskStep.sleeves).filter(
+      (pf) => pf.positions.NVDA.quantity > 0
+    );
+    // At most 1-2 sleeves can clear a 28% cross-sleeve stack cap depending on position size, never all 3 breaching 28%
+    const totalNvdaRatio = nvdaSleevesHolding.reduce(
+      (s, pf) =>
+        s +
+        (pf.positions.NVDA.quantity * bullMarket.NVDA[bullMarket.NVDA.length - 1].close) /
+          computeTotalEquity(pf, bullMarket),
+      0
+    );
+    expect(totalNvdaRatio).toBeLessThanOrEqual(0.35);
+  });
 });
+
 
 

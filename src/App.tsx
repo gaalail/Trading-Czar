@@ -43,6 +43,10 @@ import {
   type ExternalMoverSnapshot,
   type RankedDiscoveryMover,
 } from './engine/intelligence/discovery';
+import {
+  computeAllocatorStats,
+  createInitialMetaAllocator,
+} from './engine/intelligence/allocator';
 import { enrichMarketIntelligence } from './engine/intelligence/indicators';
 import { rankMarketOpportunities } from './engine/intelligence/scanner';
 import {
@@ -67,6 +71,7 @@ import {
 import type {
   BacktestRow,
   Candle,
+  DeskMetaAllocatorState,
   ExperimentRecord,
   LiveDeskServerState,
   ModelDecision,
@@ -86,6 +91,7 @@ interface MarketWorkspace {
   seedsBySymbol: Record<SymbolId, number>;
   sleeves: Record<StrategyId, PortfolioState>;
   decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
+  metaAllocator: DeskMetaAllocatorState;
 }
 
 const INITIAL_CAPITAL = 100000;
@@ -125,6 +131,8 @@ function createWorkspace(
     decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
   }
 
+  let metaAllocator = createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, 'NVDA');
+
   for (let step = 0; step < warmupSteps; step++) {
     for (const profile of SYMBOL_LIST) {
       const next = appendRawCandle(
@@ -139,11 +147,13 @@ function createWorkspace(
     const deskStep = stepDeskSleeves(sleeves, candlesBySymbol, strategyConfigs, true, limits, {
       entriesEnabled: true,
       activeSymbol: 'NVDA',
+      metaAllocator,
     });
     for (const strat of STRATEGY_LIST) {
       sleeves[strat.id] = deskStep.sleeves[strat.id];
       decisionsByStrategy[strat.id] = deskStep.decisionsByStrategy[strat.id];
     }
+    metaAllocator = deskStep.metaAllocator;
   }
 
   if (warmupSteps === 0) {
@@ -159,7 +169,12 @@ function createWorkspace(
           false,
           0,
           breadthSnapshot,
-          { metaWeights: sleeves[strat.id].metaWeights }
+          {
+            metaWeights: sleeves[strat.id].metaWeights,
+            cusumLocked: sleeves[strat.id].cusumLocked,
+            flattenBeforeClose: limits.flattenBeforeClose,
+            assumedEquity: INITIAL_CAPITAL,
+          }
         );
       }
     }
@@ -170,6 +185,7 @@ function createWorkspace(
     seedsBySymbol,
     sleeves,
     decisionsByStrategy,
+    metaAllocator,
   };
 }
 
@@ -341,6 +357,9 @@ export function App() {
         seedsBySymbol: prev.seedsBySymbol,
         sleeves,
         decisionsByStrategy: decisions,
+        metaAllocator:
+          data.metaAllocator ??
+          createInitialMetaAllocator(INITIAL_CAPITAL, candles, sleeves, 'NVDA'),
       }));
     }
   }, []);
@@ -511,7 +530,7 @@ export function App() {
         strategyConfigs,
         autoExecuteAI,
         riskLimits,
-        { entriesEnabled: true, activeSymbol }
+        { entriesEnabled: true, activeSymbol, metaAllocator: prev.metaAllocator }
       );
 
       return {
@@ -519,6 +538,7 @@ export function App() {
         seedsBySymbol: nextSeeds,
         sleeves: stepped.sleeves,
         decisionsByStrategy: stepped.decisionsByStrategy,
+        metaAllocator: stepped.metaAllocator,
       };
     });
   }, [feedMode, syncAlpacaLiveWorkspace, strategyConfigs, autoExecuteAI, activeSymbol, riskLimits]);
@@ -577,6 +597,7 @@ export function App() {
           'Manual emergency flatten executed across desk sleeve.'
         );
         nextSleeves[strat.id] = markToMarketAndRecord(closed, prev.candlesBySymbol, activeSymbol);
+        const eq = computeTotalEquity(nextSleeves[strat.id], prev.candlesBySymbol);
         nextDecisions[strat.id] = { ...prev.decisionsByStrategy[strat.id] };
         for (const profile of SYMBOL_LIST) {
           const candles = prev.candlesBySymbol[profile.id];
@@ -589,7 +610,15 @@ export function App() {
             pos.quantity > 0,
             pos.unrealizedPnlPct,
             computeMarketBreadth(prev.candlesBySymbol, profile.id),
-            { metaWeights: nextSleeves[strat.id].metaWeights, barsHeld: computeBarsHeld(candles, pos) }
+            {
+              metaWeights: nextSleeves[strat.id].metaWeights,
+              barsHeld: computeBarsHeld(candles, pos),
+              highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
+              avgEntryPrice: pos.avgEntryPrice,
+              cusumLocked: nextSleeves[strat.id].cusumLocked,
+              flattenBeforeClose: riskLimits.flattenBeforeClose,
+              assumedEquity: eq,
+            }
           );
         }
       }
@@ -666,6 +695,7 @@ export function App() {
       const marked = markToMarketAndRecord(nextPortfolio, prev.candlesBySymbol, activeSymbol);
       const pos = marked.positions[targetSymbol];
       const barsHeld = computeBarsHeld(candles, pos);
+      const eq = computeTotalEquity(marked, prev.candlesBySymbol);
       const nextDecision = evaluateModel(
         targetSymbol,
         candles,
@@ -674,7 +704,15 @@ export function App() {
         pos.quantity > 0,
         pos.unrealizedPnlPct,
         computeMarketBreadth(prev.candlesBySymbol, targetSymbol),
-        { metaWeights: marked.metaWeights, barsHeld }
+        {
+          metaWeights: marked.metaWeights,
+          barsHeld,
+          highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
+          avgEntryPrice: pos.avgEntryPrice,
+          cusumLocked: marked.cusumLocked,
+          flattenBeforeClose: riskLimits.flattenBeforeClose,
+          assumedEquity: eq,
+        }
       );
       return {
         ...prev,
@@ -717,8 +755,9 @@ export function App() {
       | 'useAdxRegimeGate'
       | 'useBetaResidualSpread'
       | 'useMetaLabeling'
+      | 'useEvKellyGate'
   ) => {
-    const allOn = Object.values(strategyConfigs).every((c) => c[key]);
+    const allOn = Object.values(strategyConfigs).every((c) => c[key] !== false);
     const nextVal = !allOn;
     setStrategyConfigs((prev) => {
       const updated = { ...prev };
@@ -753,6 +792,10 @@ export function App() {
           metaTruePositives: 0,
           metaTotalEvaluated: 0,
           metaBrierSum: 0,
+          brierCusum: 0,
+          rollingBrierEma: 0.22,
+          cusumLocked: false,
+          cusumLockTrips: 0,
           shadowTrades: [],
           shadowUpdates: 0,
           shadowEvaluated: 0,
@@ -895,6 +938,10 @@ export function App() {
 
   const totalEquity = activeSummary.equity;
   const stats = activeSummary.stats;
+  const metaAllocatorStats = useMemo(
+    () => computeAllocatorStats(workspace.metaAllocator),
+    [workspace.metaAllocator]
+  );
 
   const handleSnapshotActiveSleeve = () => {
     const cfg = currentStrategyConfig;
@@ -971,7 +1018,12 @@ export function App() {
       false,
       0,
       breadth,
-      { metaWeights: activePortfolio.metaWeights }
+      {
+        metaWeights: activePortfolio.metaWeights,
+        cusumLocked: activePortfolio.cusumLocked,
+        flattenBeforeClose: riskLimits.flattenBeforeClose,
+        assumedEquity: totalEquity,
+      }
     );
   }, [
     inspectedTicker,
@@ -979,6 +1031,9 @@ export function App() {
     currentStrategyConfig,
     activePortfolio.weights,
     activePortfolio.metaWeights,
+    activePortfolio.cusumLocked,
+    riskLimits.flattenBeforeClose,
+    totalEquity,
     breadth,
   ]);
 
@@ -1575,6 +1630,46 @@ export function App() {
                 })}
               </section>
 
+              <section className="desk-surface rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-4 border-l-2 border-l-violet-500/80 dark:border-l-violet-400/80">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Czar Causal Meta-Allocator
+                  </span>
+                  <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300">
+                    Regime {workspace.metaAllocator.activeRegime.replace('_', ' ')} ·{' '}
+                    {workspace.metaAllocator.updates} hedge updates
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
+                  <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                    ${workspace.metaAllocator.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  <span
+                    className={
+                      metaAllocatorStats.totalReturnPct >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                        : 'text-rose-600 dark:text-rose-400 font-semibold'
+                    }
+                  >
+                    {metaAllocatorStats.totalReturnPct >= 0 ? '+' : ''}
+                    {metaAllocatorStats.totalReturnPct.toFixed(2)}% (Alpha{' '}
+                    {metaAllocatorStats.alphaPct >= 0 ? '+' : ''}
+                    {metaAllocatorStats.alphaPct.toFixed(2)}%)
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {metaAllocatorStats.sharpeSampleReady
+                      ? `Sharpe ${metaAllocatorStats.sharpeRatio.toFixed(2)}`
+                      : `Warming ${metaAllocatorStats.sharpeSampleCount}/26b`}{' '}
+                    · DD -{workspace.metaAllocator.maxDrawdownPct.toFixed(2)}%
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Weights: Mom {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}% · MR{' '}
+                    {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}% · Ens{' '}
+                    {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
+                  </span>
+                </div>
+              </section>
+
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 <div className="lg:col-span-8 desk-surface rounded-lg flex flex-col overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
@@ -1906,6 +2001,7 @@ export function App() {
                   <EquityChart
                     sleeves={equitySeriesForChart}
                     activeStrategyId={activeStrategyId}
+                    metaAllocatorCurve={workspace.metaAllocator.equityCurve}
                   />
                 </div>
 
@@ -2127,6 +2223,10 @@ export function App() {
               shadowFalseNegatives={activePortfolio.shadowFalseNegatives ?? 0}
               shadowBrierSum={activePortfolio.shadowBrierSum ?? 0}
               activeShadowCount={activePortfolio.shadowTrades?.length ?? 0}
+              brierCusum={activePortfolio.brierCusum ?? 0}
+              rollingBrierEma={activePortfolio.rollingBrierEma ?? 0.22}
+              cusumLocked={activePortfolio.cusumLocked ?? false}
+              cusumLockTrips={activePortfolio.cusumLockTrips ?? 0}
               onSelectStrategy={handleSelectStrategy}
               onUpdateConfig={handleUpdateStrategyConfig}
               onResetWeights={handleResetWeights}

@@ -34,10 +34,10 @@ export const DEFAULT_META_WEIGHTS: MetaLabelWeights = {
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.5.1',
+    version: '1.6.0',
     name: 'Momentum Perceptron',
     summary:
-      'Online regularized logistic scorer combining EMA slope, MACD acceleration, SPY beta-residual alpha, ER×ATR chop gating, and counterfactual Triple-Barrier meta-labeling.',
+      'Online regularized logistic scorer with ER×ATR chop filter, dynamic ER×RVOL vertical barrier, ATR Chandelier trailing stop, CUSUM drift lock, and EV/Kelly gate.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
     stopLossPct: 0.016,
@@ -51,15 +51,16 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useAdxRegimeGate: true,
     useBetaResidualSpread: true,
     useMetaLabeling: true,
+    useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 16,
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.5.1',
+    version: '1.6.0',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Statistical arbitrage engine targeting 20-bar, VWAP, and unpinned SPY beta-residual dislocations with asymmetric profit-clearing exits.',
+      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with dynamic ER×RVOL exits, ER×ATR chop guard, and cost-cleared EV/Kelly sizing.',
     confidenceThreshold: 0.64,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
@@ -73,15 +74,16 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useAdxRegimeGate: true,
     useBetaResidualSpread: true,
     useMetaLabeling: true,
+    useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 14,
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.5.1',
+    version: '1.6.0',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility parity, ADX(14), ER×ATR chop filtering, SPY beta-residual spread, trailing profit locks, and Triple-Barrier meta-labeling.',
+      'Combines ATR volatility parity, ADX(14), ER×ATR chop guard, ATR Chandelier trailing stops, dynamic ER×RVOL vertical barrier, and cost-cleared EV/Kelly gating.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -95,6 +97,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useAdxRegimeGate: true,
     useBetaResidualSpread: true,
     useMetaLabeling: true,
+    useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 18,
   },
@@ -181,6 +184,108 @@ export interface MetaFeatureVector {
   volatilityPenalty: number;
 }
 
+export function computeErAtrChopPenalty(er5 = 0.5, er20 = 0.5, atrNorm = 1): number {
+  const erBlend = 0.6 * er5 + 0.4 * er20;
+  // Penalize low-efficiency dead chop even when ATR is compressed (<0.85x), plus amplify high-ATR chop
+  const deadChop = Math.max(0, 0.55 - erBlend) * 1.4;
+  const highVolChop = Math.max(0, atrNorm - 0.9) * (1 - erBlend) * 1.5;
+  return clampValue(deadChop + highVolChop, 0, 2.2);
+}
+
+export function computeDynamicVerticalBarrier(
+  candle: Candle,
+  baseMaxHoldingBars: number
+): { effectiveMaxBars: number; rvol: number; erBlend: number } {
+  const er5 = candle.er5 ?? 0.5;
+  const er20 = candle.er20 ?? 0.5;
+  const erBlend = 0.6 * er5 + 0.4 * er20;
+  const rvol = candle.rvol20 ?? Math.max(0.25, 1 + (candle.volumeZ ?? 0) * 0.35);
+
+  let scale = 1.0;
+  if (erBlend >= 0.58 && rvol >= 1.25) {
+    scale = 1.25;
+  } else if (erBlend < 0.32) {
+    scale = rvol >= 1.25 ? 0.52 : 0.62;
+  } else if (erBlend < 0.45) {
+    scale = 0.78;
+  }
+
+  const minBars = Math.max(4, Math.round(baseMaxHoldingBars * 0.45));
+  const maxBars = Math.min(36, Math.round(baseMaxHoldingBars * 1.35));
+  const effectiveMaxBars = Math.max(
+    minBars,
+    Math.min(maxBars, Math.round(baseMaxHoldingBars * scale))
+  );
+
+  return { effectiveMaxBars, rvol, erBlend };
+}
+
+export function computeSessionEvAndKelly(params: {
+  candle: Candle;
+  config: StrategyConfig;
+  guards: { stopLossPct: number; takeProfitPct: number; sizeScale: number };
+  winProb: number;
+  effectiveMaxBars: number;
+  flattenBeforeClose?: boolean;
+  assumedEquity?: number;
+}): {
+  netEvBps: number;
+  evFloorBps: number;
+  roundTripCostBps: number;
+  kellyScale: number;
+  remainingSessionBars: number;
+} {
+  const {
+    candle,
+    config,
+    guards,
+    winProb,
+    effectiveMaxBars,
+    flattenBeforeClose = true,
+    assumedEquity = 100000,
+  } = params;
+
+  const minsEt = getEtMinutesFromTimestamp(candle.timestamp);
+  const remainingSessionBars =
+    flattenBeforeClose && candle.isRegularHours && minsEt !== null
+      ? Math.max(0, Math.floor((15 * 60 + 45 - minsEt) / 15))
+      : effectiveMaxBars;
+
+  const horizonFactor = Math.min(
+    1,
+    Math.pow(Math.max(0.25, remainingSessionBars) / Math.max(1, effectiveMaxBars), 0.75)
+  );
+
+  const estShares = Math.floor(
+    (assumedEquity * config.maxPositionPct * guards.sizeScale) / Math.max(0.01, candle.close)
+  );
+  const participation = candle.volume > 0 ? estShares / candle.volume : 0;
+  const estImpactBps = Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35);
+  const roundTripCostBps = 2 * config.feeBps + 2 * estImpactBps;
+
+  const pWin = clampValue(winProb, 0.05, 0.95);
+  const er5 = candle.er5 ?? 0.5;
+  const rewardBps = guards.takeProfitPct * 10000 * horizonFactor * (0.65 + 0.55 * er5);
+  const riskBps = guards.stopLossPct * 10000;
+  const grossEvBps = pWin * rewardBps - (1 - pWin) * riskBps;
+  const netEvBps = Number((grossEvBps - roundTripCostBps).toFixed(2));
+  const evFloorBps = Number(Math.max(6, roundTripCostBps * 0.4).toFixed(2));
+
+  const odds = Math.max(0.25, rewardBps / Math.max(1, riskBps));
+  const fullKelly = (pWin * odds - (1 - pWin)) / odds;
+  const kellyScale = Number(
+    clampValue(0.55 + 0.5 * (Math.max(0, fullKelly) / 0.22), 0.55, 1.15).toFixed(3)
+  );
+
+  return {
+    netEvBps,
+    evFloorBps,
+    roundTripCostBps: Number(roundTripCostBps.toFixed(2)),
+    kellyScale,
+    remainingSessionBars,
+  };
+}
+
 export function extractMetaFeatures(
   candle: Candle,
   primaryConfidence: number,
@@ -188,10 +293,8 @@ export function extractMetaFeatures(
 ): MetaFeatureVector {
   const er5 = candle.er5 ?? 0.5;
   const er20 = candle.er20 ?? 0.5;
-  const erBlend = 0.6 * er5 + 0.4 * er20;
   const atrNorm = candle.atrPct20Norm ?? 1;
-  // Penalize instrument-normalized ATR expansion only when price action is inefficient chop (1 - ER)
-  const volatilityPenalty = clampValue((atrNorm - 0.85) * (1 - erBlend) * 1.6, 0, 2);
+  const volatilityPenalty = computeErAtrChopPenalty(er5, er20, atrNorm);
 
   return {
     primaryConviction: clampValue((primaryConfidence - 0.5) * 2, 0, 1),
@@ -229,6 +332,11 @@ export function evaluateModel(
   metaContext?: {
     metaWeights?: MetaLabelWeights;
     barsHeld?: number;
+    highWaterPrice?: number;
+    avgEntryPrice?: number;
+    cusumLocked?: boolean;
+    flattenBeforeClose?: boolean;
+    assumedEquity?: number;
   }
 ): ModelDecision {
   const current = candles[candles.length - 1];
@@ -266,14 +374,18 @@ export function evaluateModel(
     };
   }
 
-  // Triple-Barrier 3: Vertical Time-Horizon Barrier
+  // Triple-Barrier 3: Dynamic Joint ER × RVOL Vertical Time-Horizon Barrier
   const barsHeld = metaContext?.barsHeld;
+  const { effectiveMaxBars, rvol, erBlend } = computeDynamicVerticalBarrier(
+    current,
+    config.maxHoldingBars
+  );
   if (
     hasOpenPosition &&
     config.useMetaLabeling &&
     config.maxHoldingBars > 0 &&
     typeof barsHeld === 'number' &&
-    barsHeld >= config.maxHoldingBars
+    barsHeld >= effectiveMaxBars
   ) {
     return {
       symbol,
@@ -282,9 +394,9 @@ export function evaluateModel(
       action: 'SELL',
       confidence: 0.88,
       score: -1.8,
-      rationale: `Triple-Barrier vertical horizon (${barsHeld}/${config.maxHoldingBars} bars) reached; closing to lock outcome label.`,
+      rationale: `Triple-Barrier vertical horizon (${barsHeld}/${effectiveMaxBars} bars; ER ${(erBlend * 100).toFixed(0)}%, RVOL ${rvol.toFixed(2)}x) reached; closing to lock outcome label.`,
       contributions: [
-        { label: 'Time Barrier', rawValue: `${barsHeld}/${config.maxHoldingBars}b`, contribution: -1.8 },
+        { label: 'Time Barrier', rawValue: `${barsHeld}/${effectiveMaxBars}b`, contribution: -1.8 },
       ],
     };
   }
@@ -309,6 +421,48 @@ export function evaluateModel(
         { label: 'Trailing Lock', rawValue: `+${(unrealizedPnlPct * 100).toFixed(2)}%`, contribution: -1.9 },
       ],
     };
+  }
+
+  // ATR Chandelier Trailing Stop (Momentum & Ensemble): locks gains without 1-bar micro-dip whipsaws
+  const highWaterPrice = metaContext?.highWaterPrice;
+  const avgEntryPrice = metaContext?.avgEntryPrice;
+  if (
+    hasOpenPosition &&
+    config.id !== 'mean-reversion' &&
+    typeof highWaterPrice === 'number' &&
+    typeof avgEntryPrice === 'number' &&
+    avgEntryPrice > 0 &&
+    highWaterPrice > avgEntryPrice
+  ) {
+    const peakGainPct = (highWaterPrice - avgEntryPrice) / avgEntryPrice;
+    const drawFromPeakPct = (highWaterPrice - current.close) / highWaterPrice;
+    const atrTrailPct = clampValue(
+      Math.max(guards.stopLossPct * 0.85, (current.atr14 / Math.max(0.01, current.close)) * 2.2),
+      0.008,
+      0.032
+    );
+    if (
+      peakGainPct >= guards.stopLossPct * 0.6 &&
+      drawFromPeakPct >= atrTrailPct * 0.72 &&
+      (barsHeld === undefined || barsHeld >= 1)
+    ) {
+      return {
+        symbol,
+        candleIndex: current.index,
+        timestamp: current.timestamp,
+        action: 'SELL',
+        confidence: 0.89,
+        score: -1.85,
+        rationale: `ATR Chandelier trailing stop exited at ${(unrealizedPnlPct * 100).toFixed(2)}% (pulled back -${(drawFromPeakPct * 100).toFixed(2)}% from +${(peakGainPct * 100).toFixed(2)}% peak).`,
+        contributions: [
+          {
+            label: 'Chandelier Stop',
+            rawValue: `-${(drawFromPeakPct * 100).toFixed(2)}%`,
+            contribution: -1.85,
+          },
+        ],
+      };
+    }
   }
 
   const features = extractModelFeatures(candles, breadth);
@@ -527,6 +681,8 @@ export function evaluateModel(
   let rationale = 'Signal conviction below execution threshold; holding current allocation.';
   let metaPassProb: number | undefined;
   let metaVetoed: boolean | undefined;
+  let kellyScale: number | undefined;
+  let netEvBps: number | undefined;
 
   const minsEt = getEtMinutesFromTimestamp(current.timestamp);
   const isOpeningGapBar =
@@ -536,6 +692,10 @@ export function evaluateModel(
     minsEt !== null &&
     minsEt >= 9 * 60 + 30 &&
     minsEt < 9 * 60 + 45;
+
+  const effMetaThreshold = metaContext?.cusumLocked
+    ? Math.min(0.75, config.metaThreshold + 0.02)
+    : config.metaThreshold;
 
   if (buyProb >= effectiveEntryThreshold && !hasOpenPosition) {
     if (isOpeningGapBar) {
@@ -566,16 +726,16 @@ export function evaluateModel(
           contribution: metaWeights.volatilityPenalty * metaFeatures.volatilityPenalty,
         });
 
-        if (metaPassProb < config.metaThreshold) {
+        if (metaPassProb < effMetaThreshold) {
           action = 'HOLD';
           metaVetoed = true;
           confidence = metaPassProb;
           contributions.push({
             label: 'Triple-Barrier Meta',
-            rawValue: `P=${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}%`,
-            contribution: -(config.metaThreshold - metaPassProb) * 2,
+            rawValue: `P=${(metaPassProb * 100).toFixed(0)}% < ${(effMetaThreshold * 100).toFixed(0)}%`,
+            contribution: -(effMetaThreshold - metaPassProb) * 2,
           });
-          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(config.metaThreshold * 100).toFixed(0)}% precision gate; chop=${metaFeatures.volatilityPenalty.toFixed(2)}).`;
+          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(effMetaThreshold * 100).toFixed(0)}% precision gate; chop=${metaFeatures.volatilityPenalty.toFixed(2)}).`;
         } else {
           metaVetoed = false;
           contributions.push({
@@ -584,6 +744,33 @@ export function evaluateModel(
             contribution: (metaPassProb - 0.5) * 0.8,
           });
           rationale = `Bullish primary (+${rawScore.toFixed(2)}) & Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob, ER5 ${(er5 * 100).toFixed(0)}%) approved in ${current.regime}.`;
+        }
+      }
+
+      if (action === 'BUY' && config.useEvKellyGate !== false) {
+        const winProbForEv = metaPassProb !== undefined ? 0.45 * buyProb + 0.55 * metaPassProb : buyProb;
+        const evKelly = computeSessionEvAndKelly({
+          candle: current,
+          config,
+          guards,
+          winProb: winProbForEv,
+          effectiveMaxBars,
+          flattenBeforeClose: metaContext?.flattenBeforeClose ?? true,
+          assumedEquity: metaContext?.assumedEquity ?? 100000,
+        });
+        netEvBps = evKelly.netEvBps;
+        kellyScale = evKelly.kellyScale;
+
+        contributions.push({
+          label: 'Cost-Cleared EV',
+          rawValue: `${evKelly.netEvBps >= 0 ? '+' : ''}${evKelly.netEvBps.toFixed(0)}bps · ${evKelly.kellyScale.toFixed(2)}x`,
+          contribution: clampValue(evKelly.netEvBps / 120, -1.2, 0.8),
+        });
+
+        if (evKelly.netEvBps < evKelly.evFloorBps) {
+          action = 'HOLD';
+          confidence = clampValue(buyProb * 0.82, 0.5, 0.61);
+          rationale = `Session-Horizon EV Gate blocked BUY (Net EV ${evKelly.netEvBps >= 0 ? '+' : ''}${evKelly.netEvBps.toFixed(1)} bps < +${evKelly.evFloorBps.toFixed(1)} bps cost floor; ${evKelly.remainingSessionBars}b to EOD).`;
         }
       }
     }
@@ -599,19 +786,18 @@ export function evaluateModel(
       }
     } else {
       const momentumFading = current.macdHist < prevBar.macdHist;
+      const heldSufficient = barsHeld === undefined || barsHeld >= 2;
       const trendBroken =
+        heldSufficient &&
+        current.close < current.ema21 &&
         emaSpread < -0.25 &&
         macdNorm < -0.45 &&
         momentumFading &&
         (config.id === 'neural-perceptron' || current.adx14 >= 22);
-      const strongBearExit =
-        sellProb >= Math.max(0.7, config.confidenceThreshold + 0.06) && momentumFading;
-      if (trendBroken || strongBearExit) {
+      if (trendBroken) {
         action = 'SELL';
-        confidence = Math.max(sellProb, 0.7);
-        rationale = trendBroken
-          ? `Momentum breakdown (EMA ${emaSpread.toFixed(2)}%, MACD ${macdNorm.toFixed(2)}) triggered exit.`
-          : `Bearish reversal score (${rawScore.toFixed(2)}) triggered exit in ${current.regime} regime.`;
+        confidence = Math.max(sellProb, 0.72);
+        rationale = `Confirmed trend breakdown (close < EMA21, EMA ${emaSpread.toFixed(2)}%, MACD ${macdNorm.toFixed(2)}) triggered exit.`;
       } else if (buyProb >= config.confidenceThreshold) {
         rationale = `Bullish continuation (+${rawScore.toFixed(2)}) confirms holding existing ${symbol} position.`;
       }
@@ -630,6 +816,8 @@ export function evaluateModel(
     buyProb,
     metaPassProb,
     metaVetoed,
+    kellyScale,
+    netEvBps,
   };
 }
 
@@ -705,9 +893,8 @@ export function adaptMetaWeights(
     const s = entrySnapshotOrCandles;
     const er5 = s.er5 ?? 0.5;
     const er20 = s.er20 ?? 0.5;
-    const erBlend = 0.6 * er5 + 0.4 * er20;
     const atrNorm = s.atrPct20Norm ?? (typeof s.atrPct === 'number' ? clampValue(s.atrPct / 1.2, 0.4, 2.5) : 1);
-    const volatilityPenalty = clampValue((atrNorm - 0.85) * (1 - erBlend) * 1.6, 0, 2);
+    const volatilityPenalty = computeErAtrChopPenalty(er5, er20, atrNorm);
     metaFeatures = {
       primaryConviction: clampValue(((s.primaryConfidence ?? 0.65) - 0.5) * 2, 0, 1),
       trendRegimeFit: clampValue(((s.adx14 ?? 20) - 20) / 15, -1, 1.5),
