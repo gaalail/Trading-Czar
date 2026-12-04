@@ -480,31 +480,63 @@ async function startServer() {
 
         const prevCandles = liveState.candlesBySymbol;
         const isNewBar = loadedSymbols.some((sym) => {
-          const prevLast = prevCandles[sym]?.[prevCandles[sym].length - 1];
+          const prevArr = prevCandles[sym];
+          if (!prevArr || prevArr.length === 0) return false;
+          const prevLast = prevArr[prevArr.length - 1];
           const nextLast = nextCandles[sym]?.[nextCandles[sym].length - 1];
-          return !prevLast || !nextLast || prevLast.timestamp !== nextLast.timestamp;
+          return !nextLast || prevLast.timestamp !== nextLast.timestamp;
         });
 
         const hasChanged =
           isNewBar ||
           loadedSymbols.some((sym) => {
-            const prevLast = prevCandles[sym]?.[prevCandles[sym].length - 1];
+            const prevArr = prevCandles[sym];
+            if (!prevArr || prevArr.length === 0) return true;
+            const prevLast = prevArr[prevArr.length - 1];
             const nextLast = nextCandles[sym]?.[nextCandles[sym].length - 1];
             return (
-              !prevLast ||
               !nextLast ||
               prevLast.close !== nextLast.close ||
               prevLast.volume !== nextLast.volume
             );
           });
 
-        let nextSleeves = liveState.sleeves;
+        // Ensure all loaded symbols have initialized position slots in every sleeve
+        let nextSleeves = { ...liveState.sleeves };
+        for (const strat of STRATEGY_LIST) {
+          const pf = nextSleeves[strat.id];
+          let pfPositions = pf.positions;
+          let addedPosition = false;
+          for (const sym of loadedSymbols) {
+            if (!pfPositions[sym]) {
+              if (!addedPosition) {
+                pfPositions = { ...pfPositions };
+                addedPosition = true;
+              }
+              const latestPx = nextCandles[sym][nextCandles[sym].length - 1]?.close ?? 100;
+              pfPositions[sym] = {
+                symbol: sym,
+                quantity: 0,
+                avgEntryPrice: 0,
+                marketPrice: latestPx,
+                openedAtIndex: 0,
+                unrealizedPnl: 0,
+                unrealizedPnlPct: 0,
+              };
+            }
+          }
+          if (addedPosition) {
+            nextSleeves[strat.id] = {
+              ...pf,
+              positions: pfPositions,
+            };
+          }
+        }
+
         let nextAllocator =
           liveState.metaAllocator ??
           createInitialMetaAllocator(INITIAL_CAPITAL, nextCandles, nextSleeves, canonicalSymbol);
-        let nextDecisions =
-          liveState.decisionsByStrategy ??
-          evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+        let nextDecisions = liveState.decisionsByStrategy;
         let nextFlattenDate = liveState.lastFlattenDateEt;
 
         // Independent wall-clock >= 15:45 ET flattener (catches late wakeups past 16:15 ET too)
@@ -558,11 +590,21 @@ async function startServer() {
           nextSleeves = stepped.sleeves;
           nextDecisions = stepped.decisionsByStrategy;
           nextAllocator = stepped.metaAllocator;
+        } else {
+          const missingDecision =
+            !nextDecisions ||
+            STRATEGY_LIST.some((s) =>
+              loadedSymbols.some((sym) => !nextDecisions?.[s.id]?.[sym])
+            );
+          if (missingDecision) {
+            nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+          }
         }
 
         liveState = {
           ...liveState,
           initialized: true,
+          activeSymbols: symbols,
           candlesBySymbol: nextCandles,
           sleeves: nextSleeves,
           metaAllocator: nextAllocator,
@@ -912,16 +954,14 @@ async function startServer() {
         }
       }
 
-      // Always include liquid watchpool supplement if few candidates came back
-      if (sourceTags.size < 16) {
-        for (const sym of FALLBACK_LIQUID_WATCHPOOL) {
-          if (!sourceTags.has(sym)) {
-            addSource(sym, 'Watchpool Snapshot');
-          }
+      // Always merge liquid external watchpool so penny-stock screener noise never crowds out liquid setups
+      for (const sym of FALLBACK_LIQUID_WATCHPOOL) {
+        if (!sourceTags.has(sym)) {
+          addSource(sym, 'Watchpool Snapshot');
         }
       }
 
-      const candidateSymbols = Array.from(sourceTags.keys()).slice(0, 35);
+      const candidateSymbols = Array.from(sourceTags.keys()).slice(0, 42);
       if (candidateSymbols.length === 0) {
         return res.json({
           feed: cfg.feed,
@@ -954,7 +994,7 @@ async function startServer() {
 
       const etClock = getCurrentEtClock();
       const isRegularNow = etClock.isWeekday && etClock.mins >= 570 && etClock.mins < 960;
-      const maxSpreadBps = isRegularNow ? 35 : 85;
+      const maxSpreadBps = 35;
 
       const movers = candidateSymbols
         .map((symbol) => {
@@ -1002,13 +1042,16 @@ async function startServer() {
           );
           const dollarVolume = price * volume;
 
-          const bidPx = Number(snap.latestQuote?.bp ?? 0);
-          const askPx = Number(snap.latestQuote?.ap ?? 0);
+          // Only measure live IEX quote spreads during regular session; off-hours resting stub quotes are unreliable
           let spreadBps: number | undefined;
-          if (Number.isFinite(bidPx) && Number.isFinite(askPx) && bidPx > 0 && askPx >= bidPx) {
-            const mid = (bidPx + askPx) / 2;
-            if (mid > 0) {
-              spreadBps = Number((((askPx - bidPx) / mid) * 10000).toFixed(1));
+          if (isRegularNow) {
+            const bidPx = Number(snap.latestQuote?.bp ?? 0);
+            const askPx = Number(snap.latestQuote?.ap ?? 0);
+            if (Number.isFinite(bidPx) && Number.isFinite(askPx) && bidPx > 0 && askPx >= bidPx) {
+              const mid = (bidPx + askPx) / 2;
+              if (mid > 0) {
+                spreadBps = Number((((askPx - bidPx) / mid) * 10000).toFixed(1));
+              }
             }
           }
 
@@ -1027,7 +1070,7 @@ async function startServer() {
           } else if (volume < 500000 && dollarVolume < 10000000) {
             passedLiquidityGate = false;
             filterReason = `Filtered: daily volume ${(volume / 1000).toFixed(0)}k below 500k liquidity floor`;
-          } else if (spreadBps !== undefined && spreadBps > maxSpreadBps) {
+          } else if (isRegularNow && spreadBps !== undefined && spreadBps > maxSpreadBps) {
             passedLiquidityGate = false;
             filterReason = `Filtered: bid-ask spread ${spreadBps.toFixed(1)} bps exceeds ${maxSpreadBps} bps max`;
           }
@@ -1189,7 +1232,10 @@ async function startServer() {
 
   app.get('/api/live/state', async (_req, res) => {
     const cfg = getAlpacaPaperConfig();
-    if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
+    const hasMissingCandles = getActiveSymbols().some(
+      (sym) => !(liveState.candlesBySymbol?.[sym]?.length)
+    );
+    if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves || hasMissingCandles)) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
     res.json(formatLiveStateResponse());

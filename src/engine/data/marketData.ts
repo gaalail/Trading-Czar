@@ -365,7 +365,7 @@ export const CORE_SYMBOL_IDS: SymbolId[] = SYMBOL_LIST.map((p) => p.id);
 const TICKER_FORMAT_REGEX = /^[A-Z]{1,5}$/;
 
 export function normalizeUsTicker(raw: string): SymbolId | null {
-  const clean = String(raw || '').trim().toUpperCase();
+  const clean = String(raw || '').trim().replace(/^\$+/, '').toUpperCase();
   if (!TICKER_FORMAT_REGEX.test(clean)) return null;
   if (clean.length === 5 && /[WRU]$/.test(clean)) return null;
   return clean;

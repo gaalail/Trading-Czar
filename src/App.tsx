@@ -400,7 +400,12 @@ export function App() {
   }, []);
 
   const callLiveEndpoint = useCallback(
-    async (endpoint: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<boolean> => {
+    async (
+      endpoint: string,
+      method: 'GET' | 'POST' = 'GET',
+      body?: unknown,
+      onError?: (message: string) => void
+    ): Promise<boolean> => {
       setAlpacaSyncing(true);
       try {
         const res = await fetch(endpoint, {
@@ -419,7 +424,9 @@ export function App() {
         setAlpacaFeedError(payload.heartbeatAlert ?? null);
         return Boolean(payload.candlesBySymbol && payload.sleeves);
       } catch (err) {
-        setAlpacaFeedError(err instanceof Error ? err.message : 'Unable to sync durable live server.');
+        const msg = err instanceof Error ? err.message : 'Unable to sync durable live server.';
+        setAlpacaFeedError(msg);
+        onError?.(msg);
         return false;
       } finally {
         setAlpacaSyncing(false);
@@ -710,18 +717,29 @@ export function App() {
         setInspectedTicker(null);
         setActiveSymbol(symbol);
         setTickerInput('');
+        setWatchlistQuery('');
         setActiveTab('desk');
         return;
       }
 
       setPromotingSymbol(symbol);
+      setDiscoveryError(null);
       try {
         if (feedMode === 'alpaca') {
-          const ok = await callLiveEndpoint('/api/live/universe/add', 'POST', { symbol });
+          const ok = await callLiveEndpoint(
+            '/api/live/universe/add',
+            'POST',
+            { symbol },
+            (msg) => {
+              setUniverseNotice(msg);
+              setDiscoveryError(msg);
+            }
+          );
           if (ok) {
             setInspectedTicker(null);
             setActiveSymbol(symbol);
             setTickerInput('');
+            setWatchlistQuery('');
             setActiveTab('desk');
             void scanMarketMovers('alpaca', true, [...universeSymbols, symbol]);
           }
@@ -795,6 +813,7 @@ export function App() {
         setInspectedTicker(null);
         setActiveSymbol(symbol);
         setTickerInput('');
+        setWatchlistQuery('');
         setActiveTab('desk');
         setDiscoveryMovers((prev) => prev.filter((m) => !nextExclusions.includes(m.symbol)));
       } finally {
@@ -1479,7 +1498,7 @@ export function App() {
               if (universeNotice) setUniverseNotice(null);
             }}
             placeholder="Add ticker (e.g. PLTR)"
-            maxLength={6}
+            maxLength={7}
             aria-label="Add US stock or ETF ticker to watchlist"
             className="flex-1 min-w-0 h-7 px-2 rounded-md text-xs font-mono uppercase bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:normal-case placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500/50"
           />
