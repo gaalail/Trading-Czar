@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { Candle, TradeFill } from '../engine/types';
+import { cn } from '../lib/utils';
 
 interface PriceChartProps {
   candles: Candle[];
@@ -61,7 +62,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   }, [visibleCandles, showEma, showBands, showVwap]);
 
   const width = 920;
-  const height = 340;
+  const height = 344;
   const padLeft = 16;
   const padRight = 72;
   const padTop = 18;
@@ -87,11 +88,26 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
       })
       .join(' ');
 
-  const ema9Path = useMemo(() => buildLinePath((c) => c.ema9), [visibleCandles, stepX, minPrice, maxPrice]);
-  const ema21Path = useMemo(() => buildLinePath((c) => c.ema21), [visibleCandles, stepX, minPrice, maxPrice]);
-  const vwapPath = useMemo(() => buildLinePath((c) => c.vwap), [visibleCandles, stepX, minPrice, maxPrice]);
-  const bbUpperPath = useMemo(() => buildLinePath((c) => c.bbUpper20), [visibleCandles, stepX, minPrice, maxPrice]);
-  const bbLowerPath = useMemo(() => buildLinePath((c) => c.bbLower20), [visibleCandles, stepX, minPrice, maxPrice]);
+  const ema9Path = useMemo(
+    () => buildLinePath((c) => c.ema9),
+    [visibleCandles, stepX, minPrice, maxPrice]
+  );
+  const ema21Path = useMemo(
+    () => buildLinePath((c) => c.ema21),
+    [visibleCandles, stepX, minPrice, maxPrice]
+  );
+  const vwapPath = useMemo(
+    () => buildLinePath((c) => c.vwap),
+    [visibleCandles, stepX, minPrice, maxPrice]
+  );
+  const bbUpperPath = useMemo(
+    () => buildLinePath((c) => c.bbUpper20),
+    [visibleCandles, stepX, minPrice, maxPrice]
+  );
+  const bbLowerPath = useMemo(
+    () => buildLinePath((c) => c.bbLower20),
+    [visibleCandles, stepX, minPrice, maxPrice]
+  );
 
   const bbFillPath = useMemo(() => {
     if (visibleCandles.length < 2) return '';
@@ -146,63 +162,81 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
 
   return (
     <div className="flex flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 dark:border-slate-800/80 px-5 py-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800/80 px-5 py-2.5 desk-surface-muted">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
             {activeCandle.timestamp}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">O {activeCandle.open.toFixed(2)}</span>
-          <span className="font-mono">H {activeCandle.high.toFixed(2)}</span>
-          <span className="font-mono">L {activeCandle.low.toFixed(2)}</span>
-          <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+          <span>O {activeCandle.open.toFixed(2)}</span>
+          <span>H {activeCandle.high.toFixed(2)}</span>
+          <span>L {activeCandle.low.toFixed(2)}</span>
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
             C {activeCandle.close.toFixed(2)}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">RSI {activeCandle.rsi14.toFixed(1)}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono text-teal-600 dark:text-teal-400">
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+          <span>RSI {activeCandle.rsi14.toFixed(1)}</span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+          <span className="text-teal-700 dark:text-teal-400">
             VWAP {activeCandle.vwap.toFixed(2)}
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">ADX {activeCandle.adx14.toFixed(1)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{activeCandle.regime}</span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+          <span>ADX {activeCandle.adx14.toFixed(1)}</span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+          <span className="font-sans text-slate-700 dark:text-slate-300">
+            {activeCandle.regime}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            aria-pressed={showVwap}
             onClick={() => setShowVwap((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={cn(
+              'px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
               showVwap
-                ? 'bg-teal-500/12 text-teal-700 border-teal-500/35 dark:bg-teal-400/15 dark:text-teal-300 dark:border-teal-400/35'
-                : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
-            }`}
+                ? 'bg-teal-500/12 text-teal-800 border-teal-500/35 dark:bg-teal-400/15 dark:text-teal-300 dark:border-teal-400/35'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
+            )}
           >
             {showVwap ? 'VWAP On' : 'VWAP Off'}
           </button>
 
           <button
             type="button"
+            aria-pressed={showBands}
             onClick={() => setShowBands((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={cn(
+              'px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
               showBands
-                ? 'bg-violet-500/12 text-violet-700 border-violet-500/35 dark:bg-violet-400/15 dark:text-violet-300 dark:border-violet-400/35'
-                : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
-            }`}
+                ? 'bg-violet-500/12 text-violet-800 border-violet-500/35 dark:bg-violet-400/15 dark:text-violet-300 dark:border-violet-400/35'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
+            )}
           >
             {showBands ? 'Bollinger (20,2σ) On' : 'Bollinger Off'}
           </button>
 
           <button
             type="button"
+            aria-pressed={showEma}
             onClick={() => setShowEma((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={cn(
+              'px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
               showEma
-                ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
-            }`}
+                ? 'bg-sky-500/12 text-sky-800 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
+            )}
           >
             {showEma ? 'EMA 9/21 On' : 'EMA 9/21 Off'}
           </button>
@@ -212,17 +246,17 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
       <div className="relative w-full overflow-hidden px-2 pt-2 pb-1">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-[300px] sm:h-[340px] select-none"
+          className="w-full h-[300px] sm:h-[344px] select-none"
           onMouseLeave={() => setHoverIndex(null)}
         >
           <defs>
             <linearGradient id="tc-vol-up" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10b981" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="#10b981" stopOpacity="0.04" />
+              <stop offset="0%" stopColor="#10b981" stopOpacity="0.30" />
+              <stop offset="100%" stopColor="#10b981" stopOpacity="0.03" />
             </linearGradient>
             <linearGradient id="tc-vol-down" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.04" />
+              <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.30" />
+              <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.03" />
             </linearGradient>
           </defs>
 
@@ -290,18 +324,18 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
 
           {showBands && bbFillPath && (
             <>
-              <path d={bbFillPath} className="fill-violet-500/8 dark:fill-violet-400/10" />
+              <path d={bbFillPath} className="fill-violet-500/7 dark:fill-violet-400/9" />
               <path
                 d={bbUpperPath}
                 fill="none"
-                className="stroke-violet-500/50 dark:stroke-violet-400/50"
+                className="stroke-violet-500/45 dark:stroke-violet-400/45"
                 strokeDasharray="3 3"
                 strokeWidth={1.1}
               />
               <path
                 d={bbLowerPath}
                 fill="none"
-                className="stroke-violet-500/50 dark:stroke-violet-400/50"
+                className="stroke-violet-500/45 dark:stroke-violet-400/45"
                 strokeDasharray="3 3"
                 strokeWidth={1.1}
               />
@@ -332,7 +366,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 d={ema21Path}
                 fill="none"
                 className="stroke-amber-500/85"
-                strokeWidth={1.4}
+                strokeWidth={1.35}
               />
               <path
                 d={ema9Path}
@@ -349,7 +383,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
               fill="none"
               className="stroke-teal-600 dark:stroke-teal-400"
               strokeDasharray="5 3"
-              strokeWidth={1.5}
+              strokeWidth={1.45}
             />
           )}
 
@@ -446,14 +480,33 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             );
           })}
 
-          {hoverCx !== null && hoverCy !== null && (
-            <circle
-              cx={hoverCx}
-              cy={hoverCy}
-              r={3.5}
-              className="fill-white dark:fill-[#0B111C] stroke-sky-500 dark:stroke-sky-400 pointer-events-none"
-              strokeWidth={1.8}
-            />
+          {hoverCx !== null && hoverCy !== null && hoverIndex !== null && visibleCandles[hoverIndex] && (
+            <g className="pointer-events-none">
+              <circle
+                cx={hoverCx}
+                cy={hoverCy}
+                r={3.5}
+                className="fill-white dark:fill-[#0B111C] stroke-sky-500 dark:stroke-sky-400"
+                strokeWidth={1.8}
+              />
+              <rect
+                x={width - padRight + 3}
+                y={hoverCy - 9}
+                width={padRight - 7}
+                height={18}
+                rx={3}
+                className="fill-slate-800 dark:fill-sky-500"
+              />
+              <text
+                x={width - padRight + 8}
+                y={hoverCy + 3.5}
+                className="fill-white dark:fill-slate-950 font-mono text-[10px] font-semibold"
+              >
+                {visibleCandles[hoverIndex].close >= 1000
+                  ? visibleCandles[hoverIndex].close.toFixed(0)
+                  : visibleCandles[hoverIndex].close.toFixed(2)}
+              </text>
+            </g>
           )}
 
           {visibleCandles

@@ -2,6 +2,16 @@ import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { STRATEGY_LIST } from '../engine/strategies';
 import type { MetaLabelWeights, StrategyConfig, StrategyId, StrategyWeights } from '../engine/types';
+import { Button } from './ui/Button';
+import {
+  Surface,
+  SurfaceContent,
+  SurfaceDescription,
+  SurfaceHeader,
+  SurfaceTitle,
+} from './ui/Surface';
+import { Switch } from './ui/Switch';
+import { cn } from '../lib/utils';
 
 interface StrategyConfigViewProps {
   activeStrategyId: StrategyId;
@@ -76,18 +86,18 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
   const shadowBrier = shadowEvaluated > 0 ? shadowBrierSum / shadowEvaluated : null;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      <div className="lg:col-span-7 desk-surface rounded-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Decision Engine &amp; Risk Parameters
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Select the active AI model and tune execution conviction, sizing, and risk guards.
-          </p>
-        </div>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <Surface className="lg:col-span-7">
+        <SurfaceHeader>
+          <div>
+            <SurfaceTitle className="text-base">Decision Engine &amp; Risk Parameters</SurfaceTitle>
+            <SurfaceDescription>
+              Select the active AI model and tune execution conviction, sizing, and risk guards.
+            </SurfaceDescription>
+          </div>
+        </SurfaceHeader>
 
-        <div className="p-5 space-y-6">
+        <SurfaceContent className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {STRATEGY_LIST.map((strat) => {
               const selected = strat.id === activeStrategyId;
@@ -96,11 +106,12 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                   key={strat.id}
                   type="button"
                   onClick={() => onSelectStrategy(strat.id)}
-                  className={`text-left p-4 rounded-lg border transition-colors cursor-pointer ${
+                  className={cn(
+                    'text-left p-4 rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
                     selected
-                      ? 'border-slate-900 bg-slate-50/90 dark:border-sky-400/50 dark:bg-sky-500/[0.08]'
-                      : 'border-slate-200/80 dark:border-slate-800/80 bg-slate-50/40 dark:bg-[#070B12]/60 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
+                      ? 'border-slate-900 bg-slate-50/95 dark:border-sky-400/60 dark:bg-sky-500/[0.08]'
+                      : 'border-slate-200/80 dark:border-slate-800/80 desk-surface-muted hover:border-slate-300 dark:hover:border-slate-700'
+                  )}
                 >
                   <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {strat.name}
@@ -113,13 +124,13 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
             })}
           </div>
 
-          <div className="border-t border-slate-200 dark:border-slate-800 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-6">
             <div>
               <div className="flex items-center justify-between text-xs mb-2">
                 <label htmlFor="conf-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Confidence Threshold
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {(strategyConfig.confidenceThreshold * 100).toFixed(0)}%
                 </span>
               </div>
@@ -133,9 +144,9 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 onChange={(e) =>
                   onUpdateConfig({ confidenceThreshold: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
                 Minimum sigmoid probability required to open or close a position.
               </p>
             </div>
@@ -145,7 +156,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="size-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Max Position Allocation
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {(strategyConfig.maxPositionPct * 100).toFixed(0)}%
                 </span>
               </div>
@@ -159,9 +170,9 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 onChange={(e) =>
                   onUpdateConfig({ maxPositionPct: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
                 Maximum percentage of total portfolio equity allocated per symbol.
               </p>
             </div>
@@ -171,7 +182,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="sl-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Stop-Loss Guard
                 </label>
-                <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                <span className="font-mono font-semibold tabular-nums text-rose-600 dark:text-rose-400">
                   -{(strategyConfig.stopLossPct * 100).toFixed(1)}%
                 </span>
               </div>
@@ -185,7 +196,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 onChange={(e) =>
                   onUpdateConfig({ stopLossPct: Number(e.target.value) / 1000 })
                 }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
             </div>
 
@@ -194,7 +205,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="tp-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Take-Profit Target
                 </label>
-                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                <span className="font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                   +{(strategyConfig.takeProfitPct * 100).toFixed(1)}%
                 </span>
               </div>
@@ -208,7 +219,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 onChange={(e) =>
                   onUpdateConfig({ takeProfitPct: Number(e.target.value) / 1000 })
                 }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
             </div>
 
@@ -217,7 +228,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="lr-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Perceptron Learning Rate
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {strategyConfig.learningRate.toFixed(2)}
                 </span>
               </div>
@@ -231,7 +242,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 onChange={(e) =>
                   onUpdateConfig({ learningRate: Number(e.target.value) / 100 })
                 }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
             </div>
 
@@ -240,7 +251,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="fee-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Commission &amp; Slippage
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {strategyConfig.feeBps} bps
                 </span>
               </div>
@@ -252,7 +263,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 step={1}
                 value={strategyConfig.feeBps}
                 onChange={(e) => onUpdateConfig({ feeBps: Number(e.target.value) })}
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
             </div>
 
@@ -261,7 +272,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="meta-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Meta-Label Precision Gate
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {(strategyConfig.metaThreshold * 100).toFixed(0)}%
                 </span>
               </div>
@@ -273,9 +284,9 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 step={1}
                 value={Math.round(strategyConfig.metaThreshold * 100)}
                 onChange={(e) => onUpdateConfig({ metaThreshold: Number(e.target.value) / 100 })}
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
                 Minimum secondary Triple-Barrier pass probability required to allow a BUY entry.
               </p>
             </div>
@@ -285,7 +296,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <label htmlFor="horizon-slider" className="font-medium text-slate-700 dark:text-slate-300">
                   Vertical Time Barrier
                 </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {strategyConfig.maxHoldingBars} Bars
                 </span>
               </div>
@@ -297,234 +308,176 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 step={2}
                 value={strategyConfig.maxHoldingBars}
                 onChange={(e) => onUpdateConfig({ maxHoldingBars: Number(e.target.value) })}
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
+                className="tc-range"
               />
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
                 Max holding bars before vertical barrier exit resolves and labels trade outcome.
               </p>
             </div>
           </div>
 
-          <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-3">
+          <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-5 space-y-3.5">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               Synergistic Entry &amp; Sizing Filters
             </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  ATR Volatility-Adjusted Sizing &amp; Stops
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    ATR Volatility-Adjusted Sizing &amp; Stops
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Scales position size down and widens stops/targets on high-ATR movers like TSLA &amp; NVDA.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Scales position size down and widens stops/targets on high-ATR movers like TSLA &amp; NVDA.
-                </div>
+                <Switch
+                  ariaLabel="Toggle ATR Volatility-Adjusted Sizing and Stops"
+                  checked={strategyConfig.useAtrSizingAndStops}
+                  onCheckedChange={(checked) => onUpdateConfig({ useAtrSizingAndStops: checked })}
+                  statusLabel={strategyConfig.useAtrSizingAndStops ? 'Enabled' : 'Fixed %'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useAtrSizingAndStops: !strategyConfig.useAtrSizingAndStops })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useAtrSizingAndStops
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useAtrSizingAndStops ? 'Enabled' : 'Fixed %'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Cross-Asset Market Breadth &amp; SPY Beta Gate
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Cross-Asset Market Breadth &amp; SPY Beta Gate
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Dampens trend scaling and raises entry hurdles during weak breadth (&lt;35% above EMA 21) and high SPY correlation.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Dampens trend scaling and raises entry hurdles during weak breadth (&lt;35% above EMA 21) and high SPY correlation.
-                </div>
+                <Switch
+                  ariaLabel="Toggle Cross-Asset Market Breadth and SPY Beta Gate"
+                  checked={strategyConfig.useBreadthFilter}
+                  onCheckedChange={(checked) => onUpdateConfig({ useBreadthFilter: checked })}
+                  statusLabel={strategyConfig.useBreadthFilter ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => onUpdateConfig({ useBreadthFilter: !strategyConfig.useBreadthFilter })}
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useBreadthFilter
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useBreadthFilter ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Time-of-Day Regime Interaction
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Time-of-Day Regime Interaction
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Boosts trend breakout weight during Open Drive/Power Hour and pivots toward Z-Score reversion with tighter hurdles during Midday Chop.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Boosts trend breakout weight during Open Drive/Power Hour and pivots toward Z-Score reversion with tighter hurdles during Midday Chop.
-                </div>
+                <Switch
+                  ariaLabel="Toggle Time-of-Day Regime Interaction"
+                  checked={strategyConfig.useTimeOfDayFilter}
+                  onCheckedChange={(checked) => onUpdateConfig({ useTimeOfDayFilter: checked })}
+                  statusLabel={strategyConfig.useTimeOfDayFilter ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useTimeOfDayFilter: !strategyConfig.useTimeOfDayFilter })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useTimeOfDayFilter
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useTimeOfDayFilter ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Session VWAP Institutional Anchor
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Session VWAP Institutional Anchor
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Rewards entries near intraday volume-weighted fair value (VWAP) and penalizes chasing stretched spikes (&gt;2.2% above VWAP).
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Rewards entries near intraday volume-weighted fair value (VWAP) and penalizes chasing stretched spikes (&gt;2.2% above VWAP).
-                </div>
+                <Switch
+                  ariaLabel="Toggle Session VWAP Institutional Anchor"
+                  checked={strategyConfig.useVwapAnchor}
+                  onCheckedChange={(checked) => onUpdateConfig({ useVwapAnchor: checked })}
+                  statusLabel={strategyConfig.useVwapAnchor ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useVwapAnchor: !strategyConfig.useVwapAnchor })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useVwapAnchor
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useVwapAnchor ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  ADX(14) Trend vs. Chop Gate
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    ADX(14) Trend vs. Chop Gate
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Amplifies trend momentum when ADX &ge; 25 and suppresses false breakouts in sideways chop when ADX &lt; 18.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Amplifies trend momentum when ADX &ge; 25 and suppresses false breakouts in sideways chop when ADX &lt; 18.
-                </div>
+                <Switch
+                  ariaLabel="Toggle ADX(14) Trend vs Chop Gate"
+                  checked={strategyConfig.useAdxRegimeGate}
+                  onCheckedChange={(checked) => onUpdateConfig({ useAdxRegimeGate: checked })}
+                  statusLabel={strategyConfig.useAdxRegimeGate ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useAdxRegimeGate: !strategyConfig.useAdxRegimeGate })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useAdxRegimeGate
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useAdxRegimeGate ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Cross-Asset SPY Beta-Residual Alpha
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Cross-Asset SPY Beta-Residual Alpha
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Trades rolling beta-neutral residual Z-score dislocations relative to SPY instead of chasing market-wide moves.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Trades rolling beta-neutral residual Z-score dislocations relative to SPY instead of chasing market-wide moves.
-                </div>
+                <Switch
+                  ariaLabel="Toggle Cross-Asset SPY Beta-Residual Alpha"
+                  checked={strategyConfig.useBetaResidualSpread}
+                  onCheckedChange={(checked) => onUpdateConfig({ useBetaResidualSpread: checked })}
+                  statusLabel={strategyConfig.useBetaResidualSpread ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useBetaResidualSpread: !strategyConfig.useBetaResidualSpread })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useBetaResidualSpread
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useBetaResidualSpread ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Causal Triple-Barrier Meta-Label Gate
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Causal Triple-Barrier Meta-Label Gate
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Secondary precision classifier trained strictly on resolved TP/SL/Time-Barrier exits to veto low-quality BUY setups.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Secondary precision classifier trained strictly on resolved TP/SL/Time-Barrier exits to veto low-quality BUY setups.
-                </div>
+                <Switch
+                  ariaLabel="Toggle Causal Triple-Barrier Meta-Label Gate"
+                  checked={strategyConfig.useMetaLabeling}
+                  onCheckedChange={(checked) => onUpdateConfig({ useMetaLabeling: checked })}
+                  statusLabel={strategyConfig.useMetaLabeling ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useMetaLabeling: !strategyConfig.useMetaLabeling })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useMetaLabeling
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useMetaLabeling ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Cost-Cleared EV &amp; Fractional Kelly Gate
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Cost-Cleared EV &amp; Fractional Kelly Gate
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Blocks late-session or thin-IEX flips unless horizon-adjusted EV clears 2× fee + impact, and scales sizing via half-Kelly.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Blocks late-session or thin-IEX flips unless horizon-adjusted EV clears 2× fee + impact, and scales sizing via half-Kelly.
-                </div>
+                <Switch
+                  ariaLabel="Toggle Cost-Cleared EV and Fractional Kelly Gate"
+                  checked={strategyConfig.useEvKellyGate !== false}
+                  onCheckedChange={(checked) => onUpdateConfig({ useEvKellyGate: checked })}
+                  statusLabel={strategyConfig.useEvKellyGate !== false ? 'Enabled' : 'Off'}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig({ useEvKellyGate: !(strategyConfig.useEvKellyGate !== false) })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyConfig.useEvKellyGate !== false
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {strategyConfig.useEvKellyGate !== false ? 'Enabled' : 'Off'}
-              </button>
             </div>
           </div>
-        </div>
-      </div>
+        </SurfaceContent>
+      </Surface>
 
-      <div className="lg:col-span-5 desk-surface rounded-lg flex flex-col justify-between overflow-hidden">
+      <Surface className="lg:col-span-5 flex flex-col justify-between">
         <div>
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
+          <SurfaceHeader>
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Online Neural Feature Weights
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <SurfaceTitle className="text-base">Online Neural Feature Weights</SurfaceTitle>
+              <SurfaceDescription>
                 {weightUpdates} online gradient updates applied from closed trades
-              </p>
+              </SurfaceDescription>
             </div>
-            <button
-              type="button"
-              onClick={onResetWeights}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 whitespace-nowrap shrink-0 cursor-pointer"
-            >
+            <Button variant="outline" size="sm" onClick={onResetWeights}>
               <RotateCcw className="w-3.5 h-3.5" />
               Reset Weights
-            </button>
-          </div>
+            </Button>
+          </SurfaceHeader>
 
-          <div className="p-5 space-y-4">
+          <SurfaceContent className="space-y-4">
             {weightEntries.map((item) => {
               const normPct = Math.min(100, (Math.abs(item.value) / 2.5) * 100);
               const positive = item.value >= 0;
@@ -535,7 +488,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                       {item.label}
                     </span>
                     <span
-                      className={`font-mono font-semibold ${
+                      className={`font-mono font-semibold tabular-nums ${
                         positive
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'
@@ -545,9 +498,9 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                       {item.value.toFixed(3)}
                     </span>
                   </div>
-                  <div className="h-2 bg-slate-100 dark:bg-[#070B12] border border-slate-200/60 dark:border-slate-800/80 rounded-sm overflow-hidden">
+                  <div className="h-1.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/60 dark:border-slate-800/80 rounded-full overflow-hidden">
                     <div
-                      className={`h-full transition-all duration-150 ${
+                      className={`h-full rounded-full transition-all duration-150 ${
                         positive
                           ? 'bg-emerald-600 dark:bg-emerald-400'
                           : 'bg-rose-600 dark:bg-rose-400'
@@ -558,7 +511,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 </div>
               );
             })}
-          </div>
+          </SurfaceContent>
 
           <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3">
             <div className="flex items-center justify-between text-xs">
@@ -571,7 +524,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                   {metaPrecisionPct.toFixed(0)}%)
                 </div>
               </div>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                 Bias {metaWeights.bias >= 0 ? '+' : ''}
                 {metaWeights.bias.toFixed(2)}
               </span>
@@ -602,7 +555,7 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
                   Counterfactual Shadow Labeling
                 </span>
-                <span className="font-mono text-slate-500 dark:text-slate-400">
+                <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                   {activeShadowCount} open · 0.25/overlap lr
                 </span>
               </div>
@@ -643,10 +596,10 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
           </div>
         </div>
 
-        <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50/50 dark:bg-[#070B12]/50">
+        <div className="px-5 py-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 leading-relaxed desk-surface-muted">
           Primary &amp; Meta-Labeler weights adapt causally from resolved trades and deduplicated counterfactual shadow episodes, and remain frozen during Walk-Forward Out-of-Sample evaluation.
         </div>
-      </div>
+      </Surface>
     </div>
   );
 };

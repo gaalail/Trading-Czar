@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
 import type { TradeFill } from '../engine/types';
+import { Button } from './ui/Button';
+import { SegmentedControl } from './ui/SegmentedControl';
+import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
 interface TradeLedgerViewProps {
   trades: TradeFill[];
@@ -71,18 +74,16 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
   };
 
   return (
-    <div className="desk-surface rounded-lg overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
+    <Surface>
+      <SurfaceHeader>
         <div>
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Execution Ledger
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <SurfaceTitle className="text-base">Execution Ledger</SurfaceTitle>
+          <SurfaceDescription>
             {filtered.length} recorded fills · Realized fees and slippage included
-          </p>
+          </SurfaceDescription>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -90,55 +91,44 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter symbol or rationale..."
-              className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+              aria-label="Filter execution ledger"
+              className="h-8 pl-8 pr-3 text-xs bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/35"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-            {(['ALL', 'BUY', 'SELL'] as const).map((side) => (
-              <button
-                key={side}
-                type="button"
-                onClick={() => setSideFilter(side)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  sideFilter === side
-                    ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {side === 'ALL' ? 'All Sides' : side}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<'ALL' | 'BUY' | 'SELL'>
+            ariaLabel="Filter ledger by order side"
+            value={sideFilter}
+            onChange={setSideFilter}
+            options={[
+              { value: 'ALL', label: 'All Sides' },
+              { value: 'BUY', label: 'BUY' },
+              { value: 'SELL', label: 'SELL' },
+            ]}
+          />
 
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-            {(['ALL', 'AI', 'MANUAL'] as const).map((orig) => (
-              <button
-                key={orig}
-                type="button"
-                onClick={() => setOriginFilter(orig)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  originFilter === orig
-                    ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {orig === 'ALL' ? 'All Origins' : orig === 'AI' ? 'AI Engine' : 'Manual'}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<'ALL' | 'AI' | 'MANUAL'>
+            ariaLabel="Filter ledger by order origin"
+            value={originFilter}
+            onChange={setOriginFilter}
+            options={[
+              { value: 'ALL', label: 'All Origins' },
+              { value: 'AI', label: 'AI Engine' },
+              { value: 'MANUAL', label: 'Manual' },
+            ]}
+          />
 
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
             onClick={handleExportCsv}
             disabled={filtered.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
-          </button>
+          </Button>
         </div>
-      </div>
+      </SurfaceHeader>
 
       {filtered.length === 0 ? (
         <div className="py-16 px-6 text-center">
@@ -148,19 +138,15 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
             Advance the market clock or start the AI Trader to generate order fills across watched symbols.
           </p>
-          <button
-            type="button"
-            onClick={onStepMarket}
-            className="mt-4 px-4 py-2 text-xs font-medium bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 rounded-md hover:opacity-90 transition-opacity cursor-pointer"
-          >
+          <Button variant="primary" size="md" onClick={onStepMarket} className="mt-4">
             Advance 1 Market Bar
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                 <th className="py-2.5 px-4">Timestamp</th>
                 <th className="py-2.5 px-4">Symbol</th>
                 <th className="py-2.5 px-4">Side</th>
@@ -179,10 +165,10 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                   key={t.id}
                   className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                 >
-                  <td className="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                  <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     {t.timestamp}
                   </td>
-                  <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                     {t.symbol}
                   </td>
                   <td
@@ -194,20 +180,20 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                   >
                     {t.side}
                   </td>
-                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap font-mono tabular-nums">
                     {t.origin === 'AI' ? 'AI Engine' : 'Manual'}
                     {t.confidence !== null ? ` · ${(t.confidence * 100).toFixed(0)}%` : ''}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono text-slate-900 dark:text-slate-100">
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                     {t.quantity}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono text-slate-900 dark:text-slate-100">
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                     ${t.price.toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400">
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     ${t.fee.toFixed(2)}
                   </td>
-                  <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {t.impactBps.toFixed(1)}bp
                     {typeof t.iexParticipationPct === 'number' && (
                       <span className="ml-1 text-[10px] text-slate-400 dark:text-slate-500">
@@ -216,7 +202,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                     )}
                   </td>
                   <td
-                    className={`py-2.5 px-4 text-right font-mono font-medium whitespace-nowrap ${
+                    className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
                       t.realizedPnl === null
                         ? 'text-slate-400'
                         : t.realizedPnl >= 0
@@ -237,6 +223,6 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
           </table>
         </div>
       )}
-    </div>
+    </Surface>
   );
 };

@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { HelpCircle, RefreshCw } from 'lucide-react';
 import type { RankedDiscoveryMover } from '../engine/intelligence/discovery';
+import { Button } from './ui/Button';
+import { SegmentedControl } from './ui/SegmentedControl';
+import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
 type RadarFilter = 'passed' | 'high-rvol' | 'all';
 
@@ -53,23 +56,21 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
   );
 
   return (
-    <section className="desk-surface rounded-lg overflow-hidden">
-      <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+    <Surface as="section">
+      <SurfaceHeader>
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Market-Wide Movers &amp; Discovery Radar
-            </h2>
+            <SurfaceTitle>Market-Wide Movers &amp; Discovery Radar</SurfaceTitle>
             <button
               type="button"
               onClick={() => setShowExplain((v) => !v)}
               aria-label="Explain how market-wide discovery works"
-              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
             >
               <HelpCircle className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+          <SurfaceDescription className="flex flex-wrap items-center gap-2">
             <span>{sourceSummary || 'External US equities & ETFs outside the 6-ticker core sleeve'}</span>
             {fetchedAt && (
               <>
@@ -79,47 +80,35 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                 </span>
               </>
             )}
-          </div>
+          </SurfaceDescription>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-            {(
-              [
-                { id: 'passed', label: 'Liquid Only' },
-                { id: 'high-rvol', label: 'RVOL >= 1.2x' },
-                { id: 'all', label: 'All Candidates' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  filter === tab.id
-                    ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<RadarFilter>
+            ariaLabel="Filter market discovery candidates"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'passed', label: 'Liquid Only' },
+              { value: 'high-rvol', label: 'RVOL >= 1.2x' },
+              { value: 'all', label: 'All Candidates' },
+            ]}
+          />
 
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
             onClick={onRefresh}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             {loading ? 'Scanning...' : 'Scan Market'}
-          </button>
+          </Button>
         </div>
-      </div>
+      </SurfaceHeader>
 
       {showExplain && (
-        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#070B12]/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           <strong className="text-slate-900 dark:text-slate-100">How discovery works:</strong>{' '}
           The server queries market-wide <strong>Top Movers</strong> (% gainers/movers) and{' '}
           <strong>Most Actives</strong> (highest share volume), strips out your 6 core sleeve tickers,
@@ -144,26 +133,27 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
           ))}
         </div>
       ) : filteredMovers.length === 0 ? (
-        <div className="px-5 py-8 text-center">
+        <div className="px-5 py-10 text-center">
           <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
             No external movers matched the current filter
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Switch to All Candidates or run Scan Market to refresh external snapshots.
           </p>
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setFilter('all')}
-            className="mt-3 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="mt-3"
           >
             Show All Candidates
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                 <th className="py-2.5 px-4">Ticker</th>
                 <th className="py-2.5 px-4">Discovery Source</th>
                 <th className="py-2.5 px-4 text-right">Last Price</th>
@@ -218,7 +208,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                       {formatCompactVolume(row.volume)}
                     </td>
                     <td
-                      className={`py-2.5 px-4 whitespace-nowrap ${
+                      className={`py-2.5 px-4 whitespace-nowrap font-mono ${
                         row.passedLiquidityGate
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
@@ -246,7 +236,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                           e.stopPropagation();
                           onInspectTicker(row);
                         }}
-                        className="font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        className="font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 rounded"
                       >
                         {isInspected
                           ? inspectingLoading
@@ -262,6 +252,6 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
           </table>
         </div>
       )}
-    </section>
+    </Surface>
   );
 };

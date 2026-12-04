@@ -28,6 +28,12 @@ import {
 } from './components/RiskGovernanceView';
 import { StrategyConfigView } from './components/StrategyConfigView';
 import { TradeLedgerView } from './components/TradeLedgerView';
+import { AnimatedNumber } from './components/ui/AnimatedNumber';
+import { BorderBeam } from './components/ui/BorderBeam';
+import { Button } from './components/ui/Button';
+import { SegmentedControl } from './components/ui/SegmentedControl';
+import { Surface, SurfaceHeader, SurfaceTitle } from './components/ui/Surface';
+import { Switch } from './components/ui/Switch';
 import { parseJsonResponse } from './lib/safeJson';
 import {
   appendRawCandle,
@@ -1333,18 +1339,19 @@ export function App() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 bg-white/90 dark:bg-[#080D16]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 bg-white/90 dark:bg-[#080D16]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 flex items-center justify-between gap-8">
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="icon"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="lg:hidden"
             >
               <Menu className="w-4 h-4" />
-            </button>
+            </Button>
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-              <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              <span className="font-display font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                 Trading-Czar
               </span>
               <span aria-hidden="true">/</span>
@@ -1364,80 +1371,24 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {alpacaStatus.configured && (
-              <button
-                type="button"
-                onClick={handleToggleFeedMode}
-                disabled={alpacaSyncing}
-                title="Switch Live Desk between real Alpaca IEX bars and simulated bars (orders always remain local paper)"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  feedMode === 'alpaca'
-                    ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/35 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35 dark:hover:bg-emerald-400/20'
-                    : 'bg-white text-slate-700 border-slate-200 dark:bg-[#070B12] dark:text-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                {alpacaSyncing
-                  ? 'Syncing...'
-                  : feedMode === 'alpaca'
-                    ? `Feed: Alpaca ${alpacaStatus.feed.toUpperCase()}`
-                    : 'Feed: Simulated'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={advanceMarketBar}
-              disabled={alpacaSyncing}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <StepForward className="w-3.5 h-3.5" />
-              {feedMode === 'alpaca' ? 'Sync Live' : 'Step Bar'}
-            </button>
-
-            {hasAnyOpenPositions && (
-              <button
-                type="button"
-                onClick={handleEmergencyFlatten}
-                disabled={alpacaSyncing}
-                title="Close all open long positions across all three strategy sleeves"
-                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 rounded-md hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Flatten All
-              </button>
-            )}
-
-            <button
-              type="button"
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              variant={isRunning ? 'destructive' : 'primary'}
+              size="sm"
               onClick={handleToggleStartPause}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isRunning
-                  ? 'bg-rose-600 text-white hover:bg-rose-700'
-                  : 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 hover:opacity-90'
-              }`}
             >
               {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               {isRunning ? 'Pause AI' : 'Start AI'}
-            </button>
+            </Button>
 
-            <button
-              type="button"
-              onClick={handleReset}
-              title="Reset all strategy sleeves to $100,000 cash"
-              aria-label="Reset portfolio sleeves"
-              className="p-1.5 border border-slate-200 dark:border-slate-700 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="icon"
               onClick={() => setDarkMode((d) => !d)}
               aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="p-1.5 border border-slate-200 dark:border-slate-700 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
+            </Button>
           </div>
         </header>
         {(alpacaFeedError || (feedMode === 'alpaca' && liveServerMeta.heartbeatAlert)) && (
@@ -1466,14 +1417,115 @@ export function App() {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+          <Surface className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {alpacaStatus.configured && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleToggleFeedMode}
+                  disabled={alpacaSyncing}
+                  title="Switch Live Desk between real Alpaca IEX bars and simulated bars (orders always remain local paper)"
+                  className={
+                    feedMode === 'alpaca'
+                      ? 'font-mono border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35'
+                      : 'font-mono'
+                  }
+                >
+                  {alpacaSyncing
+                    ? 'Syncing...'
+                    : feedMode === 'alpaca'
+                      ? `Feed: Alpaca ${alpacaStatus.feed.toUpperCase()}`
+                      : 'Feed: Simulated'}
+                </Button>
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={advanceMarketBar}
+                disabled={alpacaSyncing}
+              >
+                <StepForward className="w-3.5 h-3.5" />
+                {feedMode === 'alpaca' ? 'Sync Live' : 'Step Bar'}
+              </Button>
+
+              {hasAnyOpenPositions && (
+                <Button
+                  variant="amber"
+                  size="sm"
+                  onClick={handleEmergencyFlatten}
+                  disabled={alpacaSyncing}
+                  title="Close all open long positions across all three strategy sleeves"
+                >
+                  Flatten All
+                </Button>
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleReset}
+                title="Reset all strategy sleeves to $100,000 cash"
+                aria-label="Reset portfolio sleeves"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Pace</span>
+                <SegmentedControl<number>
+                  ariaLabel="Simulation bar pace"
+                  value={speedMs}
+                  onChange={setSpeedMs}
+                  mono
+                  options={[
+                    { value: 1200, label: '1x' },
+                    { value: 650, label: '2x' },
+                    { value: 260, label: '5x' },
+                  ]}
+                />
+              </div>
+
+              <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" aria-hidden="true" />
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Auto-Trade
+                </span>
+                <Switch
+                  ariaLabel="Toggle autonomous AI execution"
+                  checked={autoExecuteAI}
+                  onCheckedChange={(nextVal) => {
+                    setAutoExecuteAI(nextVal);
+                    syncLiveConfig({ autoExecuteAI: nextVal });
+                  }}
+                  statusLabel={autoExecuteAI ? 'On' : 'Off'}
+                />
+              </div>
+            </div>
+          </Surface>
+
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="desk-surface rounded-lg px-5 py-4">
+            <div className="relative desk-surface rounded-lg px-5 py-4 overflow-hidden">
+              <BorderBeam active={isRunning} />
               <div className="text-xs text-slate-500 dark:text-slate-400">
                 Sleeve Net Equity · {currentStrategyConfig.name}
               </div>
               <div className="mt-1 text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                ${totalEquity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                <AnimatedNumber
+                  value={totalEquity}
+                  format={(v) =>
+                    `$${v.toLocaleString('en-US', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`
+                  }
+                />
               </div>
               <div className="mt-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 Cash ${activePortfolio.cash.toLocaleString('en-US', { maximumFractionDigits: 0 })} · {investedPct.toFixed(0)}% Invested
@@ -1491,7 +1543,7 @@ export function App() {
                     setOpenMetricHelp((prev) => (prev === 'return' ? null : 'return'))
                   }
                   aria-label="Explain Return and Alpha metrics"
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
                 >
                   <HelpCircle className="w-3.5 h-3.5" />
                 </button>
@@ -1503,8 +1555,10 @@ export function App() {
                     : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {stats.totalReturnPct >= 0 ? '+' : ''}
-                {stats.totalReturnPct.toFixed(2)}%
+                <AnimatedNumber
+                  value={stats.totalReturnPct}
+                  format={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`}
+                />
               </div>
               <div className="mt-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 Alpha vs. Bench {stats.alphaPct >= 0 ? '+' : ''}
@@ -1530,7 +1584,7 @@ export function App() {
                   type="button"
                   onClick={() => setOpenMetricHelp((prev) => (prev === 'risk' ? null : 'risk'))}
                   aria-label="Explain Sharpe, Sortino, Calmar, and Max Drawdown"
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
                 >
                   <HelpCircle className="w-3.5 h-3.5" />
                 </button>
@@ -1565,7 +1619,7 @@ export function App() {
                     setOpenMetricHelp((prev) => (prev === 'accuracy' ? null : 'accuracy'))
                   }
                   aria-label="Explain Win Rate and Profit Factor"
-                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
                 >
                   <HelpCircle className="w-3.5 h-3.5" />
                 </button>
@@ -1595,10 +1649,10 @@ export function App() {
                       key={item.strategy.id}
                       type="button"
                       onClick={() => handleSelectStrategy(item.strategy.id)}
-                      className={`text-left px-4 py-3 rounded-lg transition-all cursor-pointer ${
+                      className={`text-left px-4 py-3.5 rounded-lg transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
                         selected
-                          ? 'desk-surface ring-1 ring-slate-900 dark:ring-sky-400/50 dark:bg-sky-500/[0.06]'
-                          : 'desk-surface opacity-80 hover:opacity-100'
+                          ? 'desk-surface ring-1 ring-slate-900 dark:ring-sky-400/55 dark:bg-sky-500/[0.06]'
+                          : 'desk-surface opacity-85 hover:opacity-100'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1606,7 +1660,7 @@ export function App() {
                           {item.strategy.name}
                         </span>
                         <span
-                          className={`font-mono text-xs font-semibold ${
+                          className={`font-mono text-xs font-semibold tabular-nums ${
                             item.stats.totalReturnPct >= 0
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : 'text-rose-600 dark:text-rose-400'
@@ -1616,7 +1670,7 @@ export function App() {
                           {item.stats.totalReturnPct.toFixed(2)}%
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         <span>${item.equity.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>
                         <span>
                           {item.stats.sharpeSampleReady
@@ -1630,48 +1684,85 @@ export function App() {
                 })}
               </section>
 
-              <section className="desk-surface rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-4 border-l-2 border-l-violet-500/80 dark:border-l-violet-400/80">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Czar Causal Meta-Allocator
-                  </span>
-                  <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300">
-                    Regime {workspace.metaAllocator.activeRegime.replace('_', ' ')} ·{' '}
-                    {workspace.metaAllocator.updates} hedge updates
-                  </span>
+              <Surface as="section" className="px-5 py-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Czar Causal Meta-Allocator
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      ·
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-violet-700 dark:text-violet-300">
+                      Regime {workspace.metaAllocator.activeRegime.replace('_', ' ')} ·{' '}
+                      {workspace.metaAllocator.updates} hedge updates
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
+                    <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                      ${workspace.metaAllocator.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span
+                      className={
+                        metaAllocatorStats.totalReturnPct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-rose-600 dark:text-rose-400 font-semibold'
+                      }
+                    >
+                      {metaAllocatorStats.totalReturnPct >= 0 ? '+' : ''}
+                      {metaAllocatorStats.totalReturnPct.toFixed(2)}% (Alpha{' '}
+                      {metaAllocatorStats.alphaPct >= 0 ? '+' : ''}
+                      {metaAllocatorStats.alphaPct.toFixed(2)}%)
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {metaAllocatorStats.sharpeSampleReady
+                        ? `Sharpe ${metaAllocatorStats.sharpeRatio.toFixed(2)}`
+                        : `Warming ${metaAllocatorStats.sharpeSampleCount}/26b`}{' '}
+                      · DD -{workspace.metaAllocator.maxDrawdownPct.toFixed(2)}%
+                    </span>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
-                  <span className="text-slate-900 dark:text-slate-100 font-semibold">
-                    ${workspace.metaAllocator.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                  <span
-                    className={
-                      metaAllocatorStats.totalReturnPct >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                        : 'text-rose-600 dark:text-rose-400 font-semibold'
-                    }
-                  >
-                    {metaAllocatorStats.totalReturnPct >= 0 ? '+' : ''}
-                    {metaAllocatorStats.totalReturnPct.toFixed(2)}% (Alpha{' '}
-                    {metaAllocatorStats.alphaPct >= 0 ? '+' : ''}
-                    {metaAllocatorStats.alphaPct.toFixed(2)}%)
-                  </span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {metaAllocatorStats.sharpeSampleReady
-                      ? `Sharpe ${metaAllocatorStats.sharpeRatio.toFixed(2)}`
-                      : `Warming ${metaAllocatorStats.sharpeSampleCount}/26b`}{' '}
-                    · DD -{workspace.metaAllocator.maxDrawdownPct.toFixed(2)}%
-                  </span>
-                  <span className="text-slate-600 dark:text-slate-300">
-                    Weights: Mom {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}% · MR{' '}
-                    {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}% · Ens{' '}
-                    {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
-                  </span>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex-1 min-w-[180px] h-1.5 rounded-full overflow-hidden bg-slate-100 dark:bg-[#070B12] flex">
+                    <div
+                      className="h-full bg-sky-500 dark:bg-sky-400 transition-all duration-200"
+                      style={{
+                        width: `${(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(1)}%`,
+                      }}
+                    />
+                    <div
+                      className="h-full bg-amber-500 dark:bg-amber-400 transition-all duration-200"
+                      style={{
+                        width: `${(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(1)}%`,
+                      }}
+                    />
+                    <div
+                      className="h-full bg-emerald-500 dark:bg-emerald-400 transition-all duration-200"
+                      style={{
+                        width: `${(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(1)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-block w-2 h-2 rounded-xs bg-sky-500 dark:bg-sky-400" />
+                      Mom {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}%
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-block w-2 h-2 rounded-xs bg-amber-500 dark:bg-amber-400" />
+                      MR {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}%
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-block w-2 h-2 rounded-xs bg-emerald-500 dark:bg-emerald-400" />
+                      Ens {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
+                    </span>
+                  </div>
                 </div>
-              </section>
+              </Surface>
 
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                <div className="lg:col-span-8 desk-surface rounded-lg flex flex-col overflow-hidden">
+                <Surface className="lg:col-span-8 flex flex-col">
                   <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
                     <div>
                       <div className="flex flex-wrap items-baseline gap-3">
@@ -1693,9 +1784,12 @@ export function App() {
                           </button>
                         )}
                       </div>
-                      <div className="mt-1 flex items-center gap-3 font-mono text-sm">
+                      <div className="mt-1 flex items-center gap-3 font-mono text-sm tabular-nums">
                         <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          ${displayedLatestCandle.close.toFixed(2)}
+                          <AnimatedNumber
+                            value={displayedLatestCandle.close}
+                            format={(v) => `$${v.toFixed(2)}`}
+                          />
                         </span>
                         <span
                           className={
@@ -1711,43 +1805,11 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-                        {[
-                          { label: '1x', ms: 1200 },
-                          { label: '2x', ms: 650 },
-                          { label: '5x', ms: 260 },
-                        ].map((sp) => (
-                          <button
-                            key={sp.label}
-                            type="button"
-                            onClick={() => setSpeedMs(sp.ms)}
-                            className={`px-2 py-1 text-xs font-mono rounded transition-colors cursor-pointer ${
-                              speedMs === sp.ms
-                                ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                            }`}
-                          >
-                            {sp.label}
-                          </button>
-                        ))}
+                    <div className="text-right font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      <div>15m Institutional Bars</div>
+                      <div>
+                        {autoExecuteAI ? 'AI Auto-Execution Active' : 'Manual Evaluation Mode'}
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextVal = !autoExecuteAI;
-                          setAutoExecuteAI(nextVal);
-                          syncLiveConfig({ autoExecuteAI: nextVal });
-                        }}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                          autoExecuteAI
-                            ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                            : 'bg-white text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-300 dark:border-slate-800'
-                        }`}
-                      >
-                        {autoExecuteAI ? 'Auto-Trade On' : 'Auto-Trade Off'}
-                      </button>
                     </div>
                   </div>
 
@@ -1756,22 +1818,22 @@ export function App() {
                     trades={isInspectingExternal ? [] : activePortfolio.trades}
                     symbol={displayedSymbol}
                   />
-                  <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50/50 dark:bg-[#070B12]/50">
+                  <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs desk-surface-muted mt-auto">
                     <div>
                       <div className="text-slate-500 dark:text-slate-400">Universe Adv / Dec</div>
-                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                      <div className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
                         {breadth.advancingCount} / {breadth.decliningCount}
                       </div>
                     </div>
                     <div>
                       <div className="text-slate-500 dark:text-slate-400">Above EMA 21</div>
-                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                      <div className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
                         {breadth.aboveEma21Pct.toFixed(0)}% ({breadth.dominantRegime})
                       </div>
                     </div>
                     <div>
                       <div className="text-slate-500 dark:text-slate-400">Universe Mean RSI</div>
-                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                      <div className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
                         {breadth.meanRsi14.toFixed(1)}
                       </div>
                     </div>
@@ -1784,21 +1846,19 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                </div>
+                </Surface>
 
-                <div className="lg:col-span-4 desk-surface rounded-lg flex flex-col justify-between overflow-hidden">
+                <Surface className="lg:col-span-4 flex flex-col justify-between">
                   <div>
-                    <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                    <SurfaceHeader className="py-4">
                       <div>
-                        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          AI Model Evaluation
-                        </h2>
+                        <SurfaceTitle>AI Model Evaluation</SurfaceTitle>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           {currentStrategyConfig.name} · v{currentStrategyConfig.version}
                         </div>
                       </div>
                       <div
-                        className={`font-mono text-xs font-semibold ${
+                        className={`font-mono text-xs font-semibold tabular-nums ${
                           displayedDecision.action === 'BUY'
                             ? 'text-emerald-600 dark:text-emerald-400'
                             : displayedDecision.action === 'SELL'
@@ -1808,11 +1868,11 @@ export function App() {
                       >
                         {displayedDecision.action} · {(displayedDecision.confidence * 100).toFixed(0)}%
                       </div>
-                    </div>
+                    </SurfaceHeader>
 
                     <div className="p-5 space-y-4">
                       <div>
-                        <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 mb-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mb-1.5">
                           <span>Conviction Gauge</span>
                           <span>
                             Gate {(currentStrategyConfig.confidenceThreshold * 100).toFixed(0)}%
@@ -1825,7 +1885,7 @@ export function App() {
                                 ? 'bg-emerald-500 dark:bg-emerald-400'
                                 : displayedDecision.action === 'SELL'
                                   ? 'bg-rose-500 dark:bg-rose-400'
-                                  : 'bg-sky-500/70 dark:bg-sky-400/70'
+                                  : 'bg-sky-500/75 dark:bg-sky-400/75'
                             }`}
                             style={{
                               width: `${Math.max(4, Math.min(100, displayedDecision.confidence * 100))}%`,
@@ -1842,7 +1902,7 @@ export function App() {
                       </div>
 
                       {displayedDecision.metaPassProb !== undefined && (
-                        <div className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800/80">
+                        <div className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded desk-surface-muted border border-slate-200/70 dark:border-slate-800/80">
                           <span className="text-slate-500 dark:text-slate-400">
                             Triple-Barrier Meta-Label
                           </span>
@@ -1884,7 +1944,7 @@ export function App() {
                                   <span className="text-slate-700 dark:text-slate-300">
                                     {feat.label}
                                   </span>
-                                  <div className="flex items-center gap-3 font-mono">
+                                  <div className="flex items-center gap-3 font-mono tabular-nums">
                                     <span className="text-slate-500 dark:text-slate-400">
                                       {feat.rawValue}
                                     </span>
@@ -1931,7 +1991,7 @@ export function App() {
                                 {inspectedWfoCheck.validationFlags.join(' · ')}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
                               <span>
                                 OOS {inspectedWfoCheck.outOfSampleReturnPct >= 0 ? '+' : ''}
                                 {inspectedWfoCheck.outOfSampleReturnPct.toFixed(2)}%
@@ -1944,20 +2004,12 @@ export function App() {
                           </div>
                         )}
                         <div className="grid grid-cols-2 gap-2.5">
-                          <button
-                            type="button"
-                            onClick={handleSaveDiscoveryExperiment}
-                            className="px-3 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 hover:opacity-90 transition-opacity cursor-pointer"
-                          >
+                          <Button variant="primary" size="md" onClick={handleSaveDiscoveryExperiment}>
                             {discoveryLoggedSymbol === displayedSymbol ? 'Logged Run' : 'Log Discovery Run'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInspectedTicker(null)}
-                            className="px-3 py-2 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
-                          >
+                          </Button>
+                          <Button variant="outline" size="md" onClick={() => setInspectedTicker(null)}>
                             Return to {activeSymbol}
-                          </button>
+                          </Button>
                         </div>
                       </>
                     ) : (
@@ -1966,7 +2018,7 @@ export function App() {
                           <span className="text-slate-500 dark:text-slate-400">
                             Current {activeSymbol} Holding
                           </span>
-                          <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                          <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                             {activePosition.quantity > 0
                               ? `${activePosition.quantity} @ $${activePosition.avgEntryPrice.toFixed(2)}`
                               : 'Flat (0 shares)'}
@@ -1974,42 +2026,42 @@ export function App() {
                         </div>
 
                         <div className="grid grid-cols-2 gap-3">
-                          <button
-                            type="button"
+                          <Button
+                            variant="positive"
+                            size="md"
                             onClick={() => handleManualOrder('BUY', activeSymbol)}
-                            className="px-4 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition-colors cursor-pointer"
                           >
                             Manual Buy
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="destructive"
+                            size="md"
                             onClick={() => handleManualOrder('SELL', activeSymbol)}
                             disabled={activePosition.quantity <= 0}
-                            className="px-4 py-2 text-xs font-semibold rounded-md bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                           >
                             Close Position
-                          </button>
+                          </Button>
                         </div>
                       </>
                     )}
                   </div>
-                </div>
+                </Surface>
               </section>
 
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                <div className="lg:col-span-6 desk-surface rounded-lg overflow-hidden">
+                <Surface className="lg:col-span-6">
                   <EquityChart
                     sleeves={equitySeriesForChart}
                     activeStrategyId={activeStrategyId}
                     metaAllocatorCurve={workspace.metaAllocator.equityCurve}
                   />
-                </div>
+                </Surface>
 
-                <div className="lg:col-span-6 desk-surface rounded-lg flex flex-col overflow-hidden">
-                  <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <Surface className="lg:col-span-6 flex flex-col">
+                  <SurfaceHeader className="py-3.5">
+                    <SurfaceTitle>
                       {currentStrategyConfig.name} Positions ({openPositions.length})
-                    </span>
+                    </SurfaceTitle>
                     <button
                       type="button"
                       onClick={() => setActiveTab('ledger')}
@@ -2017,7 +2069,7 @@ export function App() {
                     >
                       View Sleeve Ledger
                     </button>
-                  </div>
+                  </SurfaceHeader>
 
                   {openPositions.length === 0 ? (
                     <div className="flex-1 flex flex-col items-center justify-center py-10 px-6 text-center">
@@ -2032,7 +2084,7 @@ export function App() {
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-xs font-medium text-slate-500 dark:text-slate-400">
+                          <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                             <th className="py-2.5 px-4">Symbol</th>
                             <th className="py-2.5 px-4 text-right">Qty</th>
                             <th className="py-2.5 px-4 text-right">Avg Entry</th>
@@ -2045,9 +2097,9 @@ export function App() {
                           {openPositions.map((pos) => (
                             <tr
                               key={pos.symbol}
-                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                             >
-                              <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                              <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100">
                                 <button
                                   type="button"
                                   onClick={() => setActiveSymbol(pos.symbol)}
@@ -2056,15 +2108,15 @@ export function App() {
                                   {pos.symbol}
                                 </button>
                               </td>
-                              <td className="py-2.5 px-4 text-right font-mono">{pos.quantity}</td>
-                              <td className="py-2.5 px-4 text-right font-mono">
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums">{pos.quantity}</td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums">
                                 ${pos.avgEntryPrice.toFixed(2)}
                               </td>
-                              <td className="py-2.5 px-4 text-right font-mono">
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums">
                                 ${pos.marketPrice.toFixed(2)}
                               </td>
                               <td
-                                className={`py-2.5 px-4 text-right font-mono font-medium ${
+                                className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium ${
                                   pos.unrealizedPnl >= 0
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : 'text-rose-600 dark:text-rose-400'
@@ -2089,28 +2141,28 @@ export function App() {
                       </table>
                     </div>
                   )}
-                </div>
+                </Surface>
               </section>
 
-              <section className="desk-surface rounded-lg overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <Surface as="section">
+                <SurfaceHeader className="py-3.5">
                   <div>
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <SurfaceTitle>
                       Universe Setup Scanner · {currentStrategyConfig.name}
-                    </h2>
+                    </SurfaceTitle>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       Read-only intelligence ranking across the tracked US equity &amp; ETF universe — click any row to inspect on chart
                     </p>
                   </div>
-                  <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     Top Setup: {opportunities[0]?.symbol ?? activeSymbol} ({opportunities[0]?.opportunityScore.toFixed(1) ?? '0.0'})
                   </span>
-                </div>
+                </SurfaceHeader>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                         <th className="py-2.5 px-4">Symbol</th>
                         <th className="py-2.5 px-4 text-right">Last Price</th>
                         <th className="py-2.5 px-4">Regime</th>
@@ -2162,7 +2214,7 @@ export function App() {
                               {row.atrPct.toFixed(2)}%
                             </td>
                             <td
-                              className={`py-2.5 px-4 font-mono font-semibold whitespace-nowrap ${
+                              className={`py-2.5 px-4 font-mono font-semibold tabular-nums whitespace-nowrap ${
                                 row.action === 'BUY'
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : row.action === 'SELL'
@@ -2191,7 +2243,7 @@ export function App() {
                     </tbody>
                   </table>
                 </div>
-              </section>
+              </Surface>
 
               <DiscoveryRadarPanel
                 movers={discoveryMovers}

@@ -21,6 +21,9 @@ import type {
   StrategyId,
   SymbolId,
 } from '../engine/types';
+import { Button } from './ui/Button';
+import { SegmentedControl } from './ui/SegmentedControl';
+import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
 interface BacktestMatrixViewProps {
   initialCapital: number;
@@ -203,78 +206,61 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="desk-surface rounded-lg overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
+      <Surface>
+        <SurfaceHeader>
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Walk-Forward Out-of-Sample Lab
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <SurfaceTitle className="text-base">Walk-Forward Out-of-Sample Lab</SurfaceTitle>
+            <SurfaceDescription className="font-mono tabular-nums">
               {inSamplePct}/{100 - inSamplePct} IS/OOS split · {feeBps} bps cost stress ·{' '}
               {customCount > 0 ? `${customCount} custom dataset(s) loaded` : 'Simulated series'} · Best OOS Sharpe:{' '}
               {bestRow
                 ? `${bestRow.strategyName} on ${bestRow.symbol} (${bestRow.outOfSampleSharpe.toFixed(2)})`
                 : '—'}
-            </p>
+            </SurfaceDescription>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-              {[180, 240, 360].map((bars) => (
-                <button
-                  key={bars}
-                  type="button"
-                  onClick={() => setHorizonBars(bars)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    horizonBars === bars
-                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {bars} Bars
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl<number>
+              ariaLabel="Horizon bar count"
+              value={horizonBars}
+              onChange={setHorizonBars}
+              mono
+              options={[
+                { value: 180, label: '180 Bars' },
+                { value: 240, label: '240 Bars' },
+                { value: 360, label: '360 Bars' },
+              ]}
+            />
 
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-              {[60, 65, 75].map((split) => (
-                <button
-                  key={split}
-                  type="button"
-                  onClick={() => setInSamplePct(split)}
-                  className={`px-2.5 py-1 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    inSamplePct === split
-                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {split}/{100 - split}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<number>
+              ariaLabel="In-sample out-of-sample split"
+              value={inSamplePct}
+              onChange={setInSamplePct}
+              mono
+              options={[
+                { value: 60, label: '60/40' },
+                { value: 65, label: '65/35' },
+                { value: 75, label: '75/25' },
+              ]}
+            />
 
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-[#070B12] border border-slate-200/70 dark:border-slate-800 rounded-md">
-              {[5, 15, 30].map((bps) => (
-                <button
-                  key={bps}
-                  type="button"
-                  onClick={() => setFeeBps(bps)}
-                  className={`px-2.5 py-1 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    feeBps === bps
-                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-sky-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {bps}bps
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<number>
+              ariaLabel="Fee basis points stress test"
+              value={feeBps}
+              onChange={setFeeBps}
+              mono
+              options={[
+                { value: 5, label: '5bps' },
+                { value: 15, label: '15bps' },
+                { value: 30, label: '30bps' },
+              ]}
+            />
 
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
               aria-label="Sort backtest matrix"
-              className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
+              className="h-8 px-3 text-xs font-medium bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
             >
               <option value="outOfSampleSharpe">Sort by OOS Sharpe</option>
               <option value="outOfSampleReturnPct">Sort by OOS Return</option>
@@ -283,18 +269,14 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <option value="maxDrawdownPct">Sort by Lowest Drawdown</option>
             </select>
 
-            <button
-              type="button"
-              onClick={() => setRunVersion((v) => v + 1)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 rounded-md hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
-            >
+            <Button variant="primary" size="sm" onClick={() => setRunVersion((v) => v + 1)}>
               <RefreshCw className="w-3.5 h-3.5" />
               Recompute
-            </button>
+            </Button>
           </div>
-        </div>
+        </SurfaceHeader>
 
-        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#070B12]/60 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-medium text-slate-700 dark:text-slate-300">
               Dataset Target:
@@ -303,7 +285,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               value={csvTargetSymbol}
               onChange={(e) => setCsvTargetSymbol(e.target.value as SymbolId)}
               aria-label="Target symbol for dataset loading"
-              className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-[#0B111C] border border-slate-200 dark:border-slate-800 rounded text-slate-900 dark:text-slate-100 cursor-pointer"
+              className="h-7 px-2.5 text-xs font-mono bg-white dark:bg-[#0B111C] border border-slate-200 dark:border-slate-800 rounded text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
             >
               {SYMBOL_LIST.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -312,27 +294,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               ))}
             </select>
 
-            <button
-              type="button"
-              onClick={() => handleLoadSampleScenario('sideways-chop')}
-              className="px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#0B111C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer"
-            >
+            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('sideways-chop')}>
               Sample: Choppy Range
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLoadSampleScenario('tech-rally')}
-              className="px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#0B111C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer"
-            >
+            </Button>
+            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('tech-rally')}>
               Sample: Tech Rally
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLoadSampleScenario('vol-selloff')}
-              className="px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#0B111C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer"
-            >
+            </Button>
+            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('vol-selloff')}>
               Sample: Vol Selloff
-            </button>
+            </Button>
 
             <input
               ref={fileInputRef}
@@ -341,38 +311,36 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               onChange={handleCsvFileChange}
               className="hidden"
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#0B111C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer"
-            >
+            <Button variant="outline" size="xs" onClick={() => fileInputRef.current?.click()}>
               <Upload className="w-3.5 h-3.5" />
               Upload CSV
-            </button>
+            </Button>
 
             {alpacaConfigured && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={handleLoadAlpacaBars}
                 disabled={loadingAlpaca}
-                className="px-2.5 py-1 text-xs font-medium border rounded bg-emerald-500/12 text-emerald-700 border-emerald-500/35 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35 dark:hover:bg-emerald-400/20 disabled:opacity-50 cursor-pointer"
+                className="border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35"
               >
                 {loadingAlpaca ? 'Fetching Alpaca...' : 'Fetch Alpaca IEX'}
-              </button>
+              </Button>
             )}
 
             {customCount > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
                 onClick={() => {
                   setCustomDatasets({});
                   setDatasetError(null);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                className="text-rose-600 dark:text-rose-400"
               >
                 <X className="w-3.5 h-3.5" />
                 Reset
-              </button>
+              </Button>
             )}
           </div>
 
@@ -395,8 +363,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 <button
                   key={item.key}
                   type="button"
+                  aria-pressed={allOn}
                   onClick={() => onToggleGlobalFilter(item.key)}
-                  className={`px-2 py-1 rounded border font-mono transition-colors cursor-pointer ${
+                  className={`px-2 py-1 rounded border text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
                     allOn
                       ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
                       : 'bg-white text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
@@ -408,11 +377,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             })}
           </div>
 
-          {datasetError && <div className="text-xs text-rose-500">{datasetError}</div>}
+          {datasetError && <div className="text-xs text-rose-500 w-full">{datasetError}</div>}
         </div>
 
         <div className="border-b border-slate-200/80 dark:border-slate-800/80">
-          <div className="px-5 py-3 bg-slate-50/50 dark:bg-[#070B12]/40 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-5 py-3 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Portfolio-Level Multi-Asset Contention (Shared $100,000 Cash Pool)
@@ -425,7 +394,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <th className="py-2.5 px-4">Strategy Sleeve</th>
                   <th className="py-2.5 px-4">Validation</th>
                   <th className="py-2.5 px-4 text-right">IS Return</th>
@@ -522,7 +491,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                 <th className="py-2.5 px-4">Strategy</th>
                 <th className="py-2.5 px-4">Symbol</th>
                 <th className="py-2.5 px-4">Validation Check</th>
@@ -567,7 +536,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                       {r.datasetFingerprint}
                     </td>
                     <td
-                      className={`py-2.5 px-4 text-right font-mono whitespace-nowrap ${
+                      className={`py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap ${
                         r.inSampleReturnPct >= 0
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'
@@ -577,7 +546,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                       {r.inSampleReturnPct.toFixed(2)}%
                     </td>
                     <td
-                      className={`py-2.5 px-4 text-right font-mono font-semibold whitespace-nowrap ${
+                      className={`py-2.5 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
                         r.outOfSampleReturnPct >= 0
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'
@@ -586,20 +555,20 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                       {r.outOfSampleReturnPct >= 0 ? '+' : ''}
                       {r.outOfSampleReturnPct.toFixed(2)}%
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {r.benchmarkOosReturnPct >= 0 ? '+' : ''}
                       {r.benchmarkOosReturnPct.toFixed(2)}%
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {r.inSampleSharpe.toFixed(2)} / {r.outOfSampleSharpe.toFixed(2)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-rose-600 dark:text-rose-400">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">
                       -{r.maxDrawdownPct.toFixed(2)}%
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-700 dark:text-slate-300">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {r.winRatePct.toFixed(1)}%
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-slate-600 dark:text-slate-400">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                       {r.tradeCount}
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -636,7 +605,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             </tbody>
           </table>
         </div>
-      </div>
+      </Surface>
     </div>
   );
 };

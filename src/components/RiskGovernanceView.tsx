@@ -1,6 +1,15 @@
 import React from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { RiskEvent, RiskLimits } from '../engine/types';
+import { Button } from './ui/Button';
+import {
+  Surface,
+  SurfaceContent,
+  SurfaceDescription,
+  SurfaceHeader,
+  SurfaceTitle,
+} from './ui/Surface';
+import { Switch } from './ui/Switch';
 
 export interface AlpacaBridgeStatus {
   configured: boolean;
@@ -44,36 +53,30 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5 desk-surface rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <Surface className="lg:col-span-5">
+          <SurfaceHeader>
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Fail-Closed Risk Gateway
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <SurfaceTitle className="text-base">Fail-Closed Risk Gateway</SurfaceTitle>
+              <SurfaceDescription>
                 Position-reduction exits bypass BUY-only session &amp; liquidity gates
-              </p>
+              </SurfaceDescription>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {onEmergencyFlatten && (
-                <button
-                  type="button"
+                <Button
+                  variant="amber"
+                  size="sm"
                   onClick={onEmergencyFlatten}
                   disabled={!hasAnyOpenPositions}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Flatten All
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                variant={limits.halted ? 'positive' : 'destructive'}
+                size="sm"
                 onClick={() => onUpdateLimits({ halted: !limits.halted })}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  limits.halted
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                    : 'bg-rose-600 text-white hover:bg-rose-700'
-                }`}
               >
                 {limits.halted ? (
                   <>
@@ -86,12 +89,12 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                     Emergency Halt
                   </>
                 )}
-              </button>
+              </Button>
             </div>
-          </div>
+          </SurfaceHeader>
 
-          <div className="p-5 space-y-5">
-            <div className="grid grid-cols-2 gap-3 text-xs border-b border-slate-200 dark:border-slate-800 pb-4">
+          <SurfaceContent className="space-y-5">
+            <div className="grid grid-cols-2 gap-3 text-xs border-b border-slate-200/80 dark:border-slate-800/80 pb-4">
               <div>
                 <div className="text-slate-500 dark:text-slate-400">Execution Mode</div>
                 <div className="mt-1 font-mono font-semibold text-emerald-600 dark:text-emerald-400">
@@ -122,7 +125,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                   US Equities &amp; ETFs
                 </div>
               </div>
-              <div className="col-span-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+              <div className="col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="text-slate-500 dark:text-slate-400">Alpaca Paper Bridge</div>
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 font-mono">
                   <span
@@ -162,271 +165,261 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Enforce Regular US Market Hours
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Reject orders outside 09:30–16:00 ET session
+                  </div>
+                </div>
+                <Switch
+                  ariaLabel="Toggle Enforce Regular US Market Hours"
+                  checked={limits.enforceMarketHours}
+                  onCheckedChange={(checked) => onUpdateLimits({ enforceMarketHours: checked })}
+                  statusLabel={limits.enforceMarketHours ? 'Enforced' : 'Bypassed'}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Pre-Close EOD Flatten Guard
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Blocks new buys after 15:40 ET and flattens open longs at 15:45 ET to prevent overnight gap risk
+                  </div>
+                </div>
+                <Switch
+                  ariaLabel="Toggle Pre-Close EOD Flatten Guard"
+                  checked={limits.flattenBeforeClose}
+                  onCheckedChange={(checked) => onUpdateLimits({ flattenBeforeClose: checked })}
+                  statusLabel={limits.flattenBeforeClose ? 'Enabled' : 'Off'}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
               <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Enforce Regular US Market Hours
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="stale-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Live Feed Stale-Bar Guard
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {limits.maxBarAgeMinutes} min
+                  </span>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Reject orders outside 09:30–16:00 ET session
+                <input
+                  id="stale-cap"
+                  type="range"
+                  min={15}
+                  max={120}
+                  step={5}
+                  value={limits.maxBarAgeMinutes}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxBarAgeMinutes: Number(e.target.value) })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Blocks new live buys if Alpaca&apos;s newest bar timestamp lags behind wall clock beyond limit
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateLimits({ enforceMarketHours: !limits.enforceMarketHours })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
-                  limits.enforceMarketHours
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {limits.enforceMarketHours ? 'Enforced' : 'Bypassed'}
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between gap-4 py-1">
               <div>
-                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Pre-Close EOD Flatten Guard
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Gross Portfolio Exposure
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(limits.maxPortfolioExposurePct * 100).toFixed(0)}%
+                  </span>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Blocks new buys after 15:40 ET and flattens open longs at 15:45 ET to prevent overnight gap risk
+                <input
+                  id="exp-cap"
+                  type="range"
+                  min={25}
+                  max={95}
+                  step={5}
+                  value={Math.round(limits.maxPortfolioExposurePct * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxPortfolioExposurePct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="pos-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Single-Symbol Concentration
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(limits.maxSinglePositionPct * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  id="pos-cap"
+                  type="range"
+                  min={10}
+                  max={60}
+                  step={5}
+                  value={Math.round(limits.maxSinglePositionPct * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxSinglePositionPct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="corr-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Correlated SPY-Beta Cluster
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(limits.maxCorrelatedExposurePct * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  id="corr-cap"
+                  type="range"
+                  min={25}
+                  max={85}
+                  step={5}
+                  value={Math.round(limits.maxCorrelatedExposurePct * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxCorrelatedExposurePct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Caps combined exposure across stocks with &ge; 0.65 rolling correlation to SPY
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateLimits({ flattenBeforeClose: !limits.flattenBeforeClose })
-                }
-                className={`px-3 py-1.5 text-xs font-mono font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
-                  limits.flattenBeforeClose
-                    ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
-                }`}
-              >
-                {limits.flattenBeforeClose ? 'Enabled' : 'Off'}
-              </button>
-            </div>
 
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="ord-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Single Order Notional
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    ${limits.maxOrderNotional.toLocaleString()}
+                  </span>
+                </div>
+                <input
+                  id="ord-cap"
+                  type="range"
+                  min={5000}
+                  max={60000}
+                  step={2500}
+                  value={limits.maxOrderNotional}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxOrderNotional: Number(e.target.value) })
+                  }
+                  className="tc-range"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="vol-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Bar Liquidity Participation (Entries)
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(limits.maxBarVolumePct * 100).toFixed(1)}%
+                  </span>
+                </div>
+                <input
+                  id="vol-cap"
+                  type="range"
+                  min={5}
+                  max={100}
+                  step={5}
+                  value={Math.round(limits.maxBarVolumePct * 1000)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxBarVolumePct: Number(e.target.value) / 1000 })
+                  }
+                  className="tc-range"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="desk-exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Desk Aggregate Exposure (3 Sleeves)
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {((limits.maxDeskAggregateExposurePct ?? 2.1) * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  id="desk-exp-cap"
+                  type="range"
+                  min={100}
+                  max={300}
+                  step={10}
+                  value={Math.round((limits.maxDeskAggregateExposurePct ?? 2.1) * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxDeskAggregateExposurePct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Prevents all 3 sleeves from simultaneously reaching full 100% risk-on exposure
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="desk-stack-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Cross-Sleeve Symbol Stack
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {((limits.maxDeskSymbolStackPct ?? 0.75) * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  id="desk-stack-cap"
+                  type="range"
+                  min={30}
+                  max={150}
+                  step={5}
+                  value={Math.round((limits.maxDeskSymbolStackPct ?? 0.75) * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxDeskSymbolStackPct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Caps combined weight of the same symbol summed across Momentum, Z-Score &amp; Ensemble sleeves
+                </div>
+              </div>
+            </div>
+          </SurfaceContent>
+        </Surface>
+
+        <Surface className="lg:col-span-7 flex flex-col">
+          <SurfaceHeader>
             <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="stale-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Live Feed Stale-Bar Guard
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {limits.maxBarAgeMinutes} min
-                </span>
-              </div>
-              <input
-                id="stale-cap"
-                type="range"
-                min={15}
-                max={120}
-                step={5}
-                value={limits.maxBarAgeMinutes}
-                onChange={(e) =>
-                  onUpdateLimits({ maxBarAgeMinutes: Number(e.target.value) })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Blocks new live buys if Alpaca&apos;s newest bar timestamp lags behind wall clock beyond limit
-              </div>
+              <SurfaceTitle className="text-base">Risk &amp; Audit Event Log</SurfaceTitle>
+              <SurfaceDescription>
+                {riskEvents.length} gateway evaluations · {blockedCount} orders blocked
+              </SurfaceDescription>
             </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Gross Portfolio Exposure
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {(limits.maxPortfolioExposurePct * 100).toFixed(0)}%
-                </span>
-              </div>
-              <input
-                id="exp-cap"
-                type="range"
-                min={25}
-                max={95}
-                step={5}
-                value={Math.round(limits.maxPortfolioExposurePct * 100)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxPortfolioExposurePct: Number(e.target.value) / 100 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="pos-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Single-Symbol Concentration
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {(limits.maxSinglePositionPct * 100).toFixed(0)}%
-                </span>
-              </div>
-              <input
-                id="pos-cap"
-                type="range"
-                min={10}
-                max={60}
-                step={5}
-                value={Math.round(limits.maxSinglePositionPct * 100)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxSinglePositionPct: Number(e.target.value) / 100 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="corr-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Correlated SPY-Beta Cluster
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {(limits.maxCorrelatedExposurePct * 100).toFixed(0)}%
-                </span>
-              </div>
-              <input
-                id="corr-cap"
-                type="range"
-                min={25}
-                max={85}
-                step={5}
-                value={Math.round(limits.maxCorrelatedExposurePct * 100)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxCorrelatedExposurePct: Number(e.target.value) / 100 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Caps combined exposure across stocks with &ge; 0.65 rolling correlation to SPY
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="ord-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Single Order Notional
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  ${limits.maxOrderNotional.toLocaleString()}
-                </span>
-              </div>
-              <input
-                id="ord-cap"
-                type="range"
-                min={5000}
-                max={60000}
-                step={2500}
-                value={limits.maxOrderNotional}
-                onChange={(e) =>
-                  onUpdateLimits({ maxOrderNotional: Number(e.target.value) })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="vol-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Bar Liquidity Participation (Entries)
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {(limits.maxBarVolumePct * 100).toFixed(1)}%
-                </span>
-              </div>
-              <input
-                id="vol-cap"
-                type="range"
-                min={5}
-                max={100}
-                step={5}
-                value={Math.round(limits.maxBarVolumePct * 1000)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxBarVolumePct: Number(e.target.value) / 1000 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="desk-exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Desk Aggregate Exposure (3 Sleeves)
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {((limits.maxDeskAggregateExposurePct ?? 2.1) * 100).toFixed(0)}%
-                </span>
-              </div>
-              <input
-                id="desk-exp-cap"
-                type="range"
-                min={100}
-                max={300}
-                step={10}
-                value={Math.round((limits.maxDeskAggregateExposurePct ?? 2.1) * 100)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxDeskAggregateExposurePct: Number(e.target.value) / 100 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Prevents all 3 sleeves from simultaneously reaching full 100% risk-on exposure
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-xs mb-2">
-                <label htmlFor="desk-stack-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                  Max Cross-Sleeve Symbol Stack
-                </label>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                  {((limits.maxDeskSymbolStackPct ?? 0.75) * 100).toFixed(0)}%
-                </span>
-              </div>
-              <input
-                id="desk-stack-cap"
-                type="range"
-                min={30}
-                max={150}
-                step={5}
-                value={Math.round((limits.maxDeskSymbolStackPct ?? 0.75) * 100)}
-                onChange={(e) =>
-                  onUpdateLimits({ maxDeskSymbolStackPct: Number(e.target.value) / 100 })
-                }
-                className="w-full accent-sky-600 dark:accent-sky-400 cursor-pointer"
-              />
-              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Caps combined weight of the same symbol summed across Momentum, Z-Score &amp; Ensemble sleeves
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="lg:col-span-7 desk-surface rounded-lg flex flex-col overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Risk &amp; Audit Event Log
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {riskEvents.length} gateway evaluations · {blockedCount} orders blocked
-            </p>
-          </div>
+          </SurfaceHeader>
 
           {riskEvents.length === 0 ? (
             <div className="py-16 px-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No order checks recorded yet. Step the market or place a manual order to audit Risk Gateway decisions.
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
+            <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
               <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <thead className="sticky top-0 z-10">
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#090E18]">
                     <th className="py-2.5 px-4">Time</th>
                     <th className="py-2.5 px-4">Symbol</th>
                     <th className="py-2.5 px-4">Status</th>
@@ -436,11 +429,11 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
                   {riskEvents.map((ev) => (
-                    <tr key={ev.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    <tr key={ev.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {ev.timestamp}
                       </td>
-                      <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                         {ev.symbol} · {ev.side}
                       </td>
                       <td
@@ -464,7 +457,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
               </table>
             </div>
           )}
-        </div>
+        </Surface>
       </div>
     </div>
   );

@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Plus, Search, Trash2 } from 'lucide-react';
 import type { ExperimentRecord, ExperimentVerdict } from '../engine/types';
+import { Button } from './ui/Button';
+import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
 interface ExperimentRegistryViewProps {
   experiments: ExperimentRecord[];
@@ -56,15 +58,13 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="desk-surface rounded-lg overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
+      <Surface>
+        <SurfaceHeader>
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Experiment Registry
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <SurfaceTitle className="text-base">Experiment Registry</SurfaceTitle>
+            <SurfaceDescription>
               {experiments.length} saved runs persisted to knowledge/experiments/registry.json &amp; browser cache
-            </p>
+            </SurfaceDescription>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -75,7 +75,8 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search hypothesis or symbol..."
-                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+                aria-label="Search experiment registry"
+                className="h-8 pl-8 pr-3 text-xs bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/35"
               />
             </div>
 
@@ -83,7 +84,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
               value={verdictFilter}
               onChange={(e) => setVerdictFilter(e.target.value as 'ALL' | ExperimentVerdict)}
               aria-label="Filter by verdict"
-              className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer"
+              className="h-8 px-3 text-xs font-medium bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
             >
               <option value="ALL">All Verdicts</option>
               {VERDICT_OPTIONS.map((v) => (
@@ -93,26 +94,22 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
               ))}
             </select>
 
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={handleExportJson}
               disabled={filtered.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Export JSON
-            </button>
+            </Button>
 
-            <button
-              type="button"
-              onClick={onSnapshotActiveSleeve}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 rounded-md hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer"
-            >
+            <Button variant="primary" size="sm" onClick={onSnapshotActiveSleeve}>
               <Plus className="w-3.5 h-3.5" />
               Snapshot Active Sleeve
-            </button>
+            </Button>
           </div>
-        </div>
+        </SurfaceHeader>
 
         {filtered.length === 0 ? (
           <div className="py-16 px-6 text-center">
@@ -122,16 +119,12 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
               Capture a live strategy sleeve snapshot here or click Log Run on any row in the Walk-Forward Backtest Matrix.
             </p>
-            <button
-              type="button"
-              onClick={onSnapshotActiveSleeve}
-              className="mt-4 px-4 py-2 text-xs font-medium bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950 rounded-md hover:opacity-90 cursor-pointer"
-            >
+            <Button variant="primary" size="md" onClick={onSnapshotActiveSleeve} className="mt-4">
               Snapshot Active Sleeve
-            </button>
+            </Button>
           </div>
         ) : (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
             {filtered.map((exp) => (
               <div key={exp.id} className="p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -153,7 +146,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                         })
                       }
                       aria-label={`Verdict for ${exp.title}`}
-                      className={`px-2.5 py-1 text-xs font-mono font-medium rounded border bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 cursor-pointer ${
+                      className={`h-7 px-2.5 text-xs font-mono font-medium rounded border bg-slate-50 dark:bg-[#070B12] border-slate-200 dark:border-slate-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
                         exp.verdict === 'Validated'
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : exp.verdict === 'Rejected'
@@ -168,14 +161,15 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                       ))}
                     </select>
 
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       onClick={() => onDeleteExperiment(exp.id)}
                       aria-label={`Delete ${exp.title}`}
-                      className="p-1.5 text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+                      className="text-slate-400 hover:text-rose-500"
                     >
                       <Trash2 className="w-4 h-4" />
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -183,7 +177,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">OOS Return</div>
                     <div
-                      className={`mt-0.5 font-mono font-semibold ${
+                      className={`mt-0.5 font-mono font-semibold tabular-nums ${
                         exp.metrics.outOfSampleReturnPct >= 0
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'
@@ -195,32 +189,32 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">IS Return</div>
-                    <div className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
+                    <div className="mt-0.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {exp.metrics.inSampleReturnPct >= 0 ? '+' : ''}
                       {exp.metrics.inSampleReturnPct.toFixed(2)}%
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">Sharpe</div>
-                    <div className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
+                    <div className="mt-0.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {exp.metrics.sharpeRatio.toFixed(2)}
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">Max Drawdown</div>
-                    <div className="mt-0.5 font-mono text-rose-600 dark:text-rose-400">
+                    <div className="mt-0.5 font-mono tabular-nums text-rose-600 dark:text-rose-400">
                       -{exp.metrics.maxDrawdownPct.toFixed(2)}%
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">Win Rate</div>
-                    <div className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
+                    <div className="mt-0.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {exp.metrics.winRatePct.toFixed(1)}%
                     </div>
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">Closed Trades</div>
-                    <div className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
+                    <div className="mt-0.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {exp.metrics.tradeCount}
                     </div>
                   </div>
@@ -237,7 +231,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                       onChange={(e) =>
                         onUpdateExperiment(exp.id, { hypothesis: e.target.value })
                       }
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/35"
                     />
                   </div>
                   <div>
@@ -250,7 +244,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
                       onChange={(e) =>
                         onUpdateExperiment(exp.id, { limitations: e.target.value })
                       }
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/25"
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/35"
                     />
                   </div>
                 </div>
@@ -258,7 +252,7 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
             ))}
           </div>
         )}
-      </div>
+      </Surface>
     </div>
   );
 };

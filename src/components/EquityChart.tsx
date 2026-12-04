@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { EquityPoint, StrategyId } from '../engine/types';
+import { SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
 interface SleeveSeries {
   id: StrategyId;
@@ -46,7 +47,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
   }, [sleeves, activeStrategyId]);
 
   const width = 560;
-  const height = 220;
+  const height = 224;
   const padL = 12;
   const padR = 64;
   const padT = 16;
@@ -116,15 +117,13 @@ export const EquityChart: React.FC<EquityChartProps> = ({
   const yTicks = [minVal, (minVal + maxVal) / 2, maxVal];
 
   return (
-    <div className="flex flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800/80 px-5 py-3">
-        <div className="flex items-center gap-2.5">
-          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Isolated Strategy Sleeves vs. Benchmark
-          </div>
+    <div className="flex flex-col h-full">
+      <SurfaceHeader className="py-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <SurfaceTitle>Isolated Strategy Sleeves vs. Benchmark</SurfaceTitle>
           {activePoint && (
             <span
-              className={`font-mono text-[11px] font-medium ${
+              className={`font-mono text-[11px] font-medium tabular-nums ${
                 spreadPct >= 0
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-rose-600 dark:text-rose-400'
@@ -135,7 +134,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
           {sleeves.map((s) => {
             const val = s.curve[activePointIdx]?.equity ?? 100000;
             const isSel = s.id === activeStrategyId;
@@ -163,17 +162,17 @@ export const EquityChart: React.FC<EquityChartProps> = ({
             Bench ${(activeBench / 1000).toFixed(1)}k
           </span>
         </div>
-      </div>
+      </SurfaceHeader>
 
-      <div className="px-3 py-2">
+      <div className="px-3 py-2 flex-1 flex items-center">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-[210px] select-none"
+          className="w-full h-[212px] select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
             <linearGradient id="tc-equity-area" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={activeColor.hex} stopOpacity="0.22" />
+              <stop offset="0%" stopColor={activeColor.hex} stopOpacity="0.20" />
               <stop offset="100%" stopColor={activeColor.hex} stopOpacity="0.01" />
             </linearGradient>
           </defs>
@@ -229,7 +228,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
                 fill="none"
                 className={SLEEVE_COLORS[s.id].stroke}
                 strokeWidth={isSel ? 2.2 : 1.25}
-                strokeOpacity={isSel ? 1 : 0.48}
+                strokeOpacity={isSel ? 1 : 0.45}
               />
             );
           })}
