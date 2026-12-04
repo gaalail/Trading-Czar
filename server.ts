@@ -8,6 +8,7 @@ import {
   resolveSymbolProfile,
 } from './src/engine/data/marketData';
 import { computeMarketBreadth } from './src/engine/intelligence/breadth';
+import { computeSessionNormalizedRvol } from './src/engine/intelligence/discovery';
 import {
   createInitialMetaAllocator,
   stepMetaAllocator,
@@ -944,11 +945,16 @@ async function startServer() {
           string,
           {
             latestTrade?: { p?: number };
-            dailyBar?: { o?: number; h?: number; l?: number; c?: number; v?: number };
+            latestQuote?: { bp?: number; ap?: number };
+            dailyBar?: { t?: string; o?: number; h?: number; l?: number; c?: number; v?: number };
             prevDailyBar?: { c?: number; v?: number };
           }
         >
       >(snapRes, 'Alpaca snapshots API');
+
+      const etClock = getCurrentEtClock();
+      const isRegularNow = etClock.isWeekday && etClock.mins >= 570 && etClock.mins < 960;
+      const maxSpreadBps = isRegularNow ? 35 : 85;
 
       const movers = candidateSymbols
         .map((symbol) => {
@@ -962,22 +968,68 @@ async function startServer() {
           const prevVolume = Number(snap.prevDailyBar?.v ?? 0);
           if (!Number.isFinite(price) || price <= 0) return null;
 
+          let dailyBarDateKey: string | undefined;
+          if (snap.dailyBar?.t) {
+            const parsedBarDate = new Date(snap.dailyBar.t);
+            if (Number.isFinite(parsedBarDate.getTime())) {
+              const barParts = Object.fromEntries(
+                etFormatter.formatToParts(parsedBarDate).map((p) => [p.type, p.value])
+              );
+              if (barParts.month && barParts.day) {
+                dailyBarDateKey = `${barParts.month}-${barParts.day}`;
+              }
+            }
+          }
+
           const changePct = prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0;
           const rangePct = price > 0 ? ((dailyHigh - dailyLow) / price) * 100 : 0;
-          const rvol = prevVolume > 0 ? volume / prevVolume : 1;
+          const closeInRangePct =
+            dailyHigh > dailyLow
+              ? Number(
+                  Math.max(0, Math.min(100, ((price - dailyLow) / (dailyHigh - dailyLow)) * 100)).toFixed(1)
+                )
+              : 50;
+
+          const rawRvol =
+            prevVolume > 0 ? Number(Math.max(0, volume / prevVolume).toFixed(2)) : 1;
+          const rvol = computeSessionNormalizedRvol(
+            volume,
+            prevVolume,
+            etClock.mins,
+            etClock.isWeekday,
+            dailyBarDateKey,
+            etClock.dateKey
+          );
           const dollarVolume = price * volume;
+
+          const bidPx = Number(snap.latestQuote?.bp ?? 0);
+          const askPx = Number(snap.latestQuote?.ap ?? 0);
+          let spreadBps: number | undefined;
+          if (Number.isFinite(bidPx) && Number.isFinite(askPx) && bidPx > 0 && askPx >= bidPx) {
+            const mid = (bidPx + askPx) / 2;
+            if (mid > 0) {
+              spreadBps = Number((((askPx - bidPx) / mid) * 10000).toFixed(1));
+            }
+          }
 
           const tags = Array.from(sourceTags.get(symbol) ?? ['Snapshot']);
           const sourceLabel = tags.join(' + ');
+          const sector = resolveSymbolProfile(symbol).sector;
 
           let passedLiquidityGate = true;
-          let filterReason = 'Meets price & volume liquidity standards';
+          let filterReason =
+            spreadBps !== undefined
+              ? `Meets price, volume & ${spreadBps.toFixed(1)} bps spread limits`
+              : 'Meets price & volume liquidity standards';
           if (price < 10) {
             passedLiquidityGate = false;
             filterReason = `Filtered: price $${price.toFixed(2)} below $10.00 minimum`;
           } else if (volume < 500000 && dollarVolume < 10000000) {
             passedLiquidityGate = false;
             filterReason = `Filtered: daily volume ${(volume / 1000).toFixed(0)}k below 500k liquidity floor`;
+          } else if (spreadBps !== undefined && spreadBps > maxSpreadBps) {
+            passedLiquidityGate = false;
+            filterReason = `Filtered: bid-ask spread ${spreadBps.toFixed(1)} bps exceeds ${maxSpreadBps} bps max`;
           }
 
           return {
@@ -988,8 +1040,12 @@ async function startServer() {
             volume,
             prevVolume,
             rvol,
+            rawRvol,
             rangePct,
+            closeInRangePct,
+            spreadBps,
             dollarVolume,
+            sector,
             sourceLabel,
             passedLiquidityGate,
             filterReason,

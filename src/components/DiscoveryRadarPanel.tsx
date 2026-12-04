@@ -5,7 +5,7 @@ import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
-type RadarFilter = 'passed' | 'high-rvol' | 'all';
+type RadarFilter = 'passed' | 'momentum' | 'mean-revert' | 'high-rvol' | 'all';
 
 interface DiscoveryRadarPanelProps {
   movers: RankedDiscoveryMover[];
@@ -55,6 +55,12 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
     if (filter === 'passed') {
       return externalOnly.filter((m) => m.passedLiquidityGate);
     }
+    if (filter === 'momentum') {
+      return externalOnly.filter((m) => m.passedLiquidityGate && m.strategyFit === 'Momentum');
+    }
+    if (filter === 'mean-revert') {
+      return externalOnly.filter((m) => m.passedLiquidityGate && m.strategyFit === 'Mean-Revert');
+    }
     if (filter === 'high-rvol') {
       return externalOnly.filter((m) => m.passedLiquidityGate && m.rvol >= 1.2);
     }
@@ -95,7 +101,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  {passedCount}/{externalMoversCount} passed liquidity gate
+                  {passedCount}/{externalMoversCount} passed liquidity &amp; spread gate
                 </span>
               </>
             )}
@@ -109,8 +115,10 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
             onChange={setFilter}
             options={[
               { value: 'passed', label: 'Liquid Only' },
+              { value: 'momentum', label: 'Momentum' },
+              { value: 'mean-revert', label: 'Mean-Revert' },
               { value: 'high-rvol', label: 'RVOL >= 1.2x' },
-              { value: 'all', label: 'All Candidates' },
+              { value: 'all', label: 'All' },
             ]}
           />
 
@@ -127,13 +135,18 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
       </SurfaceHeader>
 
       {showExplain && (
-        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          <strong className="text-slate-900 dark:text-slate-100">How discovery works:</strong>{' '}
-          The scanner queries market-wide <strong>Top Movers</strong> and{' '}
-          <strong>Most Actives</strong> outside your {universeCount}-ticker active universe,
-          then applies a <strong>Liquidity Gate</strong> (price &ge; $10.00 and daily volume &ge; 500K shares).
-          Click <strong>Inspect</strong> to preview its 15m chart and Instant WFO read-only, or click{' '}
-          <strong>Add</strong> to promote any candidate directly into your active desk universe.
+        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted text-xs text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+          <p>
+            <strong className="text-slate-900 dark:text-slate-100">How discovery works:</strong>{' '}
+            The scanner queries market-wide <strong>Top Movers</strong> and{' '}
+            <strong>Most Actives</strong> outside your {universeCount}-ticker active universe,
+            normalizing intraday <strong>RVOL</strong> against the elapsed U-shaped regular session curve so morning breakouts register accurately.
+          </p>
+          <p>
+            <strong className="text-slate-900 dark:text-slate-100">Long-Only &amp; Spread Gate:</strong>{' '}
+            Filters out tickers below $10.00, 500K volume, or wide live quote spreads (&gt; 35 bps regular session).{' '}
+            <strong>Long Fit</strong> separates upside trend breakouts closing near highs (<strong>Momentum</strong>) from stabilizing pullbacks (<strong>Mean-Revert</strong>), while penalizing weak fades pinned near session lows (<strong>Avoid</strong>).
+          </p>
         </div>
       )}
 
@@ -158,7 +171,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
             No external movers matched the current filter
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Switch to All Candidates or run Scan Market to refresh external snapshots.
+            Switch to All or run Scan Market to refresh external snapshots.
           </p>
           <Button
             variant="outline"
@@ -178,10 +191,17 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                 <th className="py-2.5 px-4">Discovery Source</th>
                 <th className="py-2.5 px-4 text-right">Last Price</th>
                 <th className="py-2.5 px-4 text-right">Day Change</th>
-                <th className="py-2.5 px-4 text-right">RVOL</th>
-                <th className="py-2.5 px-4 text-right">Range %</th>
-                <th className="py-2.5 px-4 text-right">Volume</th>
-                <th className="py-2.5 px-4">Liquidity Gate</th>
+                <th className="py-2.5 px-4 text-right" title="Time-of-day session-normalized Relative Volume">
+                  Sess RVOL
+                </th>
+                <th className="py-2.5 px-4 text-right" title="Day range width and close position inside day high-low range">
+                  Range · Loc
+                </th>
+                <th className="py-2.5 px-4 text-right" title="Live quote bid-ask spread and share volume">
+                  Spread · Vol
+                </th>
+                <th className="py-2.5 px-4">Long Fit</th>
+                <th className="py-2.5 px-4">Gate</th>
                 <th className="py-2.5 px-4 text-right">Radar Score</th>
                 <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
@@ -190,6 +210,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
               {filteredMovers.map((row) => {
                 const isInspected = inspectedSymbol === row.symbol;
                 const isPromoting = promotingSymbol === row.symbol;
+                const cirPct = Math.round(row.closeInRangePct ?? 50);
                 return (
                   <tr
                     key={row.symbol}
@@ -200,8 +221,15 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                         : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                     }`}
                   >
-                    <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {row.symbol}
+                    <td className="py-2.5 px-4 whitespace-nowrap">
+                      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {row.symbol}
+                      </div>
+                      {row.sector && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {row.sector}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                       {row.sourceLabel}
@@ -219,14 +247,51 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                       {row.changePct >= 0 ? '+' : ''}
                       {row.changePct.toFixed(2)}%
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    <td
+                      className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                      title={
+                        row.rawRvol !== undefined && row.rawRvol !== row.rvol
+                          ? `Session-normalized RVOL ${row.rvol.toFixed(2)}x (unadjusted raw ${row.rawRvol.toFixed(2)}x)`
+                          : `Session RVOL ${row.rvol.toFixed(2)}x`
+                      }
+                    >
                       {row.rvol.toFixed(2)}x
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                      {row.rangePct.toFixed(2)}%
+                    <td
+                      className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                      title={`Day range ${row.rangePct.toFixed(2)}%; trading at ${cirPct}% of today's high-low span`}
+                    >
+                      {row.rangePct.toFixed(1)}% · {cirPct}% H
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                      {formatCompactVolume(row.volume)}
+                    <td
+                      className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                      title={
+                        row.spreadBps !== undefined
+                          ? `Bid-Ask Spread ${row.spreadBps.toFixed(1)} bps · Volume ${formatCompactVolume(row.volume)}`
+                          : `Volume ${formatCompactVolume(row.volume)}`
+                      }
+                    >
+                      <span
+                        className={
+                          row.spreadBps !== undefined && row.spreadBps > 35
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : undefined
+                        }
+                      >
+                        {row.spreadBps !== undefined ? `${row.spreadBps.toFixed(1)}bps` : '--'}
+                      </span>{' '}
+                      · {formatCompactVolume(row.volume)}
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 whitespace-nowrap font-medium ${
+                        row.strategyFit === 'Momentum'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : row.strategyFit === 'Mean-Revert'
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {row.strategyFit}
                     </td>
                     <td
                       className={`py-2.5 px-4 whitespace-nowrap font-mono ${

@@ -16,6 +16,8 @@ import {
 import {
   buildSimulatedDiscoveredBars,
   buildSimulatedDiscoverySnapshots,
+  classifyLongOnlyStrategyFit,
+  computeSessionNormalizedRvol,
   rankDiscoveryMovers,
 } from '../src/engine/intelligence/discovery';
 import { enrichMarketIntelligence } from '../src/engine/intelligence/indicators';
@@ -1210,6 +1212,79 @@ describe('Layer Separation & Research Integrity', () => {
     for (const summary of customPortfolioWfo) {
       expect(Number.isFinite(summary.outOfSampleReturnPct)).toBe(true);
     }
+  });
+
+  it('Normalizes intraday Discovery RVOL by elapsed U-shaped session and classifies long-only Momentum vs Mean-Revert vs falling knives', () => {
+    // 1. At 10:00 ET (600 mins), ~11.1% of U-curve volume weight has elapsed (30m * 1.45 / 391.2)
+    // A breakout with 3.0M volume at 10:00 AM vs 10.0M full-day prev volume should read ~2.7x RVOL, not 0.30x
+    const morningRvol = computeSessionNormalizedRvol(3_000_000, 10_000_000, 600, true, '12-03', '12-03');
+    expect(morningRvol).toBeGreaterThan(2.2);
+
+    // Settled post-close or prior-date snapshot uses full-day ratio 1.0x
+    const settledRvol = computeSessionNormalizedRvol(10_000_000, 10_000_000, 1000, true, '12-03', '12-03');
+    expect(settledRvol).toBeCloseTo(1.0, 2);
+    const priorDateRvol = computeSessionNormalizedRvol(10_000_000, 10_000_000, 600, true, '12-02', '12-03');
+    expect(priorDateRvol).toBeCloseTo(1.0, 2);
+
+    // 2. Long-only Strategy Fit & Directional Scoring
+    const breakout = {
+      symbol: 'PLTR',
+      price: 68.5,
+      prevClose: 65.0,
+      changePct: 5.38,
+      volume: 42_000_000,
+      prevVolume: 20_000_000,
+      rvol: 2.1,
+      rangePct: 4.8,
+      closeInRangePct: 88,
+      spreadBps: 4.5,
+      dollarVolume: 2_877_000_000,
+      sourceLabel: 'Most Active + Top Gainer',
+      passedLiquidityGate: true,
+      filterReason: 'Pass',
+    };
+    const bounce = {
+      symbol: 'ORCL',
+      price: 179.0,
+      prevClose: 185.0,
+      changePct: -3.24,
+      volume: 14_000_000,
+      prevVolume: 10_000_000,
+      rvol: 1.4,
+      rangePct: 3.6,
+      closeInRangePct: 58,
+      spreadBps: 6.2,
+      dollarVolume: 2_506_000_000,
+      sourceLabel: 'Most Active',
+      passedLiquidityGate: true,
+      filterReason: 'Pass',
+    };
+    const fallingKnife = {
+      symbol: 'KNFE',
+      price: 42.1,
+      prevClose: 46.2,
+      changePct: -8.87,
+      volume: 18_000_000,
+      prevVolume: 10_000_000,
+      rvol: 1.8,
+      rangePct: 9.2,
+      closeInRangePct: 8,
+      spreadBps: 29.0,
+      dollarVolume: 757_800_000,
+      sourceLabel: 'Top Mover',
+      passedLiquidityGate: true,
+      filterReason: 'Pass',
+    };
+
+    expect(classifyLongOnlyStrategyFit(breakout)).toBe('Momentum');
+    expect(classifyLongOnlyStrategyFit(bounce)).toBe('Mean-Revert');
+    expect(classifyLongOnlyStrategyFit(fallingKnife)).toBe('Avoid');
+
+    const ranked = rankDiscoveryMovers([fallingKnife, bounce, breakout]);
+    expect(ranked[0].symbol).toBe('PLTR');
+    expect(ranked[1].symbol).toBe('ORCL');
+    expect(ranked[2].symbol).toBe('KNFE');
+    expect(ranked[1].discoveryScore).toBeGreaterThan(ranked[2].discoveryScore);
   });
 });
 
