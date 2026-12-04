@@ -1,10 +1,41 @@
 import type { RawCandle, SymbolId, SymbolProfile } from '../types';
 
-export const SYMBOL_PROFILES: Record<SymbolId, SymbolProfile> = {
+const CORE_SYMBOL_PROFILES: Record<string, SymbolProfile> = {
+  SPY: {
+    id: 'SPY',
+    name: 'SPDR S&P 500 ETF',
+    assetClass: 'Index ETF',
+    sector: 'Broad Market',
+    initialPrice: 594.2,
+    annualDrift: 0.1,
+    baseVolatility: 0.006,
+    tickDecimals: 2,
+  },
+  QQQ: {
+    id: 'QQQ',
+    name: 'Invesco QQQ Trust ETF',
+    assetClass: 'Index ETF',
+    sector: 'Nasdaq 100',
+    initialPrice: 511.2,
+    annualDrift: 0.16,
+    baseVolatility: 0.0085,
+    tickDecimals: 2,
+  },
+  IWM: {
+    id: 'IWM',
+    name: 'iShares Russell 2000 ETF',
+    assetClass: 'Index ETF',
+    sector: 'Small Cap',
+    initialPrice: 237.4,
+    annualDrift: 0.11,
+    baseVolatility: 0.0095,
+    tickDecimals: 2,
+  },
   NVDA: {
     id: 'NVDA',
     name: 'NVIDIA Corp.',
     assetClass: 'Equity',
+    sector: 'Semiconductors',
     initialPrice: 138.4,
     annualDrift: 0.24,
     baseVolatility: 0.014,
@@ -14,6 +45,7 @@ export const SYMBOL_PROFILES: Record<SymbolId, SymbolProfile> = {
     id: 'AAPL',
     name: 'Apple Inc.',
     assetClass: 'Equity',
+    sector: 'Technology',
     initialPrice: 229.8,
     annualDrift: 0.14,
     baseVolatility: 0.009,
@@ -23,41 +55,349 @@ export const SYMBOL_PROFILES: Record<SymbolId, SymbolProfile> = {
     id: 'MSFT',
     name: 'Microsoft Corp.',
     assetClass: 'Equity',
+    sector: 'Technology',
     initialPrice: 421.5,
     annualDrift: 0.15,
     baseVolatility: 0.0095,
     tickDecimals: 2,
   },
-  SPY: {
-    id: 'SPY',
-    name: 'SPDR S&P 500 ETF',
-    assetClass: 'Index ETF',
-    initialPrice: 594.2,
-    annualDrift: 0.1,
-    baseVolatility: 0.006,
+  AMZN: {
+    id: 'AMZN',
+    name: 'Amazon.com Inc.',
+    assetClass: 'Equity',
+    sector: 'Consumer Disc.',
+    initialPrice: 207.9,
+    annualDrift: 0.16,
+    baseVolatility: 0.011,
+    tickDecimals: 2,
+  },
+  GOOGL: {
+    id: 'GOOGL',
+    name: 'Alphabet Inc.',
+    assetClass: 'Equity',
+    sector: 'Comm. Services',
+    initialPrice: 171.6,
+    annualDrift: 0.14,
+    baseVolatility: 0.0105,
+    tickDecimals: 2,
+  },
+  META: {
+    id: 'META',
+    name: 'Meta Platforms Inc.',
+    assetClass: 'Equity',
+    sector: 'Comm. Services',
+    initialPrice: 572.4,
+    annualDrift: 0.18,
+    baseVolatility: 0.0125,
     tickDecimals: 2,
   },
   TSLA: {
     id: 'TSLA',
     name: 'Tesla Inc.',
     assetClass: 'Equity',
+    sector: 'Consumer / EV',
     initialPrice: 318.6,
     annualDrift: 0.18,
     baseVolatility: 0.019,
     tickDecimals: 2,
   },
-  QQQ: {
-    id: 'QQQ',
-    name: 'Invesco QQQ Trust ETF',
-    assetClass: 'Index ETF',
-    initialPrice: 511.2,
-    annualDrift: 0.16,
+  AMD: {
+    id: 'AMD',
+    name: 'Advanced Micro Devices',
+    assetClass: 'Equity',
+    sector: 'Semiconductors',
+    initialPrice: 141.2,
+    annualDrift: 0.19,
+    baseVolatility: 0.0155,
+    tickDecimals: 2,
+  },
+  AVGO: {
+    id: 'AVGO',
+    name: 'Broadcom Inc.',
+    assetClass: 'Equity',
+    sector: 'Semiconductors',
+    initialPrice: 168.5,
+    annualDrift: 0.2,
+    baseVolatility: 0.013,
+    tickDecimals: 2,
+  },
+  JPM: {
+    id: 'JPM',
+    name: 'JPMorgan Chase & Co.',
+    assetClass: 'Equity',
+    sector: 'Financials',
+    initialPrice: 242.8,
+    annualDrift: 0.11,
+    baseVolatility: 0.0085,
+    tickDecimals: 2,
+  },
+  GS: {
+    id: 'GS',
+    name: 'Goldman Sachs Group',
+    assetClass: 'Equity',
+    sector: 'Financials',
+    initialPrice: 586.4,
+    annualDrift: 0.12,
+    baseVolatility: 0.01,
+    tickDecimals: 2,
+  },
+  LLY: {
+    id: 'LLY',
+    name: 'Eli Lilly & Co.',
+    assetClass: 'Equity',
+    sector: 'Healthcare',
+    initialPrice: 804.2,
+    annualDrift: 0.17,
+    baseVolatility: 0.0115,
+    tickDecimals: 2,
+  },
+  XOM: {
+    id: 'XOM',
+    name: 'Exxon Mobil Corp.',
+    assetClass: 'Equity',
+    sector: 'Energy',
+    initialPrice: 118.4,
+    annualDrift: 0.08,
+    baseVolatility: 0.009,
+    tickDecimals: 2,
+  },
+  CAT: {
+    id: 'CAT',
+    name: 'Caterpillar Inc.',
+    assetClass: 'Equity',
+    sector: 'Industrials',
+    initialPrice: 392.5,
+    annualDrift: 0.12,
+    baseVolatility: 0.01,
+    tickDecimals: 2,
+  },
+  COST: {
+    id: 'COST',
+    name: 'Costco Wholesale Corp.',
+    assetClass: 'Equity',
+    sector: 'Consumer Staples',
+    initialPrice: 924.1,
+    annualDrift: 0.13,
+    baseVolatility: 0.008,
+    tickDecimals: 2,
+  },
+  XLF: {
+    id: 'XLF',
+    name: 'Financial Select Sector SPDR',
+    assetClass: 'Sector ETF',
+    sector: 'Financials ETF',
+    initialPrice: 49.8,
+    annualDrift: 0.09,
+    baseVolatility: 0.007,
+    tickDecimals: 2,
+  },
+  XLE: {
+    id: 'XLE',
+    name: 'Energy Select Sector SPDR',
+    assetClass: 'Sector ETF',
+    sector: 'Energy ETF',
+    initialPrice: 94.6,
+    annualDrift: 0.07,
     baseVolatility: 0.0085,
     tickDecimals: 2,
   },
 };
 
-export const SYMBOL_LIST: SymbolProfile[] = Object.values(SYMBOL_PROFILES);
+const EXTENDED_KNOWN_PROFILES: Record<string, SymbolProfile> = {
+  PLTR: {
+    id: 'PLTR',
+    name: 'Palantir Technologies',
+    assetClass: 'Equity',
+    sector: 'AI Software',
+    initialPrice: 64.8,
+    annualDrift: 0.22,
+    baseVolatility: 0.0175,
+    tickDecimals: 2,
+  },
+  COIN: {
+    id: 'COIN',
+    name: 'Coinbase Global Inc.',
+    assetClass: 'Equity',
+    sector: 'Fintech / Crypto',
+    initialPrice: 298.4,
+    annualDrift: 0.2,
+    baseVolatility: 0.022,
+    tickDecimals: 2,
+  },
+  ARM: {
+    id: 'ARM',
+    name: 'Arm Holdings plc',
+    assetClass: 'Equity',
+    sector: 'Semiconductors',
+    initialPrice: 139.8,
+    annualDrift: 0.18,
+    baseVolatility: 0.0165,
+    tickDecimals: 2,
+  },
+  NFLX: {
+    id: 'NFLX',
+    name: 'Netflix Inc.',
+    assetClass: 'Equity',
+    sector: 'Comm. Services',
+    initialPrice: 878.5,
+    annualDrift: 0.16,
+    baseVolatility: 0.012,
+    tickDecimals: 2,
+  },
+  ORCL: {
+    id: 'ORCL',
+    name: 'Oracle Corp.',
+    assetClass: 'Equity',
+    sector: 'Enterprise Cloud',
+    initialPrice: 184.2,
+    annualDrift: 0.14,
+    baseVolatility: 0.0105,
+    tickDecimals: 2,
+  },
+  UBER: {
+    id: 'UBER',
+    name: 'Uber Technologies Inc.',
+    assetClass: 'Equity',
+    sector: 'Mobility / Tech',
+    initialPrice: 72.4,
+    annualDrift: 0.15,
+    baseVolatility: 0.013,
+    tickDecimals: 2,
+  },
+  MRVL: {
+    id: 'MRVL',
+    name: 'Marvell Technology Inc.',
+    assetClass: 'Equity',
+    sector: 'Semiconductors',
+    initialPrice: 95.3,
+    annualDrift: 0.17,
+    baseVolatility: 0.015,
+    tickDecimals: 2,
+  },
+  CRWD: {
+    id: 'CRWD',
+    name: 'CrowdStrike Holdings',
+    assetClass: 'Equity',
+    sector: 'Cybersecurity',
+    initialPrice: 356.2,
+    annualDrift: 0.17,
+    baseVolatility: 0.0135,
+    tickDecimals: 2,
+  },
+  PANW: {
+    id: 'PANW',
+    name: 'Palo Alto Networks',
+    assetClass: 'Equity',
+    sector: 'Cybersecurity',
+    initialPrice: 382.6,
+    annualDrift: 0.15,
+    baseVolatility: 0.012,
+    tickDecimals: 2,
+  },
+  ANET: {
+    id: 'ANET',
+    name: 'Arista Networks Inc.',
+    assetClass: 'Equity',
+    sector: 'AI Networking',
+    initialPrice: 406.9,
+    annualDrift: 0.18,
+    baseVolatility: 0.014,
+    tickDecimals: 2,
+  },
+  MU: {
+    id: 'MU',
+    name: 'Micron Technology Inc.',
+    assetClass: 'Equity',
+    sector: 'Memory / Semis',
+    initialPrice: 102.7,
+    annualDrift: 0.14,
+    baseVolatility: 0.0155,
+    tickDecimals: 2,
+  },
+  UNH: {
+    id: 'UNH',
+    name: 'UnitedHealth Group',
+    assetClass: 'Equity',
+    sector: 'Healthcare',
+    initialPrice: 604.5,
+    annualDrift: 0.1,
+    baseVolatility: 0.0085,
+    tickDecimals: 2,
+  },
+  V: {
+    id: 'V',
+    name: 'Visa Inc.',
+    assetClass: 'Equity',
+    sector: 'Payments',
+    initialPrice: 312.4,
+    annualDrift: 0.11,
+    baseVolatility: 0.0075,
+    tickDecimals: 2,
+  },
+  XLV: {
+    id: 'XLV',
+    name: 'Health Care Select Sector SPDR',
+    assetClass: 'Sector ETF',
+    sector: 'Healthcare ETF',
+    initialPrice: 147.8,
+    annualDrift: 0.08,
+    baseVolatility: 0.0065,
+    tickDecimals: 2,
+  },
+  XLK: {
+    id: 'XLK',
+    name: 'Technology Select Sector SPDR',
+    assetClass: 'Sector ETF',
+    sector: 'Technology ETF',
+    initialPrice: 234.6,
+    annualDrift: 0.15,
+    baseVolatility: 0.009,
+    tickDecimals: 2,
+  },
+};
+
+export const SYMBOL_PROFILES: Record<SymbolId, SymbolProfile> = CORE_SYMBOL_PROFILES;
+
+export const SYMBOL_LIST: SymbolProfile[] = Object.values(CORE_SYMBOL_PROFILES);
+
+export const CORE_SYMBOL_IDS: SymbolId[] = SYMBOL_LIST.map((p) => p.id);
+
+const TICKER_FORMAT_REGEX = /^[A-Z]{1,5}$/;
+
+export function normalizeUsTicker(raw: string): SymbolId | null {
+  const clean = String(raw || '').trim().toUpperCase();
+  if (!TICKER_FORMAT_REGEX.test(clean)) return null;
+  if (clean.length === 5 && /[WRU]$/.test(clean)) return null;
+  return clean;
+}
+
+export function isValidUsTicker(raw: string): boolean {
+  return normalizeUsTicker(raw) !== null;
+}
+
+export function resolveSymbolProfile(symbol: SymbolId): SymbolProfile {
+  const clean = String(symbol || '').trim().toUpperCase() || 'SPY';
+  if (CORE_SYMBOL_PROFILES[clean]) return CORE_SYMBOL_PROFILES[clean];
+  if (EXTENDED_KNOWN_PROFILES[clean]) return EXTENDED_KNOWN_PROFILES[clean];
+
+  const hash = clean.split('').reduce((acc, ch) => acc * 33 + ch.charCodeAt(0), 17);
+  const initialPrice = Number((45 + (hash % 280) + ((hash % 95) / 100)).toFixed(2));
+  const baseVolatility = Number((0.009 + ((hash % 9) * 0.0011)).toFixed(4));
+  const annualDrift = Number((0.08 + ((hash % 12) * 0.01)).toFixed(2));
+
+  return {
+    id: clean,
+    name: `${clean} US Equity`,
+    assetClass: clean.startsWith('XL') || ['SPY', 'QQQ', 'IWM', 'DIA', 'SMH'].includes(clean)
+      ? 'Sector ETF'
+      : 'Equity',
+    sector: 'Custom / Discovery',
+    initialPrice,
+    annualDrift,
+    baseVolatility,
+    tickDecimals: 2,
+  };
+}
 
 function seededNormal(seed: number): [number, number] {
   const s1 = (seed * 1664525 + 1013904223) >>> 0;
@@ -132,9 +472,9 @@ export function generateRawSeries(
   length = 80,
   seedOffset = 101
 ): { rawCandles: RawCandle[]; nextSeed: number } {
-  const profile = SYMBOL_PROFILES[symbol];
+  const profile = resolveSymbolProfile(symbol);
   let seed =
-    symbol.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17) + seedOffset;
+    profile.id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17) + seedOffset;
   let price = profile.initialPrice;
 
   const rawCandles: RawCandle[] = [];
@@ -172,7 +512,7 @@ export function generateRawSeries(
     const high = Math.max(open, close) * (1 + wickScale);
     const low = Math.max(0.01, Math.min(open, close) * (1 - wickScale));
 
-    const baseVol = symbol === 'SPY' || symbol === 'QQQ' ? 540000 : 1200000;
+    const baseVol = profile.assetClass !== 'Equity' ? 540000 : 1200000;
     const volume = Math.round(
       baseVol *
         intradayVolumeScale *
@@ -201,7 +541,10 @@ export function appendRawCandle(
   existing: RawCandle[],
   seed: number
 ): { rawCandles: RawCandle[]; nextSeed: number } {
-  const profile = SYMBOL_PROFILES[symbol];
+  const profile = resolveSymbolProfile(symbol);
+  if (!existing || existing.length === 0) {
+    return generateRawSeries(profile.id, 64, seed || 101);
+  }
   const last = existing[existing.length - 1];
   const nextIndex = last.index + 1;
 
@@ -237,7 +580,7 @@ export function appendRawCandle(
   const high = Math.max(open, close) * (1 + wickScale);
   const low = Math.max(0.01, Math.min(open, close) * (1 - wickScale));
 
-  const baseVol = symbol === 'SPY' || symbol === 'QQQ' ? 540000 : 1200000;
+  const baseVol = profile.assetClass !== 'Equity' ? 540000 : 1200000;
   const volume = Math.round(
     baseVol *
       intradayVolumeScale *
@@ -351,9 +694,9 @@ export function generateSampleScenarioSeries(
   symbol: SymbolId,
   bars = 240
 ): ParsedCsvDataset {
-  const profile = SYMBOL_PROFILES[symbol];
+  const profile = resolveSymbolProfile(symbol);
   let seed =
-    symbol.split('').reduce((acc, ch) => acc * 37 + ch.charCodeAt(0), 29) +
+    profile.id.split('').reduce((acc, ch) => acc * 37 + ch.charCodeAt(0), 29) +
     scenario.length * 131;
   let price = profile.initialPrice;
   const rawCandles: RawCandle[] = [];
@@ -392,7 +735,7 @@ export function generateSampleScenarioSeries(
     const wick = vol * (0.45 + Math.abs(z2) * 0.45);
     const high = Math.max(open, close) * (1 + wick);
     const low = Math.max(0.01, Math.min(open, close) * (1 - wick));
-    const baseVol = symbol === 'SPY' || symbol === 'QQQ' ? 560000 : 1250000;
+    const baseVol = profile.assetClass !== 'Equity' ? 560000 : 1250000;
     const volume = Math.round(
       baseVol * intradayVolumeScale * (0.8 + Math.abs(z1) * 0.7)
     );

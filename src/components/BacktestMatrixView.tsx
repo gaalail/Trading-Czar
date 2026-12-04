@@ -1,9 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { BookmarkPlus, Check, RefreshCw, Upload, X } from 'lucide-react';
 import {
+  CORE_SYMBOL_IDS,
   generateSampleScenarioSeries,
   parseHistoricalOhlcvCsv,
-  SYMBOL_LIST,
   type SampleScenarioId,
 } from '../engine/data/marketData';
 import { parseJsonResponse } from '../lib/safeJson';
@@ -28,6 +28,7 @@ import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/S
 interface BacktestMatrixViewProps {
   initialCapital: number;
   alpacaConfigured: boolean;
+  activeSymbols?: SymbolId[];
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   onToggleGlobalFilter: (
@@ -56,6 +57,7 @@ type SortKey =
 export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   initialCapital,
   alpacaConfigured,
+  activeSymbols,
   strategyConfigs,
   riskLimits,
   onToggleGlobalFilter,
@@ -63,10 +65,16 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   onSaveExperiment,
   onSavePortfolioExperiment,
 }) => {
+  const universeSymbols = useMemo(
+    () => (activeSymbols && activeSymbols.length > 0 ? activeSymbols : CORE_SYMBOL_IDS),
+    [activeSymbols]
+  );
+
   const [horizonBars, setHorizonBars] = useState<number>(240);
   const [inSamplePct, setInSamplePct] = useState<number>(65);
   const [feeBps, setFeeBps] = useState<number>(1);
   const [sortBy, setSortBy] = useState<SortKey>('outOfSampleSharpe');
+  const [symbolFilter, setSymbolFilter] = useState<string>('ALL');
   const [runVersion, setRunVersion] = useState(0);
   const [savedKey, setSavedKey] = useState<string | null>(null);
 
@@ -85,7 +93,8 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       feeBps,
       customDatasets,
       strategyConfigs,
-      riskLimits
+      riskLimits,
+      universeSymbols
     );
   }, [
     initialCapital,
@@ -96,6 +105,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     customDatasets,
     strategyConfigs,
     riskLimits,
+    universeSymbols,
   ]);
 
   const rows = useMemo(() => {
@@ -107,7 +117,8 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       feeBps,
       customDatasets,
       strategyConfigs,
-      riskLimits
+      riskLimits,
+      universeSymbols
     );
     return [...raw].sort((a, b) => {
       if (sortBy === 'maxDrawdownPct') {
@@ -125,7 +136,13 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     customDatasets,
     strategyConfigs,
     riskLimits,
+    universeSymbols,
   ]);
+
+  const visibleRows = useMemo(
+    () => (symbolFilter === 'ALL' ? rows : rows.filter((r) => r.symbol === symbolFilter)),
+    [rows, symbolFilter]
+  );
 
   const bestRow = rows[0];
   const customCount = Object.values(customDatasets).filter(Boolean).length;
@@ -269,6 +286,20 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <option value="maxDrawdownPct">Sort by Lowest Drawdown</option>
             </select>
 
+            <select
+              value={symbolFilter}
+              onChange={(e) => setSymbolFilter(e.target.value)}
+              aria-label="Filter backtest matrix by symbol"
+              className="h-8 px-3 text-xs font-mono bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+            >
+              <option value="ALL">All {universeSymbols.length} Tickers</option>
+              {universeSymbols.map((sym) => (
+                <option key={sym} value={sym}>
+                  {sym}
+                </option>
+              ))}
+            </select>
+
             <Button variant="primary" size="sm" onClick={() => setRunVersion((v) => v + 1)}>
               <RefreshCw className="w-3.5 h-3.5" />
               Recompute
@@ -287,9 +318,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               aria-label="Target symbol for dataset loading"
               className="h-7 px-2.5 text-xs font-mono bg-white dark:bg-[#0B111C] border border-slate-200 dark:border-slate-800 rounded text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
             >
-              {SYMBOL_LIST.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.id}
+              {universeSymbols.map((sym) => (
+                <option key={sym} value={sym}>
+                  {sym}
                 </option>
               ))}
             </select>
@@ -387,7 +418,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 Portfolio-Level Multi-Asset Contention (Shared $100,000 Cash Pool)
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                All 6 core symbols compete for capital simultaneously under active Risk Gateway exposure and SPY-correlation limits
+                All {universeSymbols.length} active symbols compete for capital simultaneously under active Risk Gateway exposure and SPY-correlation limits
               </p>
             </div>
           </div>
@@ -507,7 +538,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-              {rows.map((r) => {
+              {visibleRows.map((r) => {
                 const rowKey = `${r.strategyId}-${r.symbol}`;
                 const justSaved = savedKey === rowKey;
                 const isClean =

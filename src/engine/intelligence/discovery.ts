@@ -63,48 +63,62 @@ const SIMULATED_EXTERNAL_POOL: Array<{
   baseVol: number;
   tag: string;
 }> = [
-  { symbol: 'AMD', basePrice: 141.2, baseVol: 42000000, tag: 'Most Active + Top Gainer' },
-  { symbol: 'PLTR', basePrice: 64.8, baseVol: 58000000, tag: 'Top Gainer' },
-  { symbol: 'META', basePrice: 572.4, baseVol: 14500000, tag: 'Watchpool Snapshot' },
-  { symbol: 'AVGO', basePrice: 168.5, baseVol: 21000000, tag: 'Most Active' },
+  { symbol: 'PLTR', basePrice: 64.8, baseVol: 58000000, tag: 'Most Active + Top Gainer' },
   { symbol: 'COIN', basePrice: 298.4, baseVol: 16200000, tag: 'Top Gainer' },
-  { symbol: 'AMZN', basePrice: 207.9, baseVol: 34000000, tag: 'Most Active' },
-  { symbol: 'GOOGL', basePrice: 171.6, baseVol: 22500000, tag: 'Watchpool Snapshot' },
-  { symbol: 'IWM', basePrice: 237.4, baseVol: 28000000, tag: 'Watchpool Snapshot' },
   { symbol: 'ARM', basePrice: 139.8, baseVol: 9800000, tag: 'Top Mover' },
-  { symbol: 'XLE', basePrice: 94.6, baseVol: 15600000, tag: 'Watchpool Snapshot' },
+  { symbol: 'NFLX', basePrice: 878.5, baseVol: 5200000, tag: 'Watchpool Snapshot' },
+  { symbol: 'ORCL', basePrice: 184.2, baseVol: 11800000, tag: 'Most Active' },
+  { symbol: 'UBER', basePrice: 72.4, baseVol: 19400000, tag: 'Most Active' },
+  { symbol: 'MRVL', basePrice: 95.3, baseVol: 17500000, tag: 'Top Gainer' },
+  { symbol: 'CRWD', basePrice: 356.2, baseVol: 4800000, tag: 'Top Mover' },
+  { symbol: 'PANW', basePrice: 382.6, baseVol: 4200000, tag: 'Watchpool Snapshot' },
+  { symbol: 'ANET', basePrice: 406.9, baseVol: 5600000, tag: 'Most Active' },
+  { symbol: 'MU', basePrice: 102.7, baseVol: 24500000, tag: 'Most Active' },
+  { symbol: 'UNH', basePrice: 604.5, baseVol: 4100000, tag: 'Watchpool Snapshot' },
+  { symbol: 'V', basePrice: 312.4, baseVol: 6800000, tag: 'Watchpool Snapshot' },
+  { symbol: 'XLV', basePrice: 147.8, baseVol: 9400000, tag: 'Watchpool Snapshot' },
+  { symbol: 'XLK', basePrice: 234.6, baseVol: 7200000, tag: 'Watchpool Snapshot' },
 ];
 
-export function buildSimulatedDiscoverySnapshots(salt = 101): ExternalMoverSnapshot[] {
-  return SIMULATED_EXTERNAL_POOL.map((entry, idx) => {
-    const phase = ((salt * 13 + idx * 37) % 100) / 100;
-    const changePct = Number(((phase - 0.35) * 8.4).toFixed(2));
-    const rvol = Number((0.85 + phase * 1.95).toFixed(2));
-    const rangePct = Number((1.1 + Math.abs(changePct) * 0.65).toFixed(2));
-    const prevClose = entry.basePrice;
-    const price = Number((prevClose * (1 + changePct / 100)).toFixed(2));
-    const volume = Math.round(entry.baseVol * rvol);
-    const dollarVolume = price * volume;
+export function buildSimulatedDiscoverySnapshots(
+  salt = 101,
+  excludeSymbols?: Iterable<string>
+): ExternalMoverSnapshot[] {
+  const excluded = new Set(
+    excludeSymbols ? Array.from(excludeSymbols, (s) => s.toUpperCase()) : []
+  );
 
-    return {
-      symbol: entry.symbol,
-      price,
-      prevClose,
-      changePct,
-      volume,
-      prevVolume: entry.baseVol,
-      rvol,
-      rangePct,
-      dollarVolume,
-      sourceLabel: `${entry.tag} (Simulated)`,
-      passedLiquidityGate: true,
-      filterReason: 'Simulated liquid US equity/ETF reference',
-    };
-  });
+  return SIMULATED_EXTERNAL_POOL.filter((entry) => !excluded.has(entry.symbol)).map(
+    (entry, idx) => {
+      const phase = ((salt * 13 + idx * 37) % 100) / 100;
+      const changePct = Number(((phase - 0.35) * 8.4).toFixed(2));
+      const rvol = Number((0.85 + phase * 1.95).toFixed(2));
+      const rangePct = Number((1.1 + Math.abs(changePct) * 0.65).toFixed(2));
+      const prevClose = entry.basePrice;
+      const price = Number((prevClose * (1 + changePct / 100)).toFixed(2));
+      const volume = Math.round(entry.baseVol * rvol);
+      const dollarVolume = price * volume;
+
+      return {
+        symbol: entry.symbol,
+        price,
+        prevClose,
+        changePct,
+        volume,
+        prevVolume: entry.baseVol,
+        rvol,
+        rangePct,
+        dollarVolume,
+        sourceLabel: `${entry.tag} (Simulated)`,
+        passedLiquidityGate: true,
+        filterReason: 'Simulated liquid US equity/ETF reference',
+      };
+    }
+  );
 }
 
 export function buildSimulatedDiscoveredBars(symbol: string, length = 120): RawCandle[] {
-  const clean = symbol.trim().toUpperCase() || 'AMD';
+  const clean = symbol.trim().toUpperCase() || 'PLTR';
   const entry = SIMULATED_EXTERNAL_POOL.find((item) => item.symbol === clean);
   let seed = clean.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 73);
   let price = entry?.basePrice ?? 120;

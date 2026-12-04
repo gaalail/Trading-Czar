@@ -164,8 +164,10 @@ export function computeMarketBreadthAtBar(
   const sliced = {} as Record<SymbolId, Candle[]>;
   for (const key of Object.keys(candlesBySymbol) as SymbolId[]) {
     const series = candlesBySymbol[key];
+    if (!series || series.length === 0) continue;
     const end = Math.min(series.length, barIndex + 1);
-    sliced[key] = series.slice(0, Math.max(1, end));
+    const start = Math.max(0, end - 21);
+    sliced[key] = series.slice(start, Math.max(1, end));
   }
   return computeMarketBreadth(sliced, activeSymbol);
 }
@@ -179,10 +181,11 @@ export function computeUniverseSpyCorrelations(
   barIndex?: number
 ): Record<SymbolId, number> {
   const spySeriesRaw = candlesBySymbol.SPY ?? [];
-  const spySeries =
+  const spyEnd =
     typeof barIndex === 'number'
-      ? spySeriesRaw.slice(0, Math.max(1, Math.min(spySeriesRaw.length, barIndex + 1)))
-      : spySeriesRaw;
+      ? Math.max(1, Math.min(spySeriesRaw.length, barIndex + 1))
+      : spySeriesRaw.length;
+  const spySeries = spySeriesRaw.slice(Math.max(0, spyEnd - 21), spyEnd);
   const spyRets = returnsFromCandles(spySeries);
 
   const result = {} as Record<SymbolId, number>;
@@ -192,10 +195,11 @@ export function computeUniverseSpyCorrelations(
       continue;
     }
     const raw = candlesBySymbol[key] ?? [];
-    const series =
+    const end =
       typeof barIndex === 'number'
-        ? raw.slice(0, Math.max(1, Math.min(raw.length, barIndex + 1)))
-        : raw;
+        ? Math.max(1, Math.min(raw.length, barIndex + 1))
+        : raw.length;
+    const series = raw.slice(Math.max(0, end - 21), end);
     result[key] = pearsonCorrelation(returnsFromCandles(series), spyRets);
   }
   return result;

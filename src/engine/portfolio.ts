@@ -1,4 +1,4 @@
-import { generateRawSeries, SYMBOL_LIST } from './data/marketData';
+import { generateRawSeries, resolveSymbolProfile, SYMBOL_LIST } from './data/marketData';
 import {
   computeMarketBreadth,
   computeMarketBreadthAtBar,
@@ -45,13 +45,45 @@ import type {
   TradeFill,
 } from './types';
 
+function resolveActiveMarketSymbols(marketBySymbol: Record<SymbolId, Candle[]>): SymbolId[] {
+  const keys = Object.keys(marketBySymbol).filter((sym) => (marketBySymbol[sym]?.length ?? 0) > 0);
+  if (keys.length > 0) return keys;
+  const rawKeys = Object.keys(marketBySymbol);
+  if (rawKeys.length > 0) return rawKeys;
+  return SYMBOL_LIST.map((profile) => profile.id);
+}
+
+function getOrInitPosition(
+  portfolio: PortfolioState,
+  symbol: SymbolId,
+  candles?: Candle[]
+): Position {
+  const existing = portfolio.positions[symbol];
+  if (existing) return existing;
+  const fallbackPrice =
+    candles && candles.length > 0
+      ? candles[candles.length - 1].close
+      : resolveSymbolProfile(symbol).initialPrice;
+  return {
+    symbol,
+    quantity: 0,
+    avgEntryPrice: 0,
+    marketPrice: fallbackPrice,
+    openedAtIndex: 0,
+    unrealizedPnl: 0,
+    unrealizedPnlPct: 0,
+  };
+}
+
 function createEmptyPositions(marketBySymbol: Record<SymbolId, Candle[]>): Record<SymbolId, Position> {
   const positions = {} as Record<SymbolId, Position>;
-  for (const profile of SYMBOL_LIST) {
-    const candles = marketBySymbol[profile.id];
-    const price = candles?.[candles.length - 1]?.close ?? profile.initialPrice;
-    positions[profile.id] = {
-      symbol: profile.id,
+  const symbols = resolveActiveMarketSymbols(marketBySymbol);
+  for (const sym of symbols) {
+    const profile = resolveSymbolProfile(sym);
+    const candles = marketBySymbol[sym];
+    const price = candles && candles.length > 0 ? candles[candles.length - 1].close : profile.initialPrice;
+    positions[sym] = {
+      symbol: sym,
       quantity: 0,
       avgEntryPrice: 0,
       marketPrice: price,
@@ -68,18 +100,21 @@ export function createInitialPortfolio(
   initialCapital: number,
   marketBySymbol: Record<SymbolId, Candle[]>
 ): PortfolioState {
+  const symbols = resolveActiveMarketSymbols(marketBySymbol);
   const positions = createEmptyPositions(marketBySymbol);
   const benchmarkShares = {} as Record<SymbolId, number>;
-  const perSymbolCap = initialCapital / SYMBOL_LIST.length;
+  const perSymbolCap = initialCapital / Math.max(1, symbols.length);
 
-  for (const profile of SYMBOL_LIST) {
-    const candles = marketBySymbol[profile.id];
-    const price = candles?.[candles.length - 1]?.close ?? profile.initialPrice;
-    benchmarkShares[profile.id] = perSymbolCap / price;
+  for (const sym of symbols) {
+    const profile = resolveSymbolProfile(sym);
+    const candles = marketBySymbol[sym];
+    const price = candles && candles.length > 0 ? candles[candles.length - 1].close : profile.initialPrice;
+    benchmarkShares[sym] = perSymbolCap / Math.max(0.01, price);
   }
 
   const activeCandle =
     marketBySymbol.NVDA?.[marketBySymbol.NVDA.length - 1] ??
+    marketBySymbol.SPY?.[marketBySymbol.SPY.length - 1] ??
     Object.values(marketBySymbol).find((s) => s.length > 0)?.slice(-1)[0];
 
   return {
@@ -172,10 +207,10 @@ export function computeTotalEquity(
   marketBySymbol: Record<SymbolId, Candle[]>
 ): number {
   let holdings = 0;
-  for (const profile of SYMBOL_LIST) {
-    const pos = portfolio.positions[profile.id];
-    const candles = marketBySymbol[profile.id];
-    const price = candles[candles.length - 1]?.close ?? pos.marketPrice;
+  for (const [sym, pos] of Object.entries(portfolio.positions)) {
+    if (!pos || pos.quantity <= 0) continue;
+    const candles = marketBySymbol[sym];
+    const price = candles && candles.length > 0 ? candles[candles.length - 1].close : pos.marketPrice;
     holdings += pos.quantity * price;
   }
   return portfolio.cash + holdings;
@@ -186,12 +221,16 @@ function computeBenchmarkEquity(
   marketBySymbol: Record<SymbolId, Candle[]>
 ): number {
   let total = 0;
-  for (const profile of SYMBOL_LIST) {
-    const candles = marketBySymbol[profile.id];
-    const price = candles[candles.length - 1]?.close ?? profile.initialPrice;
-    total += (portfolio.benchmarkShares[profile.id] ?? 0) * price;
+  for (const [sym, shares] of Object.entries(portfolio.benchmarkShares)) {
+    if (!shares) continue;
+    const candles = marketBySymbol[sym];
+    const price =
+      candles && candles.length > 0
+        ? candles[candles.length - 1].close
+        : portfolio.positions[sym]?.marketPrice ?? resolveSymbolProfile(sym).initialPrice;
+    total += shares * price;
   }
-  return total;
+  return total > 0 ? total : portfolio.initialCapital;
 }
 
 export function executeOrder(
@@ -214,7 +253,7 @@ export function executeOrder(
   }
 ): PortfolioState {
   const latest = candles[candles.length - 1];
-  const currentPos = portfolio.positions[symbol];
+  const currentPos = getOrInitPosition(portfolio, symbol, candles);
   const totalEquity = computeTotalEquity(portfolio, marketBySymbol);
   const feeRate = config.feeBps / 10000;
 
@@ -254,10 +293,10 @@ export function executeOrder(
 
   const spyCorrs = computeUniverseSpyCorrelations(marketBySymbol);
   let correlatedOpenValue = 0;
-  for (const profile of SYMBOL_LIST) {
-    const p = portfolio.positions[profile.id];
-    if (p.quantity > 0 && (spyCorrs[profile.id] ?? 0) >= 0.65) {
-      const mPrice = marketBySymbol[profile.id]?.[marketBySymbol[profile.id].length - 1]?.close ?? p.marketPrice;
+  for (const [sym, p] of Object.entries(portfolio.positions)) {
+    if (p && p.quantity > 0 && (spyCorrs[sym] ?? 0) >= 0.65) {
+      const mSeries = marketBySymbol[sym];
+      const mPrice = mSeries && mSeries.length > 0 ? mSeries[mSeries.length - 1].close : p.marketPrice;
       correlatedOpenValue += p.quantity * mPrice;
     }
   }
@@ -475,15 +514,16 @@ export function markToMarketAndRecord(
   activeSymbol: SymbolId
 ): PortfolioState {
   const nextPositions = { ...portfolio.positions };
-  for (const profile of SYMBOL_LIST) {
-    const pos = nextPositions[profile.id];
-    const candles = marketBySymbol[profile.id];
+  for (const sym of resolveActiveMarketSymbols(marketBySymbol)) {
+    const candles = marketBySymbol[sym];
+    if (!candles || candles.length === 0) continue;
+    const pos = getOrInitPosition(portfolio, sym, candles);
     const latestPrice = candles[candles.length - 1].close;
     const unrealized = pos.quantity > 0 ? (latestPrice - pos.avgEntryPrice) * pos.quantity : 0;
     const unrealizedPct =
       pos.quantity > 0 && pos.avgEntryPrice > 0 ? (latestPrice - pos.avgEntryPrice) / pos.avgEntryPrice : 0;
 
-    nextPositions[profile.id] = {
+    nextPositions[sym] = {
       ...pos,
       marketPrice: latestPrice,
       highWaterPrice:
@@ -508,7 +548,18 @@ export function markToMarketAndRecord(
   const peakEquity = Math.max(portfolio.peakEquity, equity);
   const drawdownPct = peakEquity > 0 ? ((peakEquity - equity) / peakEquity) * 100 : 0;
   const maxDrawdownPct = Math.max(portfolio.maxDrawdownPct, drawdownPct);
-  const activeCandle = marketBySymbol[activeSymbol][marketBySymbol[activeSymbol].length - 1];
+  const activeCandle =
+    marketBySymbol[activeSymbol]?.[marketBySymbol[activeSymbol].length - 1] ??
+    Object.values(marketBySymbol).find((arr) => arr.length > 0)?.slice(-1)[0];
+
+  if (!activeCandle) {
+    return {
+      ...nextPortfolio,
+      peakEquity,
+      maxDrawdownPct,
+    };
+  }
+
   const nextPoint = {
     index: activeCandle.index,
     timestamp: activeCandle.timestamp,
@@ -637,7 +688,7 @@ function advanceAndRecordShadowTrades(
   }
 
   for (const item of evaluated) {
-    const pos = portfolio.positions[item.symbol];
+    const pos = getOrInitPosition(portfolio, item.symbol, item.candles);
     if (pos.quantity > 0) continue;
     const latestBar = item.candles[item.candles.length - 1];
     if (!latestBar.isRegularHours) continue;
@@ -709,13 +760,13 @@ export function flattenPortfolioPositions(
   reason = 'Emergency position reduction: flattening all open long exposure.'
 ): PortfolioState {
   let nextPortfolio = portfolio;
-  for (const profile of SYMBOL_LIST) {
-    const pos = nextPortfolio.positions[profile.id];
-    const candles = marketBySymbol[profile.id];
-    if (pos.quantity > 0 && candles && candles.length > 0) {
+  for (const sym of Object.keys(nextPortfolio.positions)) {
+    const pos = nextPortfolio.positions[sym];
+    const candles = marketBySymbol[sym];
+    if (pos && pos.quantity > 0 && candles && candles.length > 0) {
       nextPortfolio = executeOrder(
         nextPortfolio,
-        profile.id,
+        sym,
         'SELL',
         candles,
         marketBySymbol,
@@ -749,16 +800,33 @@ export function stepAISignals(
   let nextPortfolio = portfolio;
   const decisions = {} as Record<SymbolId, ModelDecision>;
 
+  const activeSymbols = resolveActiveMarketSymbols(marketBySymbol).filter(
+    (sym) => (marketBySymbol[sym]?.length ?? 0) > 0
+  );
+
+  // Ensure new universe additions have initialized position slots
+  let positionsChanged = false;
+  const syncedPositions = { ...nextPortfolio.positions };
+  for (const sym of activeSymbols) {
+    if (!syncedPositions[sym]) {
+      syncedPositions[sym] = getOrInitPosition(nextPortfolio, sym, marketBySymbol[sym]);
+      positionsChanged = true;
+    }
+  }
+  if (positionsChanged) {
+    nextPortfolio = { ...nextPortfolio, positions: syncedPositions };
+  }
+
   // Phase 1: Evaluate all symbols cross-sectionally before allocating capital
   const currentEquity = computeTotalEquity(nextPortfolio, marketBySymbol);
-  const evaluated = SYMBOL_LIST.map((profile) => {
-    const candles = marketBySymbol[profile.id];
+  const evaluated = activeSymbols.map((sym) => {
+    const candles = marketBySymbol[sym];
     const latestBar = candles[candles.length - 1];
-    const pos = nextPortfolio.positions[profile.id];
-    const breadth = computeMarketBreadth(marketBySymbol, profile.id);
+    const pos = getOrInitPosition(nextPortfolio, sym, candles);
+    const breadth = computeMarketBreadth(marketBySymbol, sym);
     const barsHeld = computeBarsHeld(candles, pos);
     let decision = evaluateModel(
-      profile.id,
+      sym,
       candles,
       config,
       nextPortfolio.weights,
@@ -778,7 +846,7 @@ export function stepAISignals(
 
     if (limits.flattenBeforeClose && pos.quantity > 0 && isPreCloseFlattenWindow(latestBar)) {
       decision = {
-        symbol: profile.id,
+        symbol: sym,
         candleIndex: latestBar.index,
         timestamp: latestBar.timestamp,
         action: 'SELL',
@@ -791,8 +859,8 @@ export function stepAISignals(
       };
     }
 
-    decisions[profile.id] = decision;
-    return { symbol: profile.id, candles, decision };
+    decisions[sym] = decision;
+    return { symbol: sym, candles, decision };
   });
 
   if (entriesEnabled) {
@@ -910,27 +978,18 @@ export function stepDeskSleeves(
   ): { totalInvestedRatio: number; symbolStackRatio: Record<SymbolId, number> } => {
     const nextExp = {
       totalInvestedRatio: 0,
-      symbolStackRatio: {
-        NVDA: 0,
-        AAPL: 0,
-        MSFT: 0,
-        SPY: 0,
-        QQQ: 0,
-        TSLA: 0,
-      } as Record<SymbolId, number>,
+      symbolStackRatio: {} as Record<SymbolId, number>,
     };
     for (const strat of STRATEGY_LIST) {
       const pf = currentSleeves[strat.id];
       const eq = Math.max(1, computeTotalEquity(pf, marketBySymbol));
       nextExp.totalInvestedRatio += Math.max(0, eq - pf.cash) / eq;
-      for (const profile of SYMBOL_LIST) {
-        const pos = pf.positions[profile.id];
-        const px =
-          marketBySymbol[profile.id]?.[marketBySymbol[profile.id].length - 1]?.close ??
-          pos.marketPrice;
-        if (pos.quantity > 0) {
-          nextExp.symbolStackRatio[profile.id] += (pos.quantity * px) / eq;
-        }
+      for (const [sym, pos] of Object.entries(pf.positions)) {
+        if (!pos || pos.quantity <= 0) continue;
+        const series = marketBySymbol[sym];
+        const px = series && series.length > 0 ? series[series.length - 1].close : pos.marketPrice;
+        nextExp.symbolStackRatio[sym] =
+          (nextExp.symbolStackRatio[sym] ?? 0) + (pos.quantity * px) / eq;
       }
     }
     return nextExp;
@@ -944,7 +1003,11 @@ export function stepDeskSleeves(
 
   const nextSleeves = { ...sleeves };
   const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
-  const activeSymbol = options?.activeSymbol ?? 'NVDA';
+  const fallbackSymbol = resolveActiveMarketSymbols(marketBySymbol)[0] ?? 'NVDA';
+  const activeSymbol =
+    options?.activeSymbol && (marketBySymbol[options.activeSymbol]?.length ?? 0) > 0
+      ? options.activeSymbol
+      : fallbackSymbol;
 
   // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
   const priorityOrder = getRegimeSleevePriorityOrder(options?.metaAllocator);
@@ -1348,7 +1411,8 @@ export function runWalkForwardMatrix(
   feeBpsOverride?: number,
   customDatasets?: CustomDatasetMap,
   strategyConfigsOverride?: Record<StrategyId, StrategyConfig>,
-  limits: RiskLimits = DEFAULT_RISK_LIMITS
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  universeSymbols?: SymbolId[]
 ): BacktestRow[] {
   const rows: BacktestRow[] = [];
   const seed = 409;
@@ -1356,21 +1420,31 @@ export function runWalkForwardMatrix(
     ? STRATEGY_LIST.map((s) => strategyConfigsOverride[s.id] ?? STRATEGIES[s.id])
     : STRATEGY_LIST;
 
+  const symbols = Array.from(
+    new Set(
+      universeSymbols && universeSymbols.length > 0
+        ? universeSymbols
+        : SYMBOL_LIST.map((p) => p.id)
+    )
+  );
+  // Ensure SPY anchor exists in breadth matrix if calculating SPY beta-residuals
+  const breadthUniverse = symbols.includes('SPY') ? symbols : ['SPY', ...symbols];
+
   const enrichedBySymbol = {} as Record<SymbolId, Candle[]>;
   const fingerprintBySymbol = {} as Record<SymbolId, string>;
 
-  for (const profile of SYMBOL_LIST) {
-    const custom = customDatasets?.[profile.id];
-    const rawCandles = custom ? custom.rawCandles : generateRawSeries(profile.id, bars, seed).rawCandles;
-    enrichedBySymbol[profile.id] = enrichMarketIntelligence(rawCandles);
-    fingerprintBySymbol[profile.id] = custom
+  for (const sym of breadthUniverse) {
+    const custom = customDatasets?.[sym];
+    const rawCandles = custom ? custom.rawCandles : generateRawSeries(sym, bars, seed).rawCandles;
+    enrichedBySymbol[sym] = enrichMarketIntelligence(rawCandles);
+    fingerprintBySymbol[sym] = custom
       ? custom.fingerprint
-      : `sim-15m-${profile.id.toLowerCase()}-${rawCandles.length}b-s${seed}`;
+      : `sim-15m-${sym.toLowerCase()}-${rawCandles.length}b-s${seed}`;
   }
 
-  for (const profile of SYMBOL_LIST) {
-    const candles = enrichedBySymbol[profile.id];
-    const datasetFingerprint = fingerprintBySymbol[profile.id];
+  for (const sym of symbols) {
+    const candles = enrichedBySymbol[sym];
+    const datasetFingerprint = fingerprintBySymbol[sym];
 
     for (const strategy of activeStrategies) {
       const effectiveFeeBps = feeBpsOverride ?? strategy.feeBps;
@@ -1379,7 +1453,7 @@ export function runWalkForwardMatrix(
         feeBps: effectiveFeeBps,
       };
       const sim = simulateSingleSymbolWalkForward({
-        symbol: profile.id,
+        symbol: sym,
         candles,
         strategy: effectiveConfig,
         initialCapital,
@@ -1391,7 +1465,7 @@ export function runWalkForwardMatrix(
           effectiveConfig.useBreadthFilter ||
           effectiveConfig.useBetaResidualSpread ||
           effectiveConfig.useMetaLabeling
-            ? (i) => computeMarketBreadthAtBar(enrichedBySymbol, profile.id, i)
+            ? (i) => computeMarketBreadthAtBar(enrichedBySymbol, sym, i)
             : undefined,
       });
 
@@ -1399,7 +1473,7 @@ export function runWalkForwardMatrix(
         strategyId: effectiveConfig.id,
         strategyVersion: effectiveConfig.version,
         strategyName: effectiveConfig.name,
-        symbol: profile.id,
+        symbol: sym,
         horizonBars: sim.horizonBars,
         inSamplePct,
         feeBps: effectiveFeeBps,
@@ -1442,7 +1516,7 @@ function calcSortinoFromSeries(series: number[]): number {
 
 /**
  * Portfolio-Level Multi-Asset Walk-Forward Backtest:
- * Competes all 6 core US equities & ETFs against ONE shared cash pool
+ * Competes the active multi-sector US equity & ETF universe against ONE shared cash pool
  * under full Risk Gateway constraints (portfolio exposure, single-position cap,
  * SPY-correlation cap, liquidity participation, and frozen OOS Perceptron weights).
  */
@@ -1453,7 +1527,8 @@ export function runPortfolioWalkForward(
   feeBpsOverride?: number,
   customDatasets?: CustomDatasetMap,
   strategyConfigsOverride?: Record<StrategyId, StrategyConfig>,
-  limits: RiskLimits = DEFAULT_RISK_LIMITS
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  universeSymbols?: SymbolId[]
 ): PortfolioBacktestSummary[] {
   const seed = 409;
   const warmup = 25;
@@ -1461,14 +1536,22 @@ export function runPortfolioWalkForward(
     ? STRATEGY_LIST.map((s) => strategyConfigsOverride[s.id] ?? STRATEGIES[s.id])
     : STRATEGY_LIST;
 
+  const symbols = Array.from(
+    new Set(
+      universeSymbols && universeSymbols.length > 0
+        ? universeSymbols
+        : SYMBOL_LIST.map((p) => p.id)
+    )
+  );
+
   const enrichedBySymbol = {} as Record<SymbolId, Candle[]>;
   let minBars = Infinity;
-  for (const profile of SYMBOL_LIST) {
-    const custom = customDatasets?.[profile.id];
-    const rawCandles = custom ? custom.rawCandles : generateRawSeries(profile.id, bars, seed).rawCandles;
-    enrichedBySymbol[profile.id] = enrichMarketIntelligence(rawCandles);
-    if (enrichedBySymbol[profile.id].length < minBars) {
-      minBars = enrichedBySymbol[profile.id].length;
+  for (const sym of symbols) {
+    const custom = customDatasets?.[sym];
+    const rawCandles = custom ? custom.rawCandles : generateRawSeries(sym, bars, seed).rawCandles;
+    enrichedBySymbol[sym] = enrichMarketIntelligence(rawCandles);
+    if (enrichedBySymbol[sym].length < minBars) {
+      minBars = enrichedBySymbol[sym].length;
     }
   }
 
@@ -1509,8 +1592,8 @@ export function runPortfolioWalkForward(
     const effectiveConfig: StrategyConfig = { ...strategy, feeBps: effectiveFeeBps };
 
     const initPrefix = {} as Record<SymbolId, Candle[]>;
-    for (const profile of SYMBOL_LIST) {
-      initPrefix[profile.id] = enrichedBySymbol[profile.id].slice(0, warmup + 1);
+    for (const sym of symbols) {
+      initPrefix[sym] = enrichedBySymbol[sym].slice(0, warmup + 1);
     }
 
     let portfolio = createInitialPortfolio(effectiveConfig.id, initialCapital, initPrefix);
@@ -1518,8 +1601,8 @@ export function runPortfolioWalkForward(
     const oosEquitySeries: number[] = [];
     let oosStartEquity = initialCapital;
 
-    const benchOosReturns = SYMBOL_LIST.map((profile) => {
-      const series = enrichedBySymbol[profile.id];
+    const benchOosReturns = symbols.map((sym) => {
+      const series = enrichedBySymbol[sym];
       const startPx = series[splitIndex].close;
       const endPx = series[effectiveBars - 1].close;
       return ((endPx - startPx) / Math.max(0.01, startPx)) * 100;
@@ -1529,8 +1612,8 @@ export function runPortfolioWalkForward(
 
     for (let i = warmup; i < effectiveBars; i++) {
       const prefixMarket = {} as Record<SymbolId, Candle[]>;
-      for (const profile of SYMBOL_LIST) {
-        prefixMarket[profile.id] = enrichedBySymbol[profile.id].slice(0, i + 1);
+      for (const sym of symbols) {
+        prefixMarket[sym] = enrichedBySymbol[sym].slice(0, i + 1);
       }
       const inOos = i >= splitIndex;
       if (i === splitIndex) {
@@ -1539,11 +1622,11 @@ export function runPortfolioWalkForward(
 
       // Causally update highWaterPrice & markPrice on open positions before evaluating
       const markedPositions = { ...portfolio.positions };
-      for (const profile of SYMBOL_LIST) {
-        const p = markedPositions[profile.id];
-        if (p.quantity > 0) {
-          const px = prefixMarket[profile.id][prefixMarket[profile.id].length - 1].close;
-          markedPositions[profile.id] = {
+      for (const sym of symbols) {
+        const p = markedPositions[sym];
+        if (p && p.quantity > 0) {
+          const px = prefixMarket[sym][prefixMarket[sym].length - 1].close;
+          markedPositions[sym] = {
             ...p,
             marketPrice: px,
             highWaterPrice: Math.max(p.highWaterPrice ?? p.avgEntryPrice, px),
@@ -1600,8 +1683,8 @@ export function runPortfolioWalkForward(
     }
 
     const endMarket = {} as Record<SymbolId, Candle[]>;
-    for (const profile of SYMBOL_LIST) {
-      endMarket[profile.id] = enrichedBySymbol[profile.id].slice(0, effectiveBars);
+    for (const sym of symbols) {
+      endMarket[sym] = enrichedBySymbol[sym].slice(0, effectiveBars);
     }
     const finalEquity = computeTotalEquity(portfolio, endMarket);
     const isEndEquity = isEquitySeries[isEquitySeries.length - 1] ?? initialCapital;

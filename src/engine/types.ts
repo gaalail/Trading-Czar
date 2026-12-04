@@ -1,4 +1,4 @@
-export type SymbolId = 'NVDA' | 'AAPL' | 'MSFT' | 'SPY' | 'QQQ' | 'TSLA';
+export type SymbolId = string;
 
 export type MarketRegime = 'Trend Up' | 'Mean Reverting' | 'High Volatility' | 'Consolidation';
 
@@ -7,7 +7,8 @@ export type ExecutionMode = 'PAPER_ONLY';
 export interface SymbolProfile {
   id: SymbolId;
   name: string;
-  assetClass: 'Equity' | 'Index ETF';
+  assetClass: 'Equity' | 'Index ETF' | 'Sector ETF';
+  sector: string;
   initialPrice: number;
   annualDrift: number;
   baseVolatility: number;
@@ -271,6 +272,7 @@ export interface LiveDeskServerState {
   initialized: boolean;
   active: boolean;
   autoExecuteAI: boolean;
+  activeSymbols?: SymbolId[];
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;

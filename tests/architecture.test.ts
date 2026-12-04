@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   generateRawSeries,
   generateSampleScenarioSeries,
+  normalizeUsTicker,
   parseHistoricalOhlcvCsv,
+  resolveSymbolProfile,
   SYMBOL_LIST,
 } from '../src/engine/data/marketData';
 import { computeMarketBreadth } from '../src/engine/intelligence/breadth';
@@ -160,7 +162,7 @@ describe('Layer Separation & Research Integrity', () => {
     const run1 = runWalkForwardMatrix(100000, 180, 65, 5);
     const run2 = runWalkForwardMatrix(100000, 180, 65, 5);
 
-    expect(run1).toHaveLength(18);
+    expect(run1).toHaveLength(SYMBOL_LIST.length * 3);
     expect(run1[0].datasetFingerprint).toMatch(/^sim-15m-/);
     expect(run1[0].outOfSampleReturnPct).toBe(run2[0].outOfSampleReturnPct);
     expect(run1[0].outOfSampleSharpe).toBe(run2[0].outOfSampleSharpe);
@@ -1112,6 +1114,102 @@ describe('Layer Separation & Research Integrity', () => {
       0
     );
     expect(totalNvdaRatio).toBeLessThanOrEqual(0.35);
+  });
+
+  it('Supports 20+ multi-sector universe, validates custom US tickers, and steps/trades dynamically promoted symbols safely', () => {
+    // 1. Multi-sector core universe coverage (20 US equities & sector/index ETFs)
+    expect(SYMBOL_LIST.length).toBeGreaterThanOrEqual(20);
+    const assetClasses = new Set(SYMBOL_LIST.map((p) => p.assetClass));
+    expect(assetClasses.has('Equity')).toBe(true);
+    expect(assetClasses.has('Index ETF')).toBe(true);
+    expect(assetClasses.has('Sector ETF')).toBe(true);
+    const sectors = new Set(SYMBOL_LIST.map((p) => p.sector));
+    expect(sectors.size).toBeGreaterThanOrEqual(7);
+
+    // 2. Ticker validation & metadata resolution
+    expect(normalizeUsTicker(' pltr ')).toBe('PLTR');
+    expect(normalizeUsTicker('brk.b')).toBeNull();
+    expect(normalizeUsTicker('NVDAW')).toBeNull(); // 5-letter warrant blocked
+    expect(normalizeUsTicker('TOOLONG')).toBeNull();
+    expect(resolveSymbolProfile('PLTR').sector).toBe('AI Software');
+    expect(resolveSymbolProfile('ACME').id).toBe('ACME');
+
+    // 3. Dynamic promotion of PLTR into an already-running desk without undefined crashes
+    const baseMarket = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      const { rawCandles } = generateRawSeries(profile.id, 72, 2026);
+      baseMarket[profile.id] = enrichMarketIntelligence(rawCandles);
+    }
+    const sleeves = {
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, baseMarket),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, baseMarket),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, baseMarket),
+    };
+    const metaAlloc = createInitialMetaAllocator(100000, baseMarket, sleeves, 'NVDA');
+
+    // Inject new external ticker PLTR with a strong regular-hours BUY setup
+    const pltrRaw = generateRawSeries('PLTR', 72, 2026).rawCandles;
+    const pltrEnriched = enrichMarketIntelligence(pltrRaw).map((c, idx, arr) =>
+      idx === arr.length - 1
+        ? {
+            ...c,
+            isRegularHours: true,
+            timestamp: '12-03 10:30',
+            ema9: c.ema21 * 1.03,
+            macdHist: c.atr14 * 2.2,
+            rsi14: 66,
+            zScore20: -1.3,
+            volumeZ: 1.8,
+            er5: 0.85,
+            er20: 0.8,
+            close: c.open * 1.02,
+          }
+        : c
+    );
+    const expandedMarket = { ...baseMarket, PLTR: pltrEnriched };
+
+    // Must step all sleeves, size PLTR cleanly, and track PLTR in desk exposures without missing keys
+    const deskStep = stepDeskSleeves(
+      sleeves,
+      expandedMarket,
+      {
+        'neural-perceptron': {
+          ...STRATEGIES['neural-perceptron'],
+          confidenceThreshold: 0.54,
+          useMetaLabeling: false,
+          useEvKellyGate: false,
+        },
+        'mean-reversion': STRATEGIES['mean-reversion'],
+        'regime-ensemble': STRATEGIES['regime-ensemble'],
+      },
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false },
+      { entriesEnabled: true, activeSymbol: 'PLTR', metaAllocator: metaAlloc }
+    );
+    expect(deskStep.decisionsByStrategy['neural-perceptron'].PLTR).toBeDefined();
+    expect(deskStep.sleeves['neural-perceptron'].positions.PLTR).toBeDefined();
+    expect(Number.isFinite(computeTotalEquity(deskStep.sleeves['neural-perceptron'], expandedMarket))).toBe(true);
+
+    // 4. Custom expanded universe Walk-Forward Lab execution
+    const customSymbols = ['SPY', 'NVDA', 'JPM', 'XOM', 'PLTR'];
+    const customMatrix = runWalkForwardMatrix(100000, 140, 65, 5, undefined, undefined, undefined, customSymbols);
+    expect(customMatrix).toHaveLength(customSymbols.length * 3);
+    expect(customMatrix.some((r) => r.symbol === 'PLTR')).toBe(true);
+
+    const customPortfolioWfo = runPortfolioWalkForward(
+      100000,
+      140,
+      65,
+      5,
+      undefined,
+      undefined,
+      undefined,
+      customSymbols
+    );
+    expect(customPortfolioWfo).toHaveLength(3);
+    for (const summary of customPortfolioWfo) {
+      expect(Number.isFinite(summary.outOfSampleReturnPct)).toBe(true);
+    }
   });
 });
 

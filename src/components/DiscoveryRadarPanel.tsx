@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { HelpCircle, RefreshCw } from 'lucide-react';
+import { HelpCircle, Plus, RefreshCw } from 'lucide-react';
 import type { RankedDiscoveryMover } from '../engine/intelligence/discovery';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
@@ -15,8 +15,12 @@ interface DiscoveryRadarPanelProps {
   error: string | null;
   inspectedSymbol: string | null;
   inspectingLoading: boolean;
+  universeCount?: number;
+  activeSymbols?: string[];
+  promotingSymbol?: string | null;
   onRefresh: () => void;
   onInspectTicker: (mover: RankedDiscoveryMover) => void;
+  onPromoteTicker?: (symbol: string) => void;
 }
 
 function formatCompactVolume(volume: number): string {
@@ -34,25 +38,37 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
   error,
   inspectedSymbol,
   inspectingLoading,
+  universeCount = 20,
+  activeSymbols = [],
+  promotingSymbol = null,
   onRefresh,
   onInspectTicker,
+  onPromoteTicker,
 }) => {
   const [filter, setFilter] = useState<RadarFilter>('passed');
   const [showExplain, setShowExplain] = useState(false);
 
+  const activeSet = useMemo(() => new Set(activeSymbols), [activeSymbols]);
+
   const filteredMovers = useMemo(() => {
+    const externalOnly = movers.filter((m) => !activeSet.has(m.symbol));
     if (filter === 'passed') {
-      return movers.filter((m) => m.passedLiquidityGate);
+      return externalOnly.filter((m) => m.passedLiquidityGate);
     }
     if (filter === 'high-rvol') {
-      return movers.filter((m) => m.passedLiquidityGate && m.rvol >= 1.2);
+      return externalOnly.filter((m) => m.passedLiquidityGate && m.rvol >= 1.2);
     }
-    return movers;
-  }, [movers, filter]);
+    return externalOnly;
+  }, [movers, filter, activeSet]);
+
+  const externalMoversCount = useMemo(
+    () => movers.filter((m) => !activeSet.has(m.symbol)).length,
+    [movers, activeSet]
+  );
 
   const passedCount = useMemo(
-    () => movers.filter((m) => m.passedLiquidityGate).length,
-    [movers]
+    () => movers.filter((m) => !activeSet.has(m.symbol) && m.passedLiquidityGate).length,
+    [movers, activeSet]
   );
 
   return (
@@ -71,12 +87,15 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
             </button>
           </div>
           <SurfaceDescription className="flex flex-wrap items-center gap-2">
-            <span>{sourceSummary || 'External US equities & ETFs outside the 6-ticker core sleeve'}</span>
+            <span>
+              {sourceSummary ||
+                `External US equities & ETFs outside your ${universeCount}-ticker active universe`}
+            </span>
             {fetchedAt && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  {passedCount}/{movers.length} passed liquidity gate
+                  {passedCount}/{externalMoversCount} passed liquidity gate
                 </span>
               </>
             )}
@@ -110,10 +129,11 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
       {showExplain && (
         <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           <strong className="text-slate-900 dark:text-slate-100">How discovery works:</strong>{' '}
-          The server queries market-wide <strong>Top Movers</strong> (% gainers/movers) and{' '}
-          <strong>Most Actives</strong> (highest share volume), strips out your 6 core sleeve tickers,
-          and screens every candidate through a <strong>Liquidity Gate</strong> (price &ge; $10.00 and daily volume &ge; 500K shares)
-          to avoid thin penny stocks. Click <strong>Inspect</strong> on any ticker to preview its 15m chart and AI signal breakdown read-only without affecting your paper sleeves.
+          The scanner queries market-wide <strong>Top Movers</strong> and{' '}
+          <strong>Most Actives</strong> outside your {universeCount}-ticker active universe,
+          then applies a <strong>Liquidity Gate</strong> (price &ge; $10.00 and daily volume &ge; 500K shares).
+          Click <strong>Inspect</strong> to preview its 15m chart and Instant WFO read-only, or click{' '}
+          <strong>Add</strong> to promote any candidate directly into your active desk universe.
         </div>
       )}
 
@@ -163,12 +183,13 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                 <th className="py-2.5 px-4 text-right">Volume</th>
                 <th className="py-2.5 px-4">Liquidity Gate</th>
                 <th className="py-2.5 px-4 text-right">Radar Score</th>
-                <th className="py-2.5 px-4 text-right">Chart</th>
+                <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
               {filteredMovers.map((row) => {
                 const isInspected = inspectedSymbol === row.symbol;
+                const isPromoting = promotingSymbol === row.symbol;
                 return (
                   <tr
                     key={row.symbol}
@@ -229,21 +250,38 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={inspectingLoading && isInspected}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectTicker(row);
-                        }}
-                        className="font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 rounded"
-                      >
-                        {isInspected
-                          ? inspectingLoading
-                            ? 'Loading...'
-                            : 'Inspecting'
-                          : 'Inspect'}
-                      </button>
+                      <div className="inline-flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={inspectingLoading && isInspected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectTicker(row);
+                          }}
+                          className="font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 rounded"
+                        >
+                          {isInspected
+                            ? inspectingLoading
+                              ? 'Loading...'
+                              : 'Inspecting'
+                            : 'Inspect'}
+                        </button>
+                        {onPromoteTicker && (
+                          <button
+                            type="button"
+                            disabled={isPromoting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPromoteTicker(row.symbol);
+                            }}
+                            title={`Promote ${row.symbol} into active trading universe`}
+                            className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 rounded"
+                          >
+                            <Plus className="w-3 h-3" />
+                            {isPromoting ? 'Adding...' : 'Add'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

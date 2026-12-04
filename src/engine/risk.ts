@@ -98,7 +98,15 @@ export function evaluateRiskGate(params: {
     };
   }
 
-  const pos = portfolio.positions[symbol];
+  const pos = portfolio.positions[symbol] ?? {
+    symbol,
+    quantity: 0,
+    avgEntryPrice: 0,
+    marketPrice: price,
+    openedAtIndex: 0,
+    unrealizedPnl: 0,
+    unrealizedPnlPct: 0,
+  };
   const notional = quantity * price;
 
   // Position-Reduction / Exit Authority: closing existing longs is never trapped by BUY entry gates

@@ -9,7 +9,9 @@ import {
   Moon,
   Pause,
   Play,
+  Plus,
   RotateCcw,
+  Search,
   Shield,
   Sliders,
   StepForward,
@@ -37,9 +39,10 @@ import { Switch } from './components/ui/Switch';
 import { parseJsonResponse } from './lib/safeJson';
 import {
   appendRawCandle,
+  CORE_SYMBOL_IDS,
   generateRawSeries,
-  SYMBOL_LIST,
-  SYMBOL_PROFILES,
+  normalizeUsTicker,
+  resolveSymbolProfile,
 } from './engine/data/marketData';
 import { computeMarketBreadth } from './engine/intelligence/breadth';
 import {
@@ -118,15 +121,17 @@ function createWorkspace(
   strategyConfigs: Record<StrategyId, StrategyConfig>,
   limits: RiskLimits,
   warmupSteps = 18,
-  seedSalt = 101
+  seedSalt = 101,
+  symbols: SymbolId[] = CORE_SYMBOL_IDS
 ): MarketWorkspace {
+  const activeSymbols = symbols.length > 0 ? symbols : CORE_SYMBOL_IDS;
   const candlesBySymbol = {} as Record<SymbolId, Candle[]>;
   const seedsBySymbol = {} as Record<SymbolId, number>;
 
-  for (const profile of SYMBOL_LIST) {
-    const { rawCandles, nextSeed } = generateRawSeries(profile.id, 64, seedSalt);
-    candlesBySymbol[profile.id] = enrichMarketIntelligence(rawCandles);
-    seedsBySymbol[profile.id] = nextSeed;
+  for (const symbol of activeSymbols) {
+    const { rawCandles, nextSeed } = generateRawSeries(symbol, 64, seedSalt);
+    candlesBySymbol[symbol] = enrichMarketIntelligence(rawCandles);
+    seedsBySymbol[symbol] = nextSeed;
   }
 
   const sleeves = {} as Record<StrategyId, PortfolioState>;
@@ -137,22 +142,23 @@ function createWorkspace(
     decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
   }
 
-  let metaAllocator = createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, 'NVDA');
+  const anchorSymbol = candlesBySymbol.NVDA ? 'NVDA' : activeSymbols[0];
+  let metaAllocator = createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, anchorSymbol);
 
   for (let step = 0; step < warmupSteps; step++) {
-    for (const profile of SYMBOL_LIST) {
+    for (const symbol of activeSymbols) {
       const next = appendRawCandle(
-        profile.id,
-        candlesBySymbol[profile.id],
-        seedsBySymbol[profile.id]
+        symbol,
+        candlesBySymbol[symbol],
+        seedsBySymbol[symbol]
       );
-      candlesBySymbol[profile.id] = enrichMarketIntelligence(next.rawCandles);
-      seedsBySymbol[profile.id] = next.nextSeed;
+      candlesBySymbol[symbol] = enrichMarketIntelligence(next.rawCandles);
+      seedsBySymbol[symbol] = next.nextSeed;
     }
 
     const deskStep = stepDeskSleeves(sleeves, candlesBySymbol, strategyConfigs, true, limits, {
       entriesEnabled: true,
-      activeSymbol: 'NVDA',
+      activeSymbol: anchorSymbol,
       metaAllocator,
     });
     for (const strat of STRATEGY_LIST) {
@@ -165,11 +171,11 @@ function createWorkspace(
   if (warmupSteps === 0) {
     for (const strat of STRATEGY_LIST) {
       const cfg = strategyConfigs[strat.id];
-      for (const profile of SYMBOL_LIST) {
-        const breadthSnapshot = computeMarketBreadth(candlesBySymbol, profile.id);
-        decisionsByStrategy[strat.id][profile.id] = evaluateModel(
-          profile.id,
-          candlesBySymbol[profile.id],
+      for (const symbol of activeSymbols) {
+        const breadthSnapshot = computeMarketBreadth(candlesBySymbol, symbol);
+        decisionsByStrategy[strat.id][symbol] = evaluateModel(
+          symbol,
+          candlesBySymbol[symbol],
           cfg,
           sleeves[strat.id].weights,
           false,
@@ -232,10 +238,10 @@ export function App() {
     heartbeatAlert: null,
   });
   const [discoveryMovers, setDiscoveryMovers] = useState<RankedDiscoveryMover[]>(() =>
-    rankDiscoveryMovers(buildSimulatedDiscoverySnapshots(101))
+    rankDiscoveryMovers(buildSimulatedDiscoverySnapshots(101, CORE_SYMBOL_IDS))
   );
   const [discoverySourceSummary, setDiscoverySourceSummary] = useState(
-    'Simulated Liquid Watchpool (10 External US Equities & ETFs)'
+    'Simulated Liquid Watchpool (External US Equities & ETFs)'
   );
   const [discoveryFetchedAt, setDiscoveryFetchedAt] = useState<string | null>(null);
   const [discoveryLoading, setDiscoveryLoading] = useState(false);
@@ -246,31 +252,51 @@ export function App() {
     candles: Candle[];
   } | null>(null);
   const [inspectingLoading, setInspectingLoading] = useState(false);
+  const [tickerInput, setTickerInput] = useState('');
+  const [watchlistQuery, setWatchlistQuery] = useState('');
+  const [promotingSymbol, setPromotingSymbol] = useState<string | null>(null);
+  const [universeNotice, setUniverseNotice] = useState<string | null>(null);
+  const [scannerFilter, setScannerFilter] = useState<'all' | 'actionable'>('all');
+
+  const universeSymbols = useMemo(
+    () => Object.keys(workspace.candlesBySymbol),
+    [workspace.candlesBySymbol]
+  );
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
   const scanMarketMovers = useCallback(
-    async (modeOverride?: 'simulated' | 'alpaca', alpacaConfiguredOverride?: boolean) => {
+    async (
+      modeOverride?: 'simulated' | 'alpaca',
+      alpacaConfiguredOverride?: boolean,
+      excludeOverride?: SymbolId[]
+    ) => {
       const targetMode = modeOverride ?? feedMode;
       const canUseAlpaca = alpacaConfiguredOverride ?? alpacaStatus.configured;
+      const activeExclusions = excludeOverride ?? universeSymbols;
       setDiscoveryLoading(true);
       setDiscoveryError(null);
 
       if (targetMode !== 'alpaca' || !canUseAlpaca) {
         const simMovers = rankDiscoveryMovers(
-          buildSimulatedDiscoverySnapshots(resetSalt + Math.floor(Date.now() / 10000))
+          buildSimulatedDiscoverySnapshots(
+            resetSalt + Math.floor(Date.now() / 10000),
+            activeExclusions
+          )
         );
         setDiscoveryMovers(simMovers);
-        setDiscoverySourceSummary('Simulated Liquid Watchpool (10 External US Equities & ETFs)');
+        setDiscoverySourceSummary('Simulated Liquid Watchpool (External US Equities & ETFs)');
         setDiscoveryFetchedAt(new Date().toISOString());
         setDiscoveryLoading(false);
         return;
       }
 
       try {
-        const res = await fetch('/api/alpaca/movers');
+        const res = await fetch(
+          `/api/alpaca/movers?exclude=${encodeURIComponent(activeExclusions.join(','))}`
+        );
         const payload = await parseJsonResponse<{
           movers?: ExternalMoverSnapshot[];
           sourceSummary?: string;
@@ -291,7 +317,7 @@ export function App() {
         setDiscoveryLoading(false);
       }
     },
-    [feedMode, alpacaStatus.configured, resetSalt]
+    [feedMode, alpacaStatus.configured, resetSalt, universeSymbols]
   );
 
   const handleInspectDiscoveredTicker = useCallback(
@@ -358,6 +384,9 @@ export function App() {
       const candles = data.candlesBySymbol;
       const sleeves = data.sleeves;
       const decisions = data.decisionsByStrategy;
+      const availableKeys = Object.keys(candles);
+      const fallbackSym = candles.NVDA ? 'NVDA' : availableKeys[0] ?? 'SPY';
+      setActiveSymbol((curr) => (candles[curr] ? curr : fallbackSym));
       setWorkspace((prev) => ({
         candlesBySymbol: candles,
         seedsBySymbol: prev.seedsBySymbol,
@@ -365,7 +394,7 @@ export function App() {
         decisionsByStrategy: decisions,
         metaAllocator:
           data.metaAllocator ??
-          createInitialMetaAllocator(INITIAL_CAPITAL, candles, sleeves, 'NVDA'),
+          createInitialMetaAllocator(INITIAL_CAPITAL, candles, sleeves, fallbackSym),
       }));
     }
   }, []);
@@ -520,14 +549,14 @@ export function App() {
       const nextCandles = { ...prev.candlesBySymbol };
       const nextSeeds = { ...prev.seedsBySymbol };
 
-      for (const profile of SYMBOL_LIST) {
+      for (const symbol of Object.keys(prev.candlesBySymbol)) {
         const appended = appendRawCandle(
-          profile.id,
-          prev.candlesBySymbol[profile.id],
-          prev.seedsBySymbol[profile.id]
+          symbol,
+          prev.candlesBySymbol[symbol],
+          prev.seedsBySymbol[symbol]
         );
-        nextCandles[profile.id] = enrichMarketIntelligence(appended.rawCandles.slice(-140));
-        nextSeeds[profile.id] = appended.nextSeed;
+        nextCandles[symbol] = enrichMarketIntelligence(appended.rawCandles.slice(-140));
+        nextSeeds[symbol] = appended.nextSeed;
       }
 
       const stepped = stepDeskSleeves(
@@ -583,7 +612,15 @@ export function App() {
     }
     const nextSalt = resetSalt + 37;
     setResetSalt(nextSalt);
-    setWorkspace(createWorkspace(strategyConfigs, riskLimits, 0, nextSalt));
+    setWorkspace((prev) =>
+      createWorkspace(
+        strategyConfigs,
+        riskLimits,
+        0,
+        nextSalt,
+        Object.keys(prev.candlesBySymbol)
+      )
+    );
   }, [feedMode, syncAlpacaLiveWorkspace, resetSalt, strategyConfigs, riskLimits]);
 
   const handleEmergencyFlatten = useCallback(() => {
@@ -594,6 +631,7 @@ export function App() {
     setWorkspace((prev) => {
       const nextSleeves = { ...prev.sleeves };
       const nextDecisions = { ...prev.decisionsByStrategy };
+      const symbols = Object.keys(prev.candlesBySymbol);
       for (const strat of STRATEGY_LIST) {
         const closed = flattenPortfolioPositions(
           prev.sleeves[strat.id],
@@ -605,22 +643,25 @@ export function App() {
         nextSleeves[strat.id] = markToMarketAndRecord(closed, prev.candlesBySymbol, activeSymbol);
         const eq = computeTotalEquity(nextSleeves[strat.id], prev.candlesBySymbol);
         nextDecisions[strat.id] = { ...prev.decisionsByStrategy[strat.id] };
-        for (const profile of SYMBOL_LIST) {
-          const candles = prev.candlesBySymbol[profile.id];
-          const pos = nextSleeves[strat.id].positions[profile.id];
-          nextDecisions[strat.id][profile.id] = evaluateModel(
-            profile.id,
+        for (const symbol of symbols) {
+          const candles = prev.candlesBySymbol[symbol];
+          if (!candles || candles.length === 0) continue;
+          const pos = nextSleeves[strat.id].positions[symbol];
+          const qty = pos?.quantity ?? 0;
+          const unrealizedPct = pos?.unrealizedPnlPct ?? 0;
+          nextDecisions[strat.id][symbol] = evaluateModel(
+            symbol,
             candles,
             strategyConfigs[strat.id],
             nextSleeves[strat.id].weights,
-            pos.quantity > 0,
-            pos.unrealizedPnlPct,
-            computeMarketBreadth(prev.candlesBySymbol, profile.id),
+            qty > 0,
+            unrealizedPct,
+            computeMarketBreadth(prev.candlesBySymbol, symbol),
             {
               metaWeights: nextSleeves[strat.id].metaWeights,
-              barsHeld: computeBarsHeld(candles, pos),
-              highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
-              avgEntryPrice: pos.avgEntryPrice,
+              barsHeld: pos ? computeBarsHeld(candles, pos) : 0,
+              highWaterPrice: pos?.highWaterPrice ?? pos?.avgEntryPrice ?? 0,
+              avgEntryPrice: pos?.avgEntryPrice ?? 0,
               cusumLocked: nextSleeves[strat.id].cusumLocked,
               flattenBeforeClose: riskLimits.flattenBeforeClose,
               assumedEquity: eq,
@@ -638,6 +679,7 @@ export function App() {
 
   const handleToggleFeedMode = useCallback(() => {
     setInspectedTicker(null);
+    setUniverseNotice(null);
     if (feedMode === 'simulated') {
       void syncAlpacaLiveWorkspace(false, false).then((ok) => {
         if (ok) {
@@ -649,10 +691,177 @@ export function App() {
       setIsRunning(false);
       setFeedMode('simulated');
       setAlpacaFeedError(null);
-      setWorkspace(createWorkspace(strategyConfigs, riskLimits, 18, resetSalt));
-      void scanMarketMovers('simulated', false);
+      setWorkspace(createWorkspace(strategyConfigs, riskLimits, 18, resetSalt, CORE_SYMBOL_IDS));
+      setActiveSymbol('NVDA');
+      void scanMarketMovers('simulated', false, CORE_SYMBOL_IDS);
     }
   }, [feedMode, syncAlpacaLiveWorkspace, scanMarketMovers, strategyConfigs, riskLimits, resetSalt]);
+
+  const handlePromoteTicker = useCallback(
+    async (rawTicker: string) => {
+      const symbol = normalizeUsTicker(rawTicker);
+      if (!symbol) {
+        setUniverseNotice('Enter a valid 1-5 letter US equity or ETF ticker (no warrants).');
+        return;
+      }
+      setUniverseNotice(null);
+
+      if (workspace.candlesBySymbol[symbol]) {
+        setInspectedTicker(null);
+        setActiveSymbol(symbol);
+        setTickerInput('');
+        setActiveTab('desk');
+        return;
+      }
+
+      setPromotingSymbol(symbol);
+      try {
+        if (feedMode === 'alpaca') {
+          const ok = await callLiveEndpoint('/api/live/universe/add', 'POST', { symbol });
+          if (ok) {
+            setInspectedTicker(null);
+            setActiveSymbol(symbol);
+            setTickerInput('');
+            setActiveTab('desk');
+            void scanMarketMovers('alpaca', true, [...universeSymbols, symbol]);
+          }
+          return;
+        }
+
+        const { rawCandles, nextSeed } = generateRawSeries(symbol, 82, resetSalt);
+        const enriched = enrichMarketIntelligence(rawCandles);
+        const latestPrice = enriched[enriched.length - 1]?.close ?? 100;
+        const nextExclusions = [...universeSymbols, symbol];
+
+        setWorkspace((prev) => {
+          if (prev.candlesBySymbol[symbol]) return prev;
+          const nextCandles = { ...prev.candlesBySymbol, [symbol]: enriched };
+          const nextSeeds = { ...prev.seedsBySymbol, [symbol]: nextSeed };
+          const nextSleeves = { ...prev.sleeves };
+          const nextDecisions = { ...prev.decisionsByStrategy };
+
+          for (const strat of STRATEGY_LIST) {
+            const pf = prev.sleeves[strat.id];
+            const existingPos = pf.positions[symbol] ?? {
+              symbol,
+              quantity: 0,
+              avgEntryPrice: 0,
+              marketPrice: latestPrice,
+              openedAtIndex: 0,
+              unrealizedPnl: 0,
+              unrealizedPnlPct: 0,
+            };
+            const updatedPf: PortfolioState = {
+              ...pf,
+              positions: {
+                ...pf.positions,
+                [symbol]: existingPos,
+              },
+            };
+            nextSleeves[strat.id] = updatedPf;
+            const eq = computeTotalEquity(updatedPf, nextCandles);
+            nextDecisions[strat.id] = {
+              ...prev.decisionsByStrategy[strat.id],
+              [symbol]: evaluateModel(
+                symbol,
+                enriched,
+                strategyConfigs[strat.id],
+                updatedPf.weights,
+                existingPos.quantity > 0,
+                existingPos.unrealizedPnlPct,
+                computeMarketBreadth(nextCandles, symbol),
+                {
+                  metaWeights: updatedPf.metaWeights,
+                  barsHeld: computeBarsHeld(enriched, existingPos),
+                  highWaterPrice: existingPos.highWaterPrice ?? existingPos.avgEntryPrice,
+                  avgEntryPrice: existingPos.avgEntryPrice,
+                  cusumLocked: updatedPf.cusumLocked,
+                  flattenBeforeClose: riskLimits.flattenBeforeClose,
+                  assumedEquity: eq,
+                }
+              ),
+            };
+          }
+
+          return {
+            ...prev,
+            candlesBySymbol: nextCandles,
+            seedsBySymbol: nextSeeds,
+            sleeves: nextSleeves,
+            decisionsByStrategy: nextDecisions,
+          };
+        });
+
+        setInspectedTicker(null);
+        setActiveSymbol(symbol);
+        setTickerInput('');
+        setActiveTab('desk');
+        setDiscoveryMovers((prev) => prev.filter((m) => !nextExclusions.includes(m.symbol)));
+      } finally {
+        setPromotingSymbol(null);
+      }
+    },
+    [
+      workspace.candlesBySymbol,
+      feedMode,
+      callLiveEndpoint,
+      scanMarketMovers,
+      universeSymbols,
+      resetSalt,
+      strategyConfigs,
+      riskLimits.flattenBeforeClose,
+    ]
+  );
+
+  const handleRemoveTicker = useCallback(
+    async (symbol: SymbolId) => {
+      if (symbol === 'SPY') {
+        setUniverseNotice('SPY cannot be removed because it anchors market beta & residual spreads.');
+        return;
+      }
+      const hasOpen = STRATEGY_LIST.some(
+        (strat) => (workspace.sleeves[strat.id]?.positions?.[symbol]?.quantity ?? 0) > 0
+      );
+      if (hasOpen) {
+        setUniverseNotice(`Close open ${symbol} positions across all sleeves before removing it.`);
+        return;
+      }
+      setUniverseNotice(null);
+
+      if (feedMode === 'alpaca') {
+        const ok = await callLiveEndpoint('/api/live/universe/remove', 'POST', { symbol });
+        if (ok && activeSymbol === symbol) {
+          setActiveSymbol('SPY');
+        }
+        return;
+      }
+
+      setWorkspace((prev) => {
+        const nextCandles = { ...prev.candlesBySymbol };
+        delete nextCandles[symbol];
+        const nextSeeds = { ...prev.seedsBySymbol };
+        delete nextSeeds[symbol];
+        const nextDecisions = { ...prev.decisionsByStrategy };
+        for (const strat of STRATEGY_LIST) {
+          const stratDec = { ...prev.decisionsByStrategy[strat.id] };
+          delete stratDec[symbol];
+          nextDecisions[strat.id] = stratDec;
+        }
+        return {
+          ...prev,
+          candlesBySymbol: nextCandles,
+          seedsBySymbol: nextSeeds,
+          decisionsByStrategy: nextDecisions,
+        };
+      });
+
+      if (activeSymbol === symbol) {
+        const remaining = universeSymbols.filter((s) => s !== symbol);
+        setActiveSymbol(remaining.includes('NVDA') ? 'NVDA' : remaining[0] ?? 'SPY');
+      }
+    },
+    [workspace.sleeves, feedMode, callLiveEndpoint, activeSymbol, universeSymbols]
+  );
 
   const syncLiveConfig = useCallback(
     (payload: {
@@ -684,6 +893,7 @@ export function App() {
     }
     setWorkspace((prev) => {
       const candles = prev.candlesBySymbol[targetSymbol];
+      if (!candles || candles.length === 0) return prev;
       const sleeve = prev.sleeves[activeStrategyId];
       const nextPortfolio = executeOrder(
         sleeve,
@@ -863,7 +1073,7 @@ export function App() {
       id: `exp-port-${Date.now()}-${summary.strategyId}`,
       createdAt: new Date().toISOString(),
       title: `${summary.strategyName} Multi-Asset Portfolio WFO (${summary.horizonBars}b)`,
-      hypothesis: `Testing whether ${summary.strategyName} beats the equal-weight 6-stock benchmark across one shared $100k pool with correlation & exposure caps enforced.`,
+      hypothesis: `Testing whether ${summary.strategyName} beats the equal-weight ${universeSymbols.length}-ticker benchmark across one shared $100k pool with correlation & exposure caps enforced.`,
       limitations: `${summary.inSamplePct}/${100 - summary.inSamplePct} IS/OOS split with frozen OOS weights (${summary.feeBps} bps costs; ${summary.riskBlockedCount} orders blocked by Risk Gateway).`,
       verdict:
         summary.outOfSampleSharpe >= 0.8 && summary.outOfSampleReturnPct > summary.benchmarkOosReturnPct
@@ -904,22 +1114,71 @@ export function App() {
     });
   };
 
-  const activeCandles = workspace.candlesBySymbol[activeSymbol];
-  const latestCandle = activeCandles[activeCandles.length - 1];
-  const activeDecision = workspace.decisionsByStrategy[activeStrategyId][activeSymbol];
-  const activePosition = activePortfolio.positions[activeSymbol];
+  const resolvedActiveSymbol = workspace.candlesBySymbol[activeSymbol]
+    ? activeSymbol
+    : universeSymbols[0] ?? 'SPY';
+  const activeCandles = workspace.candlesBySymbol[resolvedActiveSymbol] ?? [];
+  const latestCandle = activeCandles[activeCandles.length - 1] ?? {
+    index: 0,
+    timestamp: '--',
+    barEpochMs: 0,
+    isRegularHours: false,
+    open: 100,
+    high: 100,
+    low: 100,
+    close: 100,
+    volume: 0,
+    ema9: 100,
+    ema21: 100,
+    rsi14: 50,
+    macdHist: 0,
+    atr14: 1,
+    bbMiddle20: 100,
+    bbUpper20: 102,
+    bbLower20: 98,
+    zScore20: 0,
+    volumeZ: 0,
+    vwap: 100,
+    vwapDistancePct: 0,
+    adx14: 15,
+    plusDi14: 20,
+    minusDi14: 20,
+    er5: 0.4,
+    er20: 0.4,
+    atrPct20Norm: 1,
+    rvol20: 1,
+    sessionWindow: 'Midday Chop' as const,
+    regime: 'Consolidation' as const,
+  };
+  const activeProfile = resolveSymbolProfile(resolvedActiveSymbol);
+  const activeDecision = workspace.decisionsByStrategy[activeStrategyId]?.[resolvedActiveSymbol] ?? {
+    symbol: resolvedActiveSymbol,
+    action: 'HOLD' as const,
+    confidence: 0.5,
+    rationale: 'Evaluating symbol state.',
+    contributions: [],
+  };
+  const activePosition = activePortfolio.positions[resolvedActiveSymbol] ?? {
+    symbol: resolvedActiveSymbol,
+    quantity: 0,
+    avgEntryPrice: 0,
+    marketPrice: latestCandle.close,
+    openedAtIndex: 0,
+    unrealizedPnl: 0,
+    unrealizedPnlPct: 0,
+  };
 
   const isInspectingExternal = inspectedTicker !== null;
-  const displayedSymbol = inspectedTicker ? inspectedTicker.symbol : activeSymbol;
+  const displayedSymbol = inspectedTicker ? inspectedTicker.symbol : resolvedActiveSymbol;
   const displayedTitle = inspectedTicker
     ? `${inspectedTicker.symbol} · ${inspectedTicker.sourceLabel}`
-    : `${activeSymbol} · ${SYMBOL_PROFILES[activeSymbol].name}`;
+    : `${resolvedActiveSymbol} · ${activeProfile.name}`;
   const displayedAssetClass = inspectedTicker
     ? 'Discovery Inspection (Read-Only)'
-    : SYMBOL_PROFILES[activeSymbol].assetClass;
+    : `${activeProfile.assetClass} · ${activeProfile.sector}`;
   const displayedCandles = inspectedTicker ? inspectedTicker.candles : activeCandles;
-  const displayedLatestCandle = displayedCandles[displayedCandles.length - 1];
-  const displayedPrevCandle = displayedCandles[Math.max(0, displayedCandles.length - 2)];
+  const displayedLatestCandle = displayedCandles[displayedCandles.length - 1] ?? latestCandle;
+  const displayedPrevCandle = displayedCandles[Math.max(0, displayedCandles.length - 2)] ?? displayedLatestCandle;
   const priceChange = displayedLatestCandle.close - displayedPrevCandle.close;
   const priceChangePct = (priceChange / Math.max(0.01, displayedPrevCandle.close)) * 100;
 
@@ -960,7 +1219,7 @@ export function App() {
       id: `exp-live-${Date.now()}`,
       createdAt: new Date().toISOString(),
       title: `${cfg.name} Live Multi-Asset Sleeve Snapshot`,
-      hypothesis: `Evaluating live isolated paper sleeve for ${cfg.name} across 6 US equities & ETFs with Risk Gateway limits active.`,
+      hypothesis: `Evaluating live isolated paper sleeve for ${cfg.name} across ${universeSymbols.length} US equities & ETFs with Risk Gateway limits active.`,
       limitations:
         feedMode === 'alpaca'
           ? `Live Alpaca ${alpacaStatus.feed.toUpperCase()} 15m market feed with local paper sleeves; ${curve.length} recorded equity points.`
@@ -1010,8 +1269,8 @@ export function App() {
   );
 
   const breadth = useMemo(
-    () => computeMarketBreadth(workspace.candlesBySymbol, activeSymbol),
-    [workspace.candlesBySymbol, activeSymbol]
+    () => computeMarketBreadth(workspace.candlesBySymbol, resolvedActiveSymbol),
+    [workspace.candlesBySymbol, resolvedActiveSymbol]
   );
 
   const displayedDecision = useMemo(() => {
@@ -1195,106 +1454,194 @@ export function App() {
         })}
       </nav>
 
-      <div className="flex-1 overflow-y-auto p-3">
-        <div className="px-2 pb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-          Market Watchlist
+      <div className="flex-1 overflow-y-auto p-3 flex flex-col min-h-0">
+        <div className="px-2 pb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Market Watchlist
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+            {universeSymbols.length} tracked
+          </span>
         </div>
-        <div className="space-y-1">
-          {SYMBOL_LIST.map((profile) => {
-            const cList = workspace.candlesBySymbol[profile.id];
-            const last = cList[cList.length - 1];
-            const prev = cList[Math.max(0, cList.length - 2)];
-            const pct = ((last.close - prev.close) / prev.close) * 100;
-            const pos = activePortfolio.positions[profile.id];
-            const isSelected = !isInspectingExternal && activeSymbol === profile.id;
 
-            const sparkSlice = cList.slice(-16);
-            let sMin = Infinity;
-            let sMax = -Infinity;
-            for (const c of sparkSlice) {
-              if (c.close < sMin) sMin = c.close;
-              if (c.close > sMax) sMax = c.close;
-            }
-            const sRange = Math.max(0.0001, sMax - sMin);
-            const sparkPoints = sparkSlice
-              .map((c, idx) => {
-                const x = (idx / Math.max(1, sparkSlice.length - 1)) * 42;
-                const y = 16 - ((c.close - sMin) / sRange) * 14;
-                return `${x.toFixed(1)},${y.toFixed(1)}`;
-              })
-              .join(' ');
-            const sparkUp =
-              sparkSlice.length >= 2
-                ? sparkSlice[sparkSlice.length - 1].close >= sparkSlice[0].close
-                : pct >= 0;
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handlePromoteTicker(tickerInput);
+          }}
+          className="px-1 pb-2 flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            value={tickerInput}
+            onChange={(e) => {
+              setTickerInput(e.target.value.toUpperCase());
+              if (universeNotice) setUniverseNotice(null);
+            }}
+            placeholder="Add ticker (e.g. PLTR)"
+            maxLength={6}
+            aria-label="Add US stock or ETF ticker to watchlist"
+            className="flex-1 min-w-0 h-7 px-2 rounded-md text-xs font-mono uppercase bg-slate-50 dark:bg-[#070B12] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:normal-case placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500/50"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={promotingSymbol !== null || tickerInput.trim().length === 0}
+            className="h-7 px-2 text-[11px] shrink-0"
+          >
+            <Plus className="w-3 h-3" />
+            {promotingSymbol ? '...' : 'Add'}
+          </Button>
+        </form>
 
-            return (
-              <button
-                key={profile.id}
-                type="button"
-                onClick={() => {
-                  setInspectedTicker(null);
-                  setActiveSymbol(profile.id);
-                  setActiveTab('desk');
-                  setMobileMenuOpen(false);
-                }}
-                className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-slate-100/90 text-slate-900 ring-1 ring-slate-300/80 dark:bg-sky-500/10 dark:text-slate-100 dark:ring-sky-400/25'
-                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                    <span>{profile.id}</span>
-                    {pos.quantity > 0 && (
-                      <span className="text-[10px] font-mono font-normal text-sky-600 dark:text-sky-400">
-                        · Long
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {profile.name}
-                  </div>
-                </div>
+        {universeSymbols.length > 8 && (
+          <div className="px-1 pb-2 relative">
+            <Search className="w-3 h-3 text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <input
+              type="text"
+              value={watchlistQuery}
+              onChange={(e) => setWatchlistQuery(e.target.value)}
+              placeholder="Filter symbol or sector..."
+              aria-label="Filter tracked watchlist"
+              className="w-full h-7 pl-7 pr-2 rounded-md text-[11px] bg-slate-50/70 dark:bg-[#070B12]/70 border border-slate-200/80 dark:border-slate-800/80 text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500/40"
+            />
+          </div>
+        )}
 
-                <svg
-                  viewBox="0 0 42 18"
-                  aria-hidden="true"
-                  className="w-10 h-4 shrink-0 mx-1.5 overflow-visible"
+        {universeNotice && (
+          <div className="mx-1 mb-2 px-2 py-1.5 rounded text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20">
+            {universeNotice}
+          </div>
+        )}
+
+        <div className="space-y-1 flex-1 overflow-y-auto pr-0.5">
+          {universeSymbols
+            .map((sym) => resolveSymbolProfile(sym))
+            .filter((profile) => {
+              const q = watchlistQuery.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                profile.id.toLowerCase().includes(q) ||
+                profile.name.toLowerCase().includes(q) ||
+                profile.sector.toLowerCase().includes(q)
+              );
+            })
+            .map((profile) => {
+              const cList = workspace.candlesBySymbol[profile.id] ?? [];
+              if (cList.length === 0) return null;
+              const last = cList[cList.length - 1];
+              const prev = cList[Math.max(0, cList.length - 2)];
+              const pct = ((last.close - prev.close) / Math.max(0.01, prev.close)) * 100;
+              const pos = activePortfolio.positions[profile.id];
+              const hasOpenInAnySleeve = STRATEGY_LIST.some(
+                (s) => (workspace.sleeves[s.id]?.positions?.[profile.id]?.quantity ?? 0) > 0
+              );
+              const canRemove = profile.id !== 'SPY' && !hasOpenInAnySleeve;
+              const isSelected = !isInspectingExternal && resolvedActiveSymbol === profile.id;
+
+              const sparkSlice = cList.slice(-16);
+              let sMin = Infinity;
+              let sMax = -Infinity;
+              for (const c of sparkSlice) {
+                if (c.close < sMin) sMin = c.close;
+                if (c.close > sMax) sMax = c.close;
+              }
+              const sRange = Math.max(0.0001, sMax - sMin);
+              const sparkPoints = sparkSlice
+                .map((c, idx) => {
+                  const x = (idx / Math.max(1, sparkSlice.length - 1)) * 42;
+                  const y = 16 - ((c.close - sMin) / sRange) * 14;
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(' ');
+              const sparkUp =
+                sparkSlice.length >= 2
+                  ? sparkSlice[sparkSlice.length - 1].close >= sparkSlice[0].close
+                  : pct >= 0;
+
+              return (
+                <div
+                  key={profile.id}
+                  className={`group flex items-center justify-between px-2.5 py-2 rounded-md text-left transition-colors ${
+                    isSelected
+                      ? 'bg-slate-100/90 text-slate-900 ring-1 ring-slate-300/80 dark:bg-sky-500/10 dark:text-slate-100 dark:ring-sky-400/25'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                  }`}
                 >
-                  <polyline
-                    fill="none"
-                    strokeWidth={1.35}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={sparkPoints}
-                    className={
-                      sparkUp
-                        ? 'stroke-emerald-500/80 dark:stroke-emerald-400/85'
-                        : 'stroke-rose-500/80 dark:stroke-rose-400/85'
-                    }
-                  />
-                </svg>
-
-                <div className="text-right shrink-0">
-                  <div className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100">
-                    ${last.close.toFixed(2)}
-                  </div>
-                  <div
-                    className={`text-[11px] font-mono ${
-                      pct >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedTicker(null);
+                      setActiveSymbol(profile.id);
+                      setActiveTab('desk');
+                      setMobileMenuOpen(false);
+                    }}
+                    className="flex-1 min-w-0 flex items-center justify-between text-left cursor-pointer"
                   >
-                    {pct >= 0 ? '+' : ''}
-                    {pct.toFixed(2)}%
-                  </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <span>{profile.id}</span>
+                        {(pos?.quantity ?? 0) > 0 && (
+                          <span className="text-[10px] font-mono font-normal text-sky-600 dark:text-sky-400">
+                            · Long
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {profile.name}
+                      </div>
+                    </div>
+
+                    <svg
+                      viewBox="0 0 42 18"
+                      aria-hidden="true"
+                      className="w-10 h-4 shrink-0 mx-1.5 overflow-visible"
+                    >
+                      <polyline
+                        fill="none"
+                        strokeWidth={1.35}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={sparkPoints}
+                        className={
+                          sparkUp
+                            ? 'stroke-emerald-500/80 dark:stroke-emerald-400/85'
+                            : 'stroke-rose-500/80 dark:stroke-rose-400/85'
+                        }
+                      />
+                    </svg>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100">
+                        ${last.close.toFixed(2)}
+                      </div>
+                      <div
+                        className={`text-[11px] font-mono ${
+                          pct >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {pct >= 0 ? '+' : ''}
+                        {pct.toFixed(2)}%
+                      </div>
+                    </div>
+                  </button>
+                  {canRemove && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveTicker(profile.id)}
+                      title={`Remove ${profile.id} from active watchlist`}
+                      aria-label={`Remove ${profile.id} from watchlist`}
+                      className="ml-1.5 p-0.5 rounded text-slate-400 opacity-0 group-hover:opacity-100 hover:text-rose-500 focus:opacity-100 transition-opacity cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
-              </button>
-            );
-          })}
+              );
+            })}
         </div>
       </div>
 
@@ -1570,7 +1917,7 @@ export function App() {
               </div>
               {openMetricHelp === 'return' && (
                 <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                  <strong>Alpha vs. Bench</strong> shows how much better (or worse) the AI did than simply buying and holding all 6 stocks equally over the same window.
+                  <strong>Alpha vs. Bench</strong> shows how much better (or worse) the AI did than simply buying and holding the {universeSymbols.length}-ticker active universe equally over the same window.
                 </p>
               )}
             </div>
@@ -1780,7 +2127,7 @@ export function App() {
                             onClick={() => setInspectedTicker(null)}
                             className="text-xs font-medium text-sky-600 dark:text-sky-400 underline underline-offset-4 hover:opacity-80 cursor-pointer"
                           >
-                            Return to {activeSymbol}
+                            Return to {resolvedActiveSymbol}
                           </button>
                         )}
                       </div>
@@ -2003,12 +2350,21 @@ export function App() {
                             </div>
                           </div>
                         )}
-                        <div className="grid grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <Button
+                            variant="positive"
+                            size="md"
+                            disabled={promotingSymbol === displayedSymbol}
+                            onClick={() => void handlePromoteTicker(displayedSymbol)}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            {promotingSymbol === displayedSymbol ? 'Adding...' : 'Add to Desk'}
+                          </Button>
                           <Button variant="primary" size="md" onClick={handleSaveDiscoveryExperiment}>
-                            {discoveryLoggedSymbol === displayedSymbol ? 'Logged Run' : 'Log Discovery Run'}
+                            {discoveryLoggedSymbol === displayedSymbol ? 'Logged Run' : 'Log Run'}
                           </Button>
                           <Button variant="outline" size="md" onClick={() => setInspectedTicker(null)}>
-                            Return to {activeSymbol}
+                            Back to {resolvedActiveSymbol}
                           </Button>
                         </div>
                       </>
@@ -2016,7 +2372,7 @@ export function App() {
                       <>
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-slate-500 dark:text-slate-400">
-                            Current {activeSymbol} Holding
+                            Current {resolvedActiveSymbol} Holding
                           </span>
                           <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
                             {activePosition.quantity > 0
@@ -2029,14 +2385,14 @@ export function App() {
                           <Button
                             variant="positive"
                             size="md"
-                            onClick={() => handleManualOrder('BUY', activeSymbol)}
+                            onClick={() => handleManualOrder('BUY', resolvedActiveSymbol)}
                           >
                             Manual Buy
                           </Button>
                           <Button
                             variant="destructive"
                             size="md"
-                            onClick={() => handleManualOrder('SELL', activeSymbol)}
+                            onClick={() => handleManualOrder('SELL', resolvedActiveSymbol)}
                             disabled={activePosition.quantity <= 0}
                           >
                             Close Position
@@ -2077,7 +2433,7 @@ export function App() {
                         This strategy sleeve is currently 100% cash
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        Start the AI Trader or place a manual buy on {activeSymbol} to open a position.
+                        Start the AI Trader or place a manual buy on {resolvedActiveSymbol} to open a position.
                       </p>
                     </div>
                   ) : (
@@ -2151,17 +2507,28 @@ export function App() {
                       Universe Setup Scanner · {currentStrategyConfig.name}
                     </SurfaceTitle>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Read-only intelligence ranking across the tracked US equity &amp; ETF universe — click any row to inspect on chart
+                      Read-only intelligence ranking across {universeSymbols.length} active US equities &amp; sector ETFs — click any row to inspect on chart
                     </p>
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    Top Setup: {opportunities[0]?.symbol ?? activeSymbol} ({opportunities[0]?.opportunityScore.toFixed(1) ?? '0.0'})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <SegmentedControl<'all' | 'actionable'>
+                      ariaLabel="Filter scanner setups"
+                      value={scannerFilter}
+                      onChange={setScannerFilter}
+                      options={[
+                        { value: 'all', label: `All (${universeSymbols.length})` },
+                        { value: 'actionable', label: 'BUY / SELL' },
+                      ]}
+                    />
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      Top Setup: {opportunities[0]?.symbol ?? resolvedActiveSymbol} ({opportunities[0]?.opportunityScore.toFixed(1) ?? '0.0'})
+                    </span>
+                  </div>
                 </SurfaceHeader>
 
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
                   <table className="w-full text-left border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#0B111D]">
                       <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
                         <th className="py-2.5 px-4">Symbol</th>
                         <th className="py-2.5 px-4 text-right">Last Price</th>
@@ -2175,71 +2542,76 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                      {opportunities.map((row) => {
-                        const isSelected = !isInspectingExternal && row.symbol === activeSymbol;
-                        return (
-                          <tr
-                            key={row.symbol}
-                            onClick={() => {
-                              setInspectedTicker(null);
-                              setActiveSymbol(row.symbol);
-                            }}
-                            className={`cursor-pointer transition-colors ${
-                              isSelected
-                                ? 'bg-sky-500/8 dark:bg-sky-400/10'
-                                : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                              {row.symbol}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                              ${row.price.toFixed(2)}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                              {row.regime}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                              {row.sessionWindow}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                              {row.zScore20 >= 0 ? '+' : ''}
-                              {row.zScore20.toFixed(2)}σ
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                              {row.volumeZ >= 0 ? '+' : ''}
-                              {row.volumeZ.toFixed(2)}σ
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                              {row.atrPct.toFixed(2)}%
-                            </td>
-                            <td
-                              className={`py-2.5 px-4 font-mono font-semibold tabular-nums whitespace-nowrap ${
-                                row.action === 'BUY'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : row.action === 'SELL'
-                                    ? 'text-rose-600 dark:text-rose-400'
-                                    : 'text-slate-500 dark:text-slate-400'
+                      {opportunities
+                        .filter((row) =>
+                          scannerFilter === 'actionable' ? row.action !== 'HOLD' : true
+                        )
+                        .map((row) => {
+                          const isSelected =
+                            !isInspectingExternal && row.symbol === resolvedActiveSymbol;
+                          return (
+                            <tr
+                              key={row.symbol}
+                              onClick={() => {
+                                setInspectedTicker(null);
+                                setActiveSymbol(row.symbol);
+                              }}
+                              className={`cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-sky-500/8 dark:bg-sky-400/10'
+                                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                               }`}
                             >
-                              {row.action} · {(row.confidence * 100).toFixed(0)}%
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                              <div className="inline-flex items-center gap-2 justify-end">
-                                <div className="w-12 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden hidden sm:block">
-                                  <div
-                                    className="h-full bg-sky-500 dark:bg-sky-400 rounded-full"
-                                    style={{
-                                      width: `${Math.max(4, Math.min(100, row.opportunityScore))}%`,
-                                    }}
-                                  />
+                              <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                {row.symbol}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                ${row.price.toFixed(2)}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {row.regime}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                {row.sessionWindow}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.zScore20 >= 0 ? '+' : ''}
+                                {row.zScore20.toFixed(2)}σ
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {row.volumeZ >= 0 ? '+' : ''}
+                                {row.volumeZ.toFixed(2)}σ
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {row.atrPct.toFixed(2)}%
+                              </td>
+                              <td
+                                className={`py-2.5 px-4 font-mono font-semibold tabular-nums whitespace-nowrap ${
+                                  row.action === 'BUY'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : row.action === 'SELL'
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {row.action} · {(row.confidence * 100).toFixed(0)}%
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                                <div className="inline-flex items-center gap-2 justify-end">
+                                  <div className="w-12 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden hidden sm:block">
+                                    <div
+                                      className="h-full bg-sky-500 dark:bg-sky-400 rounded-full"
+                                      style={{
+                                        width: `${Math.max(4, Math.min(100, row.opportunityScore))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                  <span>{row.opportunityScore.toFixed(1)}</span>
                                 </div>
-                                <span>{row.opportunityScore.toFixed(1)}</span>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                              </td>
+                            </tr>
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
@@ -2253,8 +2625,12 @@ export function App() {
                 error={discoveryError}
                 inspectedSymbol={inspectedTicker?.symbol ?? null}
                 inspectingLoading={inspectingLoading}
+                universeCount={universeSymbols.length}
+                activeSymbols={universeSymbols}
+                promotingSymbol={promotingSymbol}
                 onRefresh={() => void scanMarketMovers()}
                 onInspectTicker={(mover) => void handleInspectDiscoveredTicker(mover)}
+                onPromoteTicker={(sym) => void handlePromoteTicker(sym)}
               />
             </>
           )}
@@ -2311,6 +2687,7 @@ export function App() {
             <BacktestMatrixView
               initialCapital={INITIAL_CAPITAL}
               alpacaConfigured={alpacaStatus.configured}
+              activeSymbols={universeSymbols}
               strategyConfigs={strategyConfigs}
               riskLimits={riskLimits}
               onToggleGlobalFilter={handleToggleGlobalFilter}

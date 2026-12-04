@@ -1,4 +1,3 @@
-import { SYMBOL_LIST } from '../data/marketData';
 import type {
   Candle,
   DeskMetaAllocatorState,
@@ -45,8 +44,7 @@ export function detectDeskRegime(marketBySymbol: Record<SymbolId, Candle[]>): De
   let absZSum = 0;
   let aboveEma21 = 0;
 
-  for (const profile of SYMBOL_LIST) {
-    const arr = marketBySymbol[profile.id];
+  for (const arr of Object.values(marketBySymbol)) {
     const bar = arr?.[arr.length - 1];
     if (!bar) continue;
     count += 1;
