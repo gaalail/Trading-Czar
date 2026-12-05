@@ -736,6 +736,12 @@ export function App() {
             }
           );
           if (ok) {
+            const moverPx = discoveryMovers.find((m) => m.symbol === symbol)?.price;
+            if (typeof moverPx === 'number' && moverPx < 10) {
+              setUniverseNotice(
+                `Added ${symbol} ($${moverPx.toFixed(2)}) — sub-$10 micro-cap: wider % swings can stretch ATR stops and skew the equal-weight benchmark.`
+              );
+            }
             setInspectedTicker(null);
             setActiveSymbol(symbol);
             setTickerInput('');
@@ -750,6 +756,11 @@ export function App() {
         const enriched = enrichMarketIntelligence(rawCandles);
         const latestPrice = enriched[enriched.length - 1]?.close ?? 100;
         const nextExclusions = [...universeSymbols, symbol];
+        if (latestPrice < 10) {
+          setUniverseNotice(
+            `Added ${symbol} ($${latestPrice.toFixed(2)}) — sub-$10 micro-cap: wider % swings can stretch ATR stops and skew the equal-weight benchmark.`
+          );
+        }
 
         setWorkspace((prev) => {
           if (prev.candlesBySymbol[symbol]) return prev;
@@ -825,6 +836,7 @@ export function App() {
       feedMode,
       callLiveEndpoint,
       scanMarketMovers,
+      discoveryMovers,
       universeSymbols,
       resetSalt,
       strategyConfigs,
@@ -1606,6 +1618,14 @@ export function App() {
                             · Long
                           </span>
                         )}
+                        {last.close < 10 && (
+                          <span
+                            title="Sub-$10 micro-cap: higher % volatility can skew ATR stops and equal-weight benchmark"
+                            className="text-[10px] font-mono font-normal text-amber-600 dark:text-amber-400"
+                          >
+                            &lt;$10
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {profile.name}
@@ -1958,7 +1978,9 @@ export function App() {
               <div className="mt-1 text-2xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {stats.sharpeSampleReady
                   ? `${stats.sharpeRatio.toFixed(2)} Sharpe`
-                  : `Warming (${stats.sharpeSampleCount}/26b)`}
+                  : stats.sharpeSampleCount < 52
+                    ? `Warming (${stats.sharpeSampleCount}/52b)`
+                    : `Warming (${stats.sharpeActiveBars}/16 act)`}
               </div>
               <div className="mt-1 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {stats.sharpeSampleReady
@@ -1969,7 +1991,7 @@ export function App() {
               </div>
               {openMetricHelp === 'risk' && (
                 <p className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                  <strong>Sharpe</strong> grades return vs. total bumps after at least 26 observed 15m bars (1 full US session) to avoid small-sample inflation. <strong>Sortino</strong> only penalizes losing drops. <strong>Calmar</strong> compares gain to <strong>Max Drawdown</strong>.
+                  <strong>Sharpe</strong> grades return vs. total volatility only after at least 52 observed 15m bars (2 full sessions) and 16 active mark-to-market bars to prevent tiny-sample annualization spikes. <strong>Sortino</strong> only penalizes losing drops. <strong>Calmar</strong> compares gain to <strong>Max Drawdown</strong>.
                 </p>
               )}
             </div>
@@ -2041,7 +2063,9 @@ export function App() {
                         <span>
                           {item.stats.sharpeSampleReady
                             ? `Sharpe ${item.stats.sharpeRatio.toFixed(2)}`
-                            : `Sharpe ${item.stats.sharpeSampleCount}/26b`}{' '}
+                            : item.stats.sharpeSampleCount < 52
+                              ? `Sharpe ${item.stats.sharpeSampleCount}/52b`
+                              : `Sharpe ${item.stats.sharpeActiveBars}/16a`}{' '}
                           · {item.openCount} open · {item.portfolio.trades.length} fills
                         </span>
                       </div>
@@ -2083,7 +2107,9 @@ export function App() {
                     <span className="text-slate-500 dark:text-slate-400">
                       {metaAllocatorStats.sharpeSampleReady
                         ? `Sharpe ${metaAllocatorStats.sharpeRatio.toFixed(2)}`
-                        : `Warming ${metaAllocatorStats.sharpeSampleCount}/26b`}{' '}
+                        : metaAllocatorStats.sharpeSampleCount < 52
+                          ? `Warming ${metaAllocatorStats.sharpeSampleCount}/52b`
+                          : `Warming ${metaAllocatorStats.sharpeActiveBars}/16 act`}{' '}
                       · DD -{workspace.metaAllocator.maxDrawdownPct.toFixed(2)}%
                     </span>
                   </div>

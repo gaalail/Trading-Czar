@@ -1,0 +1,3 @@
+ID,Timestamp,Symbol,Side,Origin,Quantity,FillPrice,Fee,ImpactBps,IEXParticipationPct,RealizedPnL,Confidence,Rationale
+MSFT-139-2,12-04 15:30,MSFT,SELL,AI,77,448.4311,3.45,2.65,0.22%,2.36,99.0%,"Server-side 15:45 ET EOD flatten (12-04 15:45 ET) executed independently of browser session."
+MSFT-139-1,12-04 13:45,MSFT,BUY,AI,77,448.3557,3.45,8.61,4.72%,,66.4%,"Bullish primary (+0.87) & Meta-Labeler (66% pass prob, ER5 100%) approved in Trend Up."

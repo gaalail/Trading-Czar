@@ -1074,7 +1074,7 @@ export function computePortfolioStats(portfolio: PortfolioState, totalEquity: nu
   }
 
   const activeReturnBars = returns.filter((r) => Math.abs(r) > 1e-8).length;
-  const sharpeSampleReady = returns.length >= 26 && activeReturnBars >= 8;
+  const sharpeSampleReady = returns.length >= 52 && activeReturnBars >= 16;
 
   let sharpeRatio = 0;
   let sortinoRatio = 0;
@@ -1083,14 +1083,13 @@ export function computePortfolioStats(portfolio: PortfolioState, totalEquity: nu
     const mean = excess.reduce((s, r) => s + r, 0) / excess.length;
     const variance =
       excess.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, excess.length - 1);
-    const std = Math.sqrt(variance);
-    sharpeRatio = std > 1e-8 ? (mean / std) * Math.sqrt(BARS_PER_YEAR_15M) : 0;
+    const std = Math.max(Math.sqrt(variance), 0.00025);
+    sharpeRatio = (mean / std) * Math.sqrt(BARS_PER_YEAR_15M);
 
     const downsideSq =
       excess.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / Math.max(1, excess.length - 1);
-    const downsideDev = Math.sqrt(downsideSq);
-    sortinoRatio =
-      downsideDev > 1e-8 ? (mean / downsideDev) * Math.sqrt(BARS_PER_YEAR_15M) : sharpeRatio;
+    const downsideDev = Math.max(Math.sqrt(downsideSq), 0.00025);
+    sortinoRatio = (mean / downsideDev) * Math.sqrt(BARS_PER_YEAR_15M);
   }
 
   const totalReturnPct =
@@ -1121,6 +1120,7 @@ export function computePortfolioStats(portfolio: PortfolioState, totalEquity: nu
     sortinoRatio,
     sharpeSampleReady,
     sharpeSampleCount: returns.length,
+    sharpeActiveBars: activeReturnBars,
     calmarRatio,
     closedCount: closedTrades.length,
   };

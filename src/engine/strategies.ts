@@ -295,13 +295,22 @@ export function extractMetaFeatures(
   const er20 = candle.er20 ?? 0.5;
   const atrNorm = candle.atrPct20Norm ?? 1;
   const volatilityPenalty = computeErAtrChopPenalty(er5, er20, atrNorm);
+  const emaSpreadPct = ((candle.ema9 - candle.ema21) / Math.max(0.01, candle.ema21)) * 100;
+  const isBearishTrend = emaSpreadPct < -0.25 && candle.minusDi14 > candle.plusDi14;
+  const corrConfidence = breadth
+    ? clampValue((Math.abs(breadth.corrToSpy) - 0.15) / 0.35, 0, 1)
+    : 1;
 
   return {
     primaryConviction: clampValue((primaryConfidence - 0.5) * 2, 0, 1),
-    trendRegimeFit: clampValue((candle.adx14 - 20) / 15, -1, 1.5),
+    trendRegimeFit: isBearishTrend
+      ? -clampValue((candle.adx14 - 20) / 15, 0, 1.2)
+      : clampValue((candle.adx14 - 20) / 15, -1, 1.5),
     vwapFairness: clampValue(-Math.abs(candle.vwapDistancePct) / 2.5 + 0.4, -1, 0.6),
     breadthAlignment: breadth ? clampValue((breadth.aboveEma21Pct - 50) / 50, -1, 1) : 0,
-    residualSpread: breadth ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.5, 1.5) : 0,
+    residualSpread: breadth
+      ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.5, 1.5) * corrConfidence
+      : 0,
     volatilityPenalty,
   };
 }
@@ -472,18 +481,26 @@ export function evaluateModel(
   // Session, ADX & Breadth interaction multipliers (entry logic only — never impairs protective exits)
   let trendScale = 1;
   let revertScale = 1;
+  let todTrendScale = 1;
+  let todRevertScale = 1;
   let entryThresholdShift = 0;
 
   if (config.useTimeOfDayFilter && !hasOpenPosition) {
     if (current.sessionWindow === 'Open Drive') {
+      todTrendScale = 1.2;
+      todRevertScale = 0.78;
       trendScale *= 1.2;
       revertScale *= 0.78;
       entryThresholdShift -= 0.01;
     } else if (current.sessionWindow === 'Midday Chop') {
+      todTrendScale = 0.68;
+      todRevertScale = 1.18;
       trendScale *= 0.68;
       revertScale *= 1.18;
       entryThresholdShift += 0.04;
     } else if (current.sessionWindow === 'Power Hour') {
+      todTrendScale = 1.15;
+      todRevertScale = 0.95;
       trendScale *= 1.15;
       revertScale *= 0.95;
     }
@@ -491,32 +508,47 @@ export function evaluateModel(
 
   let adxLabel = 'Mixed';
   let adxDelta = 0;
+  const isBearishTrend = emaSpread < -0.25 && current.minusDi14 > current.plusDi14;
   if (config.useAdxRegimeGate && !hasOpenPosition) {
     if (current.adx14 >= 25) {
-      adxLabel = 'Trend';
-      trendScale *= 1.18;
-      revertScale *= 0.78;
-      entryThresholdShift -= 0.01;
-      adxDelta = 0.18;
+      adxLabel = isBearishTrend ? 'Downtrend' : 'Trend';
+      if (config.id === 'mean-reversion') {
+        revertScale *= isBearishTrend ? 0.55 : 0.72;
+        entryThresholdShift += isBearishTrend ? 0.06 : 0.03;
+        adxDelta = isBearishTrend ? -0.55 : -0.22;
+      } else {
+        trendScale *= 1.18;
+        revertScale *= 0.78;
+        if (isBearishTrend) {
+          entryThresholdShift += 0.04;
+          adxDelta = -0.35;
+        } else {
+          entryThresholdShift -= 0.01;
+          adxDelta = 0.18;
+        }
+      }
     } else if (current.adx14 < 18) {
       adxLabel = 'Chop';
       trendScale *= 0.72;
       revertScale *= 1.15;
       entryThresholdShift += 0.02;
-      adxDelta = config.id === 'mean-reversion' ? 0.12 : -0.18;
+      adxDelta = config.id === 'mean-reversion' ? 0.15 : -0.18;
     }
   }
 
   let breadthDelta = 0;
   let corrPenalty = 0;
   if (config.useBreadthFilter && breadth && !hasOpenPosition) {
-    const weakTape = breadth.aboveEma21Pct < 35 && breadth.advancingCount < breadth.decliningCount;
+    const weakTape =
+      breadth.aboveEma21Pct < 35 ||
+      (breadth.aboveEma21Pct < 45 && breadth.advancingCount < breadth.decliningCount) ||
+      breadth.meanRsi14 < 40;
     const strongTape = breadth.aboveEma21Pct >= 65;
 
     if (weakTape) {
       trendScale *= 0.72;
       entryThresholdShift += 0.04;
-      breadthDelta = config.id === 'mean-reversion' ? -0.15 : -0.4;
+      breadthDelta = config.id === 'mean-reversion' ? -0.18 : -0.4;
       if (breadth.corrToSpy >= 0.75) {
         entryThresholdShift += 0.03;
         corrPenalty = -0.35;
@@ -534,28 +566,30 @@ export function evaluateModel(
     const vwapZ = Math.max(-2.5, Math.min(2.5, current.vwapDistancePct / atrPctSafe));
 
     if (config.id === 'mean-reversion') {
-      vwapDelta = -vwapZ * 0.32 * revertScale;
+      vwapDelta = -vwapZ * 0.28 * revertScale;
     } else {
       if (current.vwapDistancePct > 2.2) {
         vwapDelta = -0.3;
       } else if (current.vwapDistancePct >= 0) {
         vwapDelta = 0.22;
-      } else if (current.vwapDistancePct <= -1.5) {
-        vwapDelta = -0.15;
+      } else if (current.vwapDistancePct > -0.6) {
+        vwapDelta = 0.02;
       } else {
-        vwapDelta = 0.05;
+        vwapDelta = clampValue(current.vwapDistancePct * 0.16, -0.28, -0.08);
       }
     }
   }
 
-  // Cross-Asset SPY Beta-Residual Mean Reversion (market-neutral idiosyncratic dislocation)
+  // Cross-Asset SPY Beta-Residual Mean Reversion (gated by actual SPY correlation coupling)
   let residualDelta = 0;
   const residualZ = breadth?.residualZScore20 ?? 0;
   const betaToSpy = breadth?.betaToSpy ?? 1;
+  const corrToSpy = breadth?.corrToSpy ?? 0;
+  const corrConfidence = clampValue((Math.abs(corrToSpy) - 0.15) / 0.35, 0, 1);
   if (config.useBetaResidualSpread && breadth && symbol !== 'SPY' && !hasOpenPosition) {
     const coeff =
       config.id === 'mean-reversion' ? 0.42 : config.id === 'regime-ensemble' ? 0.28 : 0.22;
-    residualDelta = clampValue(-residualZ * coeff * revertScale, -0.85, 0.85);
+    residualDelta = clampValue(-residualZ * coeff * revertScale * corrConfidence, -0.85, 0.85);
   }
 
   let rawScore = 0;
@@ -588,19 +622,44 @@ export function evaluateModel(
       { label: 'Volume Impulse', rawValue: `${current.volumeZ.toFixed(2)}σ`, contribution: cVol },
     ];
   } else if (config.id === 'mean-reversion') {
-    const cZ = -zScore20 * 1.25 * revertScale;
-    const cRsi = rsiCentered * 1.1 * revertScale;
-    const cTrendFilter = -Math.abs(emaSpread) * 0.15 * trendScale;
-    rawScore = cZ + cRsi + cTrendFilter + breadthDelta + corrPenalty + vwapDelta + adxDelta + residualDelta;
+    const zEff = clampValue(-zScore20, -2.5, 2.2);
+    const cZ = zEff * 1.1 * revertScale;
+    const cRsi = rsiCentered * 1.0 * revertScale;
+    const fallingKnife =
+      emaSpread < -0.25 &&
+      (current.adx14 >= 20 || current.regime === 'Trend Down' || (current.er5 ?? 0.5) >= 0.42);
+    const cTrendFilter =
+      emaSpread < 0
+        ? emaSpread * (fallingKnife ? 0.95 : 0.4) * Math.max(0.85, trendScale)
+        : -emaSpread * 0.15 * trendScale;
+    const collinearDipOverlap =
+      zScore20 < -1.5 && current.rsi14 < 38 && current.vwapDistancePct < -0.75
+        ? -clampValue((-zScore20 - 1.5) * 0.3, 0.1, 0.55)
+        : 0;
+    rawScore =
+      cZ +
+      cRsi +
+      cTrendFilter +
+      collinearDipOverlap +
+      breadthDelta +
+      corrPenalty +
+      vwapDelta +
+      adxDelta +
+      residualDelta;
     contributions = [
       { label: '20-Bar Z-Score', rawValue: zScore20.toFixed(2), contribution: cZ },
       { label: 'RSI Reversal', rawValue: current.rsi14.toFixed(1), contribution: cRsi },
-      { label: 'Trend Dampener', rawValue: `${emaSpread.toFixed(2)}%`, contribution: cTrendFilter },
+      {
+        label: fallingKnife ? 'Downtrend Knife Guard' : 'Trend Dampener',
+        rawValue: `${emaSpread.toFixed(2)}%`,
+        contribution: cTrendFilter + collinearDipOverlap,
+      },
     ];
   } else {
     const volRatio = current.atr14 / current.close;
     const isTrending =
       current.regime === 'Trend Up' ||
+      current.regime === 'Trend Down' ||
       (config.useAdxRegimeGate && current.adx14 >= 25) ||
       Math.abs(emaSpread) > 0.65 ||
       volRatio > 0.022;
@@ -640,7 +699,7 @@ export function evaluateModel(
   if (config.useBetaResidualSpread && breadth && symbol !== 'SPY' && !hasOpenPosition) {
     contributions.push({
       label: 'SPY Beta-Residual',
-      rawValue: `β=${betaToSpy.toFixed(2)} (${residualZ >= 0 ? '+' : ''}${residualZ.toFixed(2)}σ)`,
+      rawValue: `β=${betaToSpy.toFixed(2)} (${residualZ >= 0 ? '+' : ''}${residualZ.toFixed(2)}σ · r=${corrToSpy.toFixed(2)})`,
       contribution: residualDelta,
     });
   }
@@ -663,8 +722,8 @@ export function evaluateModel(
   if (config.useTimeOfDayFilter && !hasOpenPosition) {
     contributions.push({
       label: 'Time-of-Day',
-      rawValue: `${current.sessionWindow} (${trendScale.toFixed(2)}x/${revertScale.toFixed(2)}x)`,
-      contribution: (trendScale - revertScale) * 0.3,
+      rawValue: `${current.sessionWindow} (${todTrendScale.toFixed(2)}x/${todRevertScale.toFixed(2)}x)`,
+      contribution: (todTrendScale - todRevertScale) * 0.3,
     });
   }
 

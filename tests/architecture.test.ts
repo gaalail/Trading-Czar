@@ -9,6 +9,7 @@ import {
 } from '../src/engine/data/marketData';
 import { computeMarketBreadth } from '../src/engine/intelligence/breadth';
 import {
+  computeAllocatorStats,
   createInitialMetaAllocator,
   detectDeskRegime,
   stepMetaAllocator,
@@ -1285,6 +1286,107 @@ describe('Layer Separation & Research Integrity', () => {
     expect(ranked[1].symbol).toBe('ORCL');
     expect(ranked[2].symbol).toBe('KNFE');
     expect(ranked[1].discoveryScore).toBeGreaterThan(ranked[2].discoveryScore);
+  });
+
+  it('Distinguishes Trend Down vs Trend Up, blocks falling-knife Mean-Reversion buys, damps uncoupled SPY residuals, and enforces 52-bar/16-active Sharpe floor', () => {
+    // 1. Directional Trend Down vs Trend Up classification in enrichMarketIntelligence
+    const downRaw = Array.from({ length: 45 }, (_, idx) => {
+      const px = 150 * Math.pow(0.994, idx);
+      return {
+        index: idx,
+        timestamp: `12-04 ${String(9 + Math.floor((idx * 15 + 30) / 60)).padStart(2, '0')}:${String((idx * 15 + 30) % 60).padStart(2, '0')}`,
+        isRegularHours: true,
+        open: px * 1.002,
+        high: px * 1.004,
+        low: px * 0.995,
+        close: px,
+        volume: 1_200_000,
+      };
+    });
+    const downEnriched = enrichMarketIntelligence(downRaw);
+    expect(downEnriched[downEnriched.length - 1].regime).toBe('Trend Down');
+
+    // 2. NVDA 12-04 pattern: falling knife (EMA -0.60%, ADX 25.5, minusDi > plusDi, Z -2.97, uncoupled r=-0.01, breadth 27% > EMA21 with 12/10 Adv/Dec)
+    const { rawCandles } = generateRawSeries('NVDA', 64, 1919);
+    const base = enrichMarketIntelligence(rawCandles);
+    const tail = base[base.length - 1];
+    const knifeCandles = [
+      ...base.slice(0, -1),
+      {
+        ...tail,
+        isRegularHours: true,
+        timestamp: '12-04 14:15',
+        regime: 'Trend Down' as const,
+        ema21: 138.0,
+        ema9: 138.0 * (1 - 0.006),
+        close: 136.52,
+        rsi14: 31.1,
+        zScore20: -2.97,
+        vwapDistancePct: -1.44,
+        adx14: 25.5,
+        plusDi14: 14.0,
+        minusDi14: 28.0,
+        er5: 0.42,
+        er20: 0.2,
+      },
+    ];
+    const weakBreadthUncoupled = {
+      advancingCount: 12,
+      decliningCount: 10,
+      aboveEma21Pct: 27,
+      meanRsi14: 44.2,
+      corrToSpy: -0.01,
+      betaToSpy: -0.02,
+      residualZScore20: -2.89,
+      dominantRegime: 'Consolidation',
+    };
+    const mrDecision = evaluateModel(
+      'NVDA',
+      knifeCandles,
+      STRATEGIES['mean-reversion'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      weakBreadthUncoupled
+    );
+    expect(mrDecision.action).toBe('HOLD');
+    const spyResContrib = mrDecision.contributions.find((c) => c.label === 'SPY Beta-Residual');
+    expect(spyResContrib?.contribution).toBe(0);
+    const breadthContrib = mrDecision.contributions.find((c) => c.label === 'Market Breadth');
+    expect(breadthContrib?.contribution).toBeLessThan(0);
+
+    // 3. 52-bar & 16-active-bar Sharpe guard prevents -47.31 spikes on short/flat curves
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      market[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 60, 2121).rawCandles);
+    }
+    const pf = createInitialPortfolio('regime-ensemble', 100000, market);
+    for (let i = 1; i <= 32; i++) {
+      pf.equityCurve.push({
+        index: i,
+        timestamp: `12-04 ${String(9 + Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`,
+        equity: i > 24 ? 100000 - (i - 24) * 23 : 100000,
+        benchmarkEquity: 100000 - i * 110,
+        drawdownPct: 0.19,
+      });
+    }
+    const stats = computePortfolioStats(pf, 99816);
+    expect(stats.sharpeSampleCount).toBe(32);
+    expect(stats.sharpeActiveBars).toBe(8);
+    expect(stats.sharpeSampleReady).toBe(false);
+    expect(stats.sharpeRatio).toBe(0);
+
+    const alloc = createInitialMetaAllocator(100000, market, {
+      'neural-perceptron': pf,
+      'mean-reversion': pf,
+      'regime-ensemble': pf,
+    });
+    alloc.equityCurve = pf.equityCurve;
+    alloc.equity = 99816;
+    const allocStats = computeAllocatorStats(alloc);
+    expect(allocStats.sharpeSampleReady).toBe(false);
+    expect(allocStats.sharpeActiveBars).toBe(8);
+    expect(allocStats.sharpeRatio).toBe(0);
   });
 });
 

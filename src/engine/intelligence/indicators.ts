@@ -31,7 +31,7 @@ function classifyRegime(
     return 'High Volatility';
   }
   if ((adx14 >= 24 && Math.abs(emaSpreadPct) >= 0.3) || Math.abs(emaSpreadPct) >= 0.45) {
-    return 'Trend Up';
+    return emaSpreadPct >= 0 ? 'Trend Up' : 'Trend Down';
   }
   if ((adx14 < 20 && Math.abs(zScore20) >= 1.0) || Math.abs(zScore20) >= 1.1) {
     return 'Mean Reverting';

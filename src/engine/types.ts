@@ -1,6 +1,11 @@
 export type SymbolId = string;
 
-export type MarketRegime = 'Trend Up' | 'Mean Reverting' | 'High Volatility' | 'Consolidation';
+export type MarketRegime =
+  | 'Trend Up'
+  | 'Trend Down'
+  | 'Mean Reverting'
+  | 'High Volatility'
+  | 'Consolidation';
 
 export type ExecutionMode = 'PAPER_ONLY';
 

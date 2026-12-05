@@ -271,15 +271,15 @@ export function computeAllocatorStats(allocator: DeskMetaAllocatorState) {
     }
   }
   const activeReturnBars = returns.filter((r) => Math.abs(r) > 1e-8).length;
-  const sharpeSampleReady = returns.length >= 26 && activeReturnBars >= 8;
+  const sharpeSampleReady = returns.length >= 52 && activeReturnBars >= 16;
   let sharpeRatio = 0;
   if (sharpeSampleReady) {
     const excess = returns.map((r) => r - RF_PER_BAR_15M);
     const mean = excess.reduce((s, r) => s + r, 0) / excess.length;
     const variance =
       excess.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, excess.length - 1);
-    const std = Math.sqrt(variance);
-    sharpeRatio = std > 1e-8 ? (mean / std) * Math.sqrt(BARS_PER_YEAR_15M) : 0;
+    const std = Math.max(Math.sqrt(variance), 0.00025);
+    sharpeRatio = (mean / std) * Math.sqrt(BARS_PER_YEAR_15M);
   }
 
   return {
@@ -289,5 +289,6 @@ export function computeAllocatorStats(allocator: DeskMetaAllocatorState) {
     sharpeRatio,
     sharpeSampleReady,
     sharpeSampleCount: returns.length,
+    sharpeActiveBars: activeReturnBars,
   };
 }
