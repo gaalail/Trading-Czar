@@ -210,6 +210,10 @@ export interface TradeFill {
   realizedPnl: number | null;
   confidence: number | null;
   reason: string;
+  czarFactor?: number;
+  zScore20?: number;
+  volumeZ?: number;
+  regime?: MarketRegime;
 }
 
 export interface RiskLimits {

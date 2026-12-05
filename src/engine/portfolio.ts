@@ -8,7 +8,7 @@ import {
   getRegimeSleevePriorityOrder,
   stepMetaAllocator,
 } from './intelligence/allocator';
-import { enrichMarketIntelligence } from './intelligence/indicators';
+import { computeCzarFactor, enrichMarketIntelligence } from './intelligence/indicators';
 import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
@@ -380,6 +380,11 @@ export function executeOrder(
           : currentPos.entryFeatures,
     };
 
+    const fillCzar =
+      typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
+        ? latest.czarFactor
+        : computeCzarFactor(latest.zScore20, latest.volumeZ, latest.regime);
+
     const fill: TradeFill = {
       id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
       clientOrderId,
@@ -396,6 +401,10 @@ export function executeOrder(
       realizedPnl: null,
       confidence,
       reason,
+      czarFactor: fillCzar,
+      zScore20: Number((Number.isFinite(latest.zScore20) ? latest.zScore20 : 0).toFixed(3)),
+      volumeZ: Number((Number.isFinite(latest.volumeZ) ? latest.volumeZ : 0).toFixed(3)),
+      regime: latest.regime,
     };
 
     return {
@@ -471,6 +480,11 @@ export function executeOrder(
         )
       : portfolio.metaWeights;
 
+  const fillCzar =
+    typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
+      ? latest.czarFactor
+      : computeCzarFactor(latest.zScore20, latest.volumeZ, latest.regime);
+
   const fill: TradeFill = {
     id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
     clientOrderId,
@@ -487,6 +501,10 @@ export function executeOrder(
     realizedPnl: realized,
     confidence,
     reason,
+    czarFactor: fillCzar,
+    zScore20: Number((Number.isFinite(latest.zScore20) ? latest.zScore20 : 0).toFixed(3)),
+    volumeZ: Number((Number.isFinite(latest.volumeZ) ? latest.volumeZ : 0).toFixed(3)),
+    regime: latest.regime,
   };
 
   return {

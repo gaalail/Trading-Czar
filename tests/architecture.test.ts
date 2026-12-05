@@ -1604,5 +1604,43 @@ describe('Layer Separation & Research Integrity', () => {
 
     expect(bullLast.czarFactor!).toBeGreaterThanOrEqual(2.0);
     expect(bearLast.czarFactor!).toBeLessThanOrEqual(-2.0);
+
+    // Zero-volume bars stay finite without NaN poisoning volumeZ or czarFactor
+    const zeroVol = enrichMarketIntelligence(
+      rawCandles.slice(0, 25).map((b) => ({ ...b, volume: 0 }))
+    );
+    for (const zBar of zeroVol) {
+      expect(Number.isFinite(zBar.volumeZ)).toBe(true);
+      expect(Number.isFinite(zBar.czarFactor)).toBe(true);
+    }
+
+    // TradeFill snapshots Czar Factor, ZScore20, VolumeZ, and Regime on fills
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      market[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 60, 1212).rawCandles);
+    }
+    const basePf = createInitialPortfolio('neural-perceptron', 100000, market);
+    const execCfg = {
+      ...STRATEGIES['neural-perceptron'],
+    };
+    const afterBuy = executeOrder(
+      basePf,
+      'NVDA',
+      'BUY',
+      market.NVDA,
+      market,
+      execCfg,
+      'AI',
+      0.8,
+      'Test buy fill telemetry',
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false, maxBarVolumePct: 0.5 }
+    );
+    expect(afterBuy.trades.length).toBeGreaterThan(0);
+    const fill = afterBuy.trades[0];
+    const lastNvda = market.NVDA[market.NVDA.length - 1];
+    expect(fill.czarFactor).toBe(lastNvda.czarFactor);
+    expect(fill.zScore20).toBeCloseTo(lastNvda.zScore20, 3);
+    expect(fill.volumeZ).toBeCloseTo(lastNvda.volumeZ, 3);
+    expect(fill.regime).toBe(lastNvda.regime);
   });
 });

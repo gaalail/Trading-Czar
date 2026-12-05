@@ -203,7 +203,7 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const meanVol = windowSlice.reduce((s, x) => s + x.volume, 0) / windowSlice.length;
     const volVar =
       windowSlice.reduce((s, x) => s + (x.volume - meanVol) ** 2, 0) / windowSlice.length;
-    const volStd = Math.sqrt(volVar) || meanVol * 0.15;
+    const volStd = Math.max(Math.sqrt(volVar), meanVol * 0.15, 1);
     const volumeZ = (c.volume - meanVol) / volStd;
     const rvol20 =
       meanVol > 0 ? Number(Math.max(0.1, Math.min(8, c.volume / meanVol)).toFixed(3)) : 1;
@@ -304,7 +304,9 @@ export function computeCzarFactor(
   volumeZ: number,
   regime: MarketRegime
 ): number {
+  const safeZ = Number.isFinite(zScore20) ? zScore20 : 0;
+  const safeVolZ = Number.isFinite(volumeZ) ? volumeZ : 0;
   const normalizer = getRegimeNormalizer(regime);
-  const value = ((1 + zScore20) * (1 + volumeZ)) / normalizer;
+  const value = ((1 + safeZ) * (1 + safeVolZ)) / normalizer;
   return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
 }

@@ -46,6 +46,10 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'IEXParticipationPct',
       'RealizedPnL',
       'Confidence',
+      'CzarFactor',
+      'ZScore20',
+      'VolumeZ',
+      'Regime',
       'Rationale',
     ];
     const rows = filtered.map((t) => [
@@ -61,6 +65,10 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       t.iexParticipationPct !== undefined ? `${t.iexParticipationPct.toFixed(2)}%` : '',
       t.realizedPnl !== null ? t.realizedPnl.toFixed(2) : '',
       t.confidence !== null ? `${(t.confidence * 100).toFixed(1)}%` : '',
+      typeof t.czarFactor === 'number' ? t.czarFactor.toFixed(3) : '',
+      typeof t.zScore20 === 'number' ? t.zScore20.toFixed(3) : '',
+      typeof t.volumeZ === 'number' ? t.volumeZ.toFixed(3) : '',
+      t.regime ?? '',
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -155,6 +163,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                 <th className="py-2.5 px-4 text-right">Fill Price</th>
                 <th className="py-2.5 px-4 text-right">Fee</th>
                 <th className="py-2.5 px-4 text-right">Impact (IEX Proxy)</th>
+                <th className="py-2.5 px-4 text-right">Czar Factor</th>
                 <th className="py-2.5 px-4 text-right">Realized P&amp;L</th>
                 <th className="py-2.5 px-4">Decision Rationale</th>
               </tr>
@@ -200,6 +209,26 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                         ({t.iexParticipationPct.toFixed(1)}% IEX)
                       </span>
                     )}
+                  </td>
+                  <td
+                    className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
+                      typeof t.czarFactor !== 'number'
+                        ? 'text-slate-400'
+                        : t.czarFactor >= 2.0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : t.czarFactor <= -2.0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                    title={
+                      typeof t.zScore20 === 'number' && typeof t.volumeZ === 'number'
+                        ? `Z=${t.zScore20.toFixed(2)} · VolZ=${t.volumeZ.toFixed(2)} · ${t.regime ?? ''}`
+                        : undefined
+                    }
+                  >
+                    {typeof t.czarFactor === 'number'
+                      ? `${t.czarFactor >= 0 ? '+' : ''}${t.czarFactor.toFixed(2)}`
+                      : '—'}
                   </td>
                   <td
                     className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${

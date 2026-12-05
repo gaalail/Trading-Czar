@@ -720,7 +720,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y={czarTop + 11}
                 className="fill-slate-400 dark:fill-slate-500 font-mono text-[9.5px] uppercase tracking-wider"
               >
-                Czar Factor · (1+Z)(1+Vol) / Regime
+                {`Czar Factor · Z ${activeCandle.zScore20 >= 0 ? '+' : ''}${activeCandle.zScore20.toFixed(2)} · Vol ${activeCandle.volumeZ >= 0 ? '+' : ''}${activeCandle.volumeZ.toFixed(2)} · ${activeCandle.regime}`}
               </text>
               <text
                 x={width - padRight + 8}
