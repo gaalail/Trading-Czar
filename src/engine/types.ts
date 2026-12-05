@@ -62,7 +62,6 @@ export interface Candle extends RawCandle {
   vwapReclaim?: boolean;
   liquiditySweepReclaim?: boolean;
   czarFactor?: number;
-  czarAnchor?: number;
 }
 
 export type StrategyId = 'neural-perceptron' | 'mean-reversion' | 'regime-ensemble';

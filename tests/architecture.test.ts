@@ -21,7 +21,11 @@ import {
   computeSessionNormalizedRvol,
   rankDiscoveryMovers,
 } from '../src/engine/intelligence/discovery';
-import { enrichMarketIntelligence } from '../src/engine/intelligence/indicators';
+import {
+  computeCzarFactor,
+  enrichMarketIntelligence,
+  getRegimeNormalizer,
+} from '../src/engine/intelligence/indicators';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
 import {
   computePortfolioStats,
@@ -1542,61 +1546,63 @@ describe('Layer Separation & Research Integrity', () => {
     expect(pfScaledDown.positions.NVDA.quantity).toBeLessThan(pfFull.positions.NVDA.quantity);
   });
 
-  it('computes strictly causal bounded Czar Factor and adaptive anchor spine across regimes', () => {
+  it('computes strictly causal Czar Factor as (1 + Z) * (1 + VolumeZ) normalized by market regime', () => {
     const { rawCandles } = generateRawSeries('NVDA', 72, 9191);
     const full = enrichMarketIntelligence(rawCandles);
     const prefix = enrichMarketIntelligence(rawCandles.slice(0, 40));
 
     // Strict causal invariance: bar 39 must not change when future bars 40..71 exist
     expect(prefix[39].czarFactor).toBe(full[39].czarFactor);
-    expect(prefix[39].czarAnchor).toBe(full[39].czarAnchor);
 
-    // Every candle stays bounded in [-100, +100] and czarAnchor sits between vwap and ema21
+    // Every candle matches ((1 + zScore20) * (1 + volumeZ)) / getRegimeNormalizer(regime)
     for (const c of full) {
       expect(typeof c.czarFactor).toBe('number');
-      expect(c.czarFactor!).toBeGreaterThanOrEqual(-100);
-      expect(c.czarFactor!).toBeLessThanOrEqual(100);
-      const lo = Math.min(c.vwap, c.ema21) - 0.001;
-      const hi = Math.max(c.vwap, c.ema21) + 0.001;
-      expect(c.czarAnchor!).toBeGreaterThanOrEqual(lo);
-      expect(c.czarAnchor!).toBeLessThanOrEqual(hi);
+      const expected = computeCzarFactor(c.zScore20, c.volumeZ, c.regime);
+      expect(c.czarFactor).toBe(expected);
+      expect(c.czarFactor).toBeCloseTo(
+        ((1 + c.zScore20) * (1 + c.volumeZ)) / getRegimeNormalizer(c.regime),
+        2
+      );
     }
 
-    // Construct an accumulation sweep reclaim bar vs a weak-close distribution bar on the same history
-    const baseTail = rawCandles[rawCandles.length - 1];
-    const sweepRaw = [
-      ...rawCandles.slice(0, -1),
-      {
-        ...baseTail,
-        open: baseTail.close * 0.992,
-        low: baseTail.close * 0.975,
-        high: baseTail.close * 1.006,
-        close: baseTail.close * 1.005,
-        volume: baseTail.volume * 2.1,
-      },
-    ];
-    const distRaw = [
-      ...rawCandles.slice(0, -1),
-      {
-        ...baseTail,
-        open: baseTail.close * 1.004,
-        high: baseTail.close * 1.008,
-        low: baseTail.close * 0.974,
-        close: baseTail.close * 0.975,
-        volume: baseTail.volume * 2.1,
-      },
-    ];
-    const sweepEnriched = enrichMarketIntelligence(sweepRaw);
-    const distEnriched = enrichMarketIntelligence(distRaw);
-    const sweepLast = sweepEnriched[sweepEnriched.length - 1];
-    const distLast = distEnriched[distEnriched.length - 1];
+    // Regime normalization: Consolidation amplifies vs Mean Reverting, High Volatility damps
+    const bullConsol = computeCzarFactor(1.6, 1.5, 'Consolidation');
+    const bullMr = computeCzarFactor(1.6, 1.5, 'Mean Reverting');
+    const bullHighVol = computeCzarFactor(1.6, 1.5, 'High Volatility');
+    expect(bullConsol).toBeGreaterThan(bullMr);
+    expect(bullMr).toBeGreaterThan(bullHighVol);
 
-    expect(sweepLast.czarFactor!).toBeGreaterThan(20);
-    expect(distLast.czarFactor!).toBeLessThan(-20);
-    expect(sweepLast.czarFactor!).toBeGreaterThan(distLast.czarFactor!);
+    // High-conviction upside breakout vs downside breakdown on identical history
+    const tailSlice = rawCandles.slice(-20, -1);
+    const mean20 = tailSlice.reduce((s, x) => s + x.close, 0) / tailSlice.length;
+    const maxVol20 = Math.max(...tailSlice.map((x) => x.volume));
+    const baseTail = rawCandles[rawCandles.length - 1];
+    const bullRaw = [
+      ...rawCandles.slice(0, -1),
+      {
+        ...baseTail,
+        open: mean20 * 1.005,
+        low: mean20 * 1.0,
+        high: mean20 * 1.12,
+        close: mean20 * 1.11,
+        volume: maxVol20 * 3.5,
+      },
+    ];
+    const bearRaw = [
+      ...rawCandles.slice(0, -1),
+      {
+        ...baseTail,
+        open: mean20 * 0.99,
+        high: mean20 * 0.995,
+        low: mean20 * 0.87,
+        close: mean20 * 0.88,
+        volume: maxVol20 * 3.5,
+      },
+    ];
+    const bullLast = enrichMarketIntelligence(bullRaw).slice(-1)[0];
+    const bearLast = enrichMarketIntelligence(bearRaw).slice(-1)[0];
+
+    expect(bullLast.czarFactor!).toBeGreaterThanOrEqual(2.0);
+    expect(bearLast.czarFactor!).toBeLessThanOrEqual(-2.0);
   });
 });
-
-
-
-

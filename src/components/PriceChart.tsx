@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { Candle, TradeFill } from '../engine/types';
+import { computeCzarFactor } from '../engine/intelligence/indicators';
 import { cn } from '../lib/utils';
 
 interface PriceChartProps {
@@ -8,33 +9,24 @@ interface PriceChartProps {
   symbol: string;
 }
 
+const CZAR_BULL_INFLECTION = 2.0;
+const CZAR_BEAR_INFLECTION = -2.0;
+
 function resolveCzarFactor(c: Candle): number {
-  if (typeof c.czarFactor === 'number' && Number.isFinite(c.czarFactor)) {
-    return c.czarFactor;
-  }
-  const hl = c.high - c.low;
-  const clv = hl > 1e-6 ? ((c.close - c.low) - (c.high - c.close)) / hl : 0;
-  const emaSpread = ((c.ema9 - c.ema21) / Math.max(0.01, c.ema21)) * 100;
-  const raw = Math.tanh(emaSpread / 0.9) * 0.45 + clv * 0.35 + Math.tanh(c.vwapDistancePct / 1.5) * 0.2;
-  return Number((Math.tanh(raw * 1.35) * 100).toFixed(1));
+  const z = Number.isFinite(c.zScore20) ? c.zScore20 : 0;
+  const volZ = Number.isFinite(c.volumeZ) ? c.volumeZ : 0;
+  return computeCzarFactor(z, volZ, c.regime);
 }
 
-function resolveCzarAnchor(c: Candle): number {
-  if (typeof c.czarAnchor === 'number' && Number.isFinite(c.czarAnchor)) {
-    return c.czarAnchor;
+function describeCzarState(score: number): { label: string; tone: string } {
+  if (score >= CZAR_BULL_INFLECTION) {
+    return { label: 'Bull Inflection', tone: 'text-emerald-600 dark:text-emerald-400' };
   }
-  return Number((c.vwap * 0.55 + c.ema21 * 0.45).toFixed(4));
-}
-
-function describeCzarRegime(score: number, atrNorm = 1): { label: string; tone: string } {
-  if (score >= 30) {
-    return { label: 'Accum', tone: 'text-emerald-600 dark:text-emerald-400' };
+  if (score <= CZAR_BEAR_INFLECTION) {
+    return { label: 'Bear Inflection', tone: 'text-rose-600 dark:text-rose-400' };
   }
-  if (score <= -30) {
-    return { label: 'Dist', tone: 'text-rose-600 dark:text-rose-400' };
-  }
-  if (atrNorm < 0.85) {
-    return { label: 'Coiled', tone: 'text-amber-600 dark:text-amber-400' };
+  if (score >= 1.0) {
+    return { label: 'Positive', tone: 'text-amber-600 dark:text-amber-400' };
   }
   return { label: 'Neutral', tone: 'text-slate-600 dark:text-slate-300' };
 }
@@ -87,24 +79,36 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
         if (c.vwap < min) min = c.vwap;
         if (c.vwap > max) max = c.vwap;
       }
-      if (showCzar) {
-        const anchor = resolveCzarAnchor(c);
-        if (anchor < min) min = anchor;
-        if (anchor > max) max = anchor;
-      }
       if (c.volume > mVol) mVol = c.volume;
     }
     const pad = (max - min) * 0.08 || 1;
     return { minPrice: min - pad, maxPrice: max + pad, maxVol: mVol };
-  }, [visibleCandles, showEma, showBands, showVwap, showCzar]);
+  }, [visibleCandles, showEma, showBands, showVwap]);
+
+  const { czarScores, czarMin, czarMax } = useMemo(() => {
+    const scores = visibleCandles.map((c) => resolveCzarFactor(c));
+    let min = -2.5;
+    let max = 3.5;
+    for (const s of scores) {
+      if (s < min) min = s;
+      if (s > max) max = s;
+    }
+    const span = Math.max(2, max - min);
+    const pad = span * 0.12;
+    return {
+      czarScores: scores,
+      czarMin: min - pad,
+      czarMax: max + pad,
+    };
+  }, [visibleCandles]);
 
   const width = 920;
-  const height = showCzar ? 412 : 344;
+  const height = showCzar ? 424 : 344;
   const padLeft = 16;
   const padRight = 72;
   const padTop = 18;
   const padBottom = 26;
-  const czarStripH = showCzar ? 62 : 0;
+  const czarStripH = showCzar ? 74 : 0;
   const czarGap = showCzar ? 14 : 0;
   const chartW = width - padLeft - padRight;
   const chartH = height - padTop - padBottom - czarStripH - czarGap;
@@ -118,9 +122,9 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   };
 
   const yForCzar = (score: number) => {
-    const clamped = Math.max(-100, Math.min(100, score));
-    const ratio = (clamped + 100) / 200;
-    return czarBottom - ratio * czarStripH;
+    const ratio = (score - czarMin) / Math.max(0.001, czarMax - czarMin);
+    const clamped = Math.max(0, Math.min(1, ratio));
+    return czarBottom - clamped * czarStripH;
   };
 
   const stepX = chartW / Math.max(1, visibleCandles.length);
@@ -172,46 +176,54 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
     return `${topPts.join(' ')} ${botPts.join(' ')} Z`;
   }, [visibleCandles, stepX, minPrice, maxPrice, chartH]);
 
-  const { czarLinePath, czarAreaPath, czarSegments } = useMemo(() => {
+  const { czarLinePath, czarAreaPath, inflectionMarkers } = useMemo(() => {
     if (!showCzar || visibleCandles.length === 0) {
-      return { czarLinePath: '', czarAreaPath: '', czarSegments: [] as Array<{ d: string; score: number }> };
+      return {
+        czarLinePath: '',
+        czarAreaPath: '',
+        inflectionMarkers: [] as Array<{ x: number; y: number; kind: 'bull' | 'bear' }>,
+      };
     }
     const zeroY = yForCzar(0);
-    const pts = visibleCandles.map((c, idx) => {
-      const score = resolveCzarFactor(c);
-      const anchor = resolveCzarAnchor(c);
-      return {
-        x: padLeft + idx * stepX + stepX / 2,
-        yCzar: yForCzar(score),
-        yAnchor: yForPrice(anchor),
-        score,
-      };
-    });
+    const pts = czarScores.map((score, idx) => ({
+      x: padLeft + idx * stepX + stepX / 2,
+      y: yForCzar(score),
+      score,
+    }));
 
     const line = pts
-      .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.yCzar.toFixed(1)}`)
+      .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
       .join(' ');
     const area =
       pts.length >= 2
         ? `${line} L${pts[pts.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroY.toFixed(1)} Z`
         : '';
 
-    const segs: Array<{ d: string; score: number }> = [];
+    const markers: Array<{ x: number; y: number; kind: 'bull' | 'bear' }> = [];
     for (let i = 1; i < pts.length; i++) {
-      segs.push({
-        d: `M${pts[i - 1].x.toFixed(1)},${pts[i - 1].yAnchor.toFixed(1)} L${pts[i].x.toFixed(1)},${pts[i].yAnchor.toFixed(1)}`,
-        score: pts[i].score,
-      });
+      const prev = pts[i - 1].score;
+      const curr = pts[i].score;
+      const next = i + 1 < pts.length ? pts[i + 1].score : curr;
+      const bullCross = curr >= CZAR_BULL_INFLECTION && prev < CZAR_BULL_INFLECTION;
+      const bearCross = curr <= CZAR_BEAR_INFLECTION && prev > CZAR_BEAR_INFLECTION;
+      const bullPeak = curr >= CZAR_BULL_INFLECTION && curr > prev && curr >= next;
+      const bearTrough = curr <= CZAR_BEAR_INFLECTION && curr < prev && curr <= next;
+      if (bullCross || bullPeak) {
+        markers.push({ x: pts[i].x, y: pts[i].y, kind: 'bull' });
+      } else if (bearCross || bearTrough) {
+        markers.push({ x: pts[i].x, y: pts[i].y, kind: 'bear' });
+      }
     }
 
-    return { czarLinePath: line, czarAreaPath: area, czarSegments: segs };
-  }, [showCzar, visibleCandles, stepX, minPrice, maxPrice, chartH, czarTop, czarStripH]);
+    return { czarLinePath: line, czarAreaPath: area, inflectionMarkers: markers };
+  }, [showCzar, visibleCandles.length, czarScores, czarMin, czarMax, stepX, czarTop, czarStripH]);
 
   const latestCandle = visibleCandles[visibleCandles.length - 1];
-  const activeCandle =
+  const activeIndex =
     hoverIndex !== null && visibleCandles[hoverIndex]
-      ? visibleCandles[hoverIndex]
-      : latestCandle;
+      ? hoverIndex
+      : Math.max(0, visibleCandles.length - 1);
+  const activeCandle = visibleCandles[activeIndex];
 
   const hoverCx =
     hoverIndex !== null && visibleCandles[hoverIndex]
@@ -242,15 +254,15 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
     );
   }
 
-  const activeCzarScore = resolveCzarFactor(activeCandle);
-  const activeCzarState = describeCzarRegime(activeCzarScore, activeCandle.atrPct20Norm ?? 1);
+  const activeCzarScore = czarScores[activeIndex] ?? resolveCzarFactor(activeCandle);
+  const activeCzarState = describeCzarState(activeCzarScore);
   const hoverCzarY =
-    hoverIndex !== null && visibleCandles[hoverIndex]
-      ? yForCzar(resolveCzarFactor(visibleCandles[hoverIndex]))
+    hoverIndex !== null && czarScores[hoverIndex] !== undefined
+      ? yForCzar(czarScores[hoverIndex])
       : null;
   const czarZeroY = yForCzar(0);
-  const czarUpperGateY = yForCzar(30);
-  const czarLowerGateY = yForCzar(-30);
+  const czarUpperGateY = yForCzar(CZAR_BULL_INFLECTION);
+  const czarLowerGateY = yForCzar(CZAR_BEAR_INFLECTION);
 
   return (
     <div className="flex flex-col">
@@ -293,7 +305,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
           </span>
           <span className={cn('font-semibold', activeCzarState.tone)}>
             Czar {activeCzarScore >= 0 ? '+' : ''}
-            {activeCzarScore.toFixed(0)} ({activeCzarState.label})
+            {activeCzarScore.toFixed(2)} ({activeCzarState.label})
           </span>
         </div>
 
@@ -344,7 +356,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             type="button"
             aria-pressed={showCzar}
             onClick={() => setShowCzar((v) => !v)}
-            title="Czar Factor: causal composite of ER efficiency, RVOL-weighted CLV bar absorption, sweep/VWAP reclaims, volatility compression, and adaptive fair-value spine"
+            title="Czar Factor: ((1 + Bollinger Z-Score) × (1 + Volume Impulse)) normalized by current market regime"
             className={cn(
               'px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
               showCzar
@@ -362,7 +374,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
           viewBox={`0 0 ${width} ${height}`}
           className={cn(
             'w-full select-none',
-            showCzar ? 'h-[350px] sm:h-[412px]' : 'h-[300px] sm:h-[344px]'
+            showCzar ? 'h-[362px] sm:h-[424px]' : 'h-[300px] sm:h-[344px]'
           )}
           onMouseLeave={() => setHoverIndex(null)}
         >
@@ -524,24 +536,6 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             />
           )}
 
-          {showCzar &&
-            czarSegments.map((seg, idx) => (
-              <path
-                key={`czar-seg-${idx}`}
-                d={seg.d}
-                fill="none"
-                strokeWidth={2.0}
-                strokeLinecap="round"
-                className={
-                  seg.score >= 30
-                    ? 'stroke-emerald-500/80 dark:stroke-emerald-400/85'
-                    : seg.score <= -30
-                      ? 'stroke-rose-500/80 dark:stroke-rose-400/85'
-                      : 'stroke-amber-500/75 dark:stroke-amber-400/75'
-                }
-              />
-            ))}
-
           {hoverCx !== null && hoverCy !== null && (
             <g className="pointer-events-none">
               <line
@@ -576,8 +570,6 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
             const candleTrades =
               tradesByTimestamp.get(c.timestamp) ?? tradesByCandleIndex.get(c.index);
-            const showSweepDiamond = showCzar && c.liquiditySweepReclaim;
-            const showVwapDiamond = showCzar && !c.liquiditySweepReclaim && c.vwapReclaim;
 
             return (
               <g key={`${c.timestamp}-${c.index}`}>
@@ -605,19 +597,6 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                       : 'fill-rose-600 dark:fill-rose-400'
                   }
                 />
-
-                {showSweepDiamond && (
-                  <polygon
-                    points={`${cx},${yLow + 4} ${cx - 3.5},${yLow + 7.5} ${cx},${yLow + 11} ${cx + 3.5},${yLow + 7.5}`}
-                    className="fill-emerald-500 dark:fill-emerald-400"
-                  />
-                )}
-                {showVwapDiamond && (
-                  <polygon
-                    points={`${cx},${yLow + 4} ${cx - 3},${yLow + 7} ${cx},${yLow + 10} ${cx + 3},${yLow + 7}`}
-                    className="fill-amber-500 dark:fill-amber-400"
-                  />
-                )}
 
                 {candleTrades?.map((tr, tIdx) => {
                   const isBuy = tr.side === 'BUY';
@@ -721,41 +700,56 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 </>
               )}
 
+              {inflectionMarkers.map((m, mIdx) => (
+                <circle
+                  key={`czar-inf-${mIdx}`}
+                  cx={m.x}
+                  cy={m.y}
+                  r={2.8}
+                  className={
+                    m.kind === 'bull'
+                      ? 'fill-emerald-500 dark:fill-emerald-400 stroke-white dark:stroke-[#0B111C]'
+                      : 'fill-rose-500 dark:fill-rose-400 stroke-white dark:stroke-[#0B111C]'
+                  }
+                  strokeWidth={1}
+                />
+              ))}
+
               <text
                 x={padLeft + 4}
                 y={czarTop + 11}
                 className="fill-slate-400 dark:fill-slate-500 font-mono text-[9.5px] uppercase tracking-wider"
               >
-                Czar Factor (-100..+100)
+                Czar Factor · (1+Z)(1+Vol) / Regime
               </text>
               <text
                 x={width - padRight + 8}
                 y={czarTop + 10}
                 className="fill-slate-400 dark:fill-slate-500 font-mono text-[9.5px]"
               >
-                +100
+                +{czarMax.toFixed(1)}
               </text>
               <text
                 x={width - padRight + 8}
                 y={czarZeroY + 3}
                 className={cn(
                   'font-mono text-[10px] font-semibold',
-                  activeCzarScore >= 30
+                  activeCzarScore >= CZAR_BULL_INFLECTION
                     ? 'fill-emerald-600 dark:fill-emerald-400'
-                    : activeCzarScore <= -30
+                    : activeCzarScore <= CZAR_BEAR_INFLECTION
                       ? 'fill-rose-600 dark:fill-rose-400'
                       : 'fill-amber-600 dark:fill-amber-400'
                 )}
               >
                 {activeCzarScore >= 0 ? '+' : ''}
-                {activeCzarScore.toFixed(0)}
+                {activeCzarScore.toFixed(2)}
               </text>
               <text
                 x={width - padRight + 8}
                 y={czarBottom - 2}
                 className="fill-slate-400 dark:fill-slate-500 font-mono text-[9.5px]"
               >
-                -100
+                {czarMin.toFixed(1)}
               </text>
 
               {hoverCx !== null && hoverCzarY !== null && (
