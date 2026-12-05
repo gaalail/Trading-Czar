@@ -536,8 +536,19 @@ export function evaluateModel(
     }
   }
 
+  const hlSpan = current.high - current.low;
+  const barClv = clampValue(
+    current.clv ??
+      (hlSpan > 1e-6 ? ((current.close - current.low) - (current.high - current.close)) / hlSpan : 0),
+    -1,
+    1
+  );
+  const barRvol = current.rvol20 ?? Math.max(0.25, 1 + (current.volumeZ ?? 0) * 0.35);
+
   let breadthDelta = 0;
   let corrPenalty = 0;
+  let leaderBypassActive = false;
+  const relStrengthVsSpy = breadth?.intradayRelStrengthVsSpy ?? 0;
   if (config.useBreadthFilter && breadth && !hasOpenPosition) {
     const weakTape =
       breadth.aboveEma21Pct < 35 ||
@@ -545,7 +556,18 @@ export function evaluateModel(
       breadth.meanRsi14 < 40;
     const strongTape = breadth.aboveEma21Pct >= 65;
 
-    if (weakTape) {
+    leaderBypassActive =
+      weakTape &&
+      symbol !== 'SPY' &&
+      relStrengthVsSpy >= 0.65 &&
+      current.vwapDistancePct >= 0 &&
+      barRvol >= 1.1 &&
+      barClv >= 0.15;
+
+    if (leaderBypassActive) {
+      entryThresholdShift -= 0.01;
+      breadthDelta = 0.35;
+    } else if (weakTape) {
       trendScale *= 0.72;
       entryThresholdShift += 0.04;
       breadthDelta = config.id === 'mean-reversion' ? -0.18 : -0.4;
@@ -601,6 +623,10 @@ export function evaluateModel(
     const cMacd = macdNorm * weights.macd * trendScale;
     const cZ = zNeg * weights.zScore * revertScale;
     const cVol = volAligned * weights.volume * (current.sessionWindow === 'Power Hour' ? 1.15 : 1);
+    const squeezeBreakout =
+      (current.atrPct20Norm ?? 1) <= 0.85 && barClv >= 0.3 && barRvol >= 1.1 && emaSpread >= 0;
+    const microEdge =
+      (current.vwapReclaim ? 0.32 : 0) + (squeezeBreakout ? 0.3 : 0) + barClv * 0.22;
 
     rawScore =
       cEma +
@@ -613,13 +639,23 @@ export function evaluateModel(
       corrPenalty +
       vwapDelta +
       adxDelta +
-      residualDelta;
+      residualDelta +
+      microEdge;
     contributions = [
       { label: 'EMA 9/21 Spread', rawValue: `${emaSpread >= 0 ? '+' : ''}${emaSpread.toFixed(2)}%`, contribution: cEma },
       { label: 'RSI(14) Momentum', rawValue: current.rsi14.toFixed(1), contribution: cRsi },
       { label: 'MACD Acceleration', rawValue: current.macdHist.toFixed(3), contribution: cMacd },
       { label: 'Bollinger Z-Score', rawValue: zScore20.toFixed(2), contribution: cZ },
       { label: 'Volume Impulse', rawValue: `${current.volumeZ.toFixed(2)}σ`, contribution: cVol },
+      {
+        label: current.vwapReclaim
+          ? 'VWAP Reclaim'
+          : squeezeBreakout
+            ? 'Squeeze Breakout'
+            : 'Bar Absorption CLV',
+        rawValue: `${barClv >= 0 ? '+' : ''}${(barClv * 100).toFixed(0)}% · ${barRvol.toFixed(2)}x`,
+        contribution: microEdge,
+      },
     ];
   } else if (config.id === 'mean-reversion') {
     const zEff = clampValue(-zScore20, -2.5, 2.2);
@@ -636,11 +672,30 @@ export function evaluateModel(
       zScore20 < -1.5 && current.rsi14 < 38 && current.vwapDistancePct < -0.75
         ? -clampValue((-zScore20 - 1.5) * 0.3, 0.1, 0.55)
         : 0;
+
+    let microReclaimDelta = 0;
+    let microReclaimLabel = 'CLV Absorption';
+    if (current.liquiditySweepReclaim) {
+      microReclaimDelta = 0.75;
+      microReclaimLabel = 'Sweep Reclaim';
+    } else if (current.vwapReclaim) {
+      microReclaimDelta = 0.55;
+      microReclaimLabel = 'VWAP Reclaim';
+    } else if (zScore20 < -0.75 && barClv >= 0.3 && barRvol >= 1.1) {
+      microReclaimDelta = 0.42;
+      microReclaimLabel = 'CLV Absorption';
+    } else if (zScore20 < -0.9 && barClv < -0.15) {
+      microReclaimDelta = -0.65;
+      microReclaimLabel = 'Weak-Close Reject';
+      entryThresholdShift += 0.05;
+    }
+
     rawScore =
       cZ +
       cRsi +
       cTrendFilter +
       collinearDipOverlap +
+      microReclaimDelta +
       breadthDelta +
       corrPenalty +
       vwapDelta +
@@ -649,6 +704,11 @@ export function evaluateModel(
     contributions = [
       { label: '20-Bar Z-Score', rawValue: zScore20.toFixed(2), contribution: cZ },
       { label: 'RSI Reversal', rawValue: current.rsi14.toFixed(1), contribution: cRsi },
+      {
+        label: microReclaimLabel,
+        rawValue: `${barClv >= 0 ? '+' : ''}${(barClv * 100).toFixed(0)}% · ${barRvol.toFixed(2)}x`,
+        contribution: microReclaimDelta,
+      },
       {
         label: fallingKnife ? 'Downtrend Knife Guard' : 'Trend Dampener',
         rawValue: `${emaSpread.toFixed(2)}%`,
@@ -665,18 +725,37 @@ export function evaluateModel(
       volRatio > 0.022;
     const trendScore = (emaSpread * 1.1 + macdNorm * 0.9 + volAligned * 0.4) * trendScale;
     const revertScore = (-zScore20 * 1.1 + rsiCentered * 0.9) * revertScale;
+    const squeezeBreakout =
+      (current.atrPct20Norm ?? 1) <= 0.85 && barClv >= 0.3 && barRvol >= 1.1 && emaSpread >= 0;
+    const microEdge =
+      (current.liquiditySweepReclaim ? 0.42 : current.vwapReclaim ? 0.34 : 0) +
+      (squeezeBreakout ? 0.28 : 0) +
+      barClv * 0.24;
+
     rawScore =
       (isTrending ? trendScore * 0.78 + revertScore * 0.22 : revertScore * 0.72 + trendScore * 0.28) +
       breadthDelta +
       corrPenalty +
       vwapDelta +
       adxDelta +
-      residualDelta;
+      residualDelta +
+      microEdge;
     contributions = [
       { label: 'Regime Mode', rawValue: isTrending ? 'Trend Bias' : 'Mean Revert', contribution: isTrending ? trendScore * 0.78 : revertScore * 0.72 },
       { label: 'EMA 9/21 Spread', rawValue: `${emaSpread.toFixed(2)}%`, contribution: emaSpread * 0.6 * trendScale },
       { label: '20-Bar Z-Score', rawValue: zScore20.toFixed(2), contribution: -zScore20 * 0.5 * revertScale },
       { label: 'ATR Volatility', rawValue: `${(volRatio * 100).toFixed(2)}%`, contribution: volRatio * 10 },
+      {
+        label: current.liquiditySweepReclaim
+          ? 'Sweep Reclaim'
+          : current.vwapReclaim
+            ? 'VWAP Reclaim'
+            : squeezeBreakout
+              ? 'Squeeze Breakout'
+              : 'Bar Absorption CLV',
+        rawValue: `${barClv >= 0 ? '+' : ''}${(barClv * 100).toFixed(0)}% · ${barRvol.toFixed(2)}x`,
+        contribution: microEdge,
+      },
     ];
   }
 
@@ -706,8 +785,10 @@ export function evaluateModel(
 
   if (config.useBreadthFilter && breadth && !hasOpenPosition) {
     contributions.push({
-      label: 'Market Breadth',
-      rawValue: `${breadth.aboveEma21Pct.toFixed(0)}% > EMA21`,
+      label: leaderBypassActive ? 'Rel Strength Lead' : 'Market Breadth',
+      rawValue: leaderBypassActive
+        ? `${relStrengthVsSpy >= 0 ? '+' : ''}${relStrengthVsSpy.toFixed(2)}% vs SPY`
+        : `${breadth.aboveEma21Pct.toFixed(0)}% > EMA21`,
       contribution: breadthDelta,
     });
     if (corrPenalty !== 0) {

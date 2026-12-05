@@ -56,6 +56,11 @@ export interface Candle extends RawCandle {
   er20: number;
   atrPct20Norm: number;
   rvol20?: number;
+  clv?: number;
+  intradayReturnPct?: number;
+  gapPct?: number;
+  vwapReclaim?: boolean;
+  liquiditySweepReclaim?: boolean;
 }
 
 export type StrategyId = 'neural-perceptron' | 'mean-reversion' | 'regime-ensemble';

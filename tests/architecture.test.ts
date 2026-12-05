@@ -1388,6 +1388,159 @@ describe('Layer Separation & Research Integrity', () => {
     expect(allocStats.sharpeActiveBars).toBe(8);
     expect(allocStats.sharpeRatio).toBe(0);
   });
+
+  it('Computes causal CLV, sweep/VWAP reclaims, weak-tape relative-strength bypass, and Meta-Allocator sizing coupling', () => {
+    // 1. Causal microstructure indicators (prefix vs full equality)
+    const { rawCandles } = generateRawSeries('NVDA', 60, 2323);
+    const prefix = enrichMarketIntelligence(rawCandles.slice(0, 40));
+    const full = enrichMarketIntelligence(rawCandles);
+    expect(prefix[39].clv).toBeCloseTo(full[39].clv ?? 0, 10);
+    expect(prefix[39].intradayReturnPct).toBeCloseTo(full[39].intradayReturnPct ?? 0, 10);
+    expect(prefix[39].gapPct).toBeCloseTo(full[39].gapPct ?? 0, 10);
+    expect(prefix[39].vwapReclaim).toBe(full[39].vwapReclaim);
+    expect(prefix[39].liquiditySweepReclaim).toBe(full[39].liquiditySweepReclaim);
+
+    // 2. Weak-close rejection vs Failed-Breakdown Sweep Reclaim in Mean-Reversion
+    const tail = full[full.length - 1];
+    const weakClosePullback = [
+      ...full.slice(0, -1),
+      {
+        ...tail,
+        isRegularHours: true,
+        timestamp: '12-04 11:30',
+        zScore20: -1.65,
+        rsi14: 33,
+        high: 102,
+        low: 98,
+        close: 98.2,
+        clv: -0.9,
+        rvol20: 1.4,
+        liquiditySweepReclaim: false,
+        vwapReclaim: false,
+      },
+    ];
+    const weakDecision = evaluateModel(
+      'NVDA',
+      weakClosePullback,
+      STRATEGIES['mean-reversion'],
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(weakDecision.action).toBe('HOLD');
+    expect(weakDecision.contributions.some((c) => c.label === 'Weak-Close Reject')).toBe(true);
+
+    const sweepReclaimBar = [
+      ...full.slice(0, -1),
+      {
+        ...tail,
+        isRegularHours: true,
+        timestamp: '12-04 11:45',
+        regime: 'Mean Reverting' as const,
+        ema21: 100.1,
+        ema9: 100.0,
+        zScore20: -1.65,
+        rsi14: 33,
+        high: 101.0,
+        low: 97.5,
+        close: 100.6,
+        clv: 0.77,
+        rvol20: 1.6,
+        adx14: 16,
+        vwapDistancePct: -0.7,
+        liquiditySweepReclaim: true,
+        vwapReclaim: false,
+      },
+    ];
+    const sweepDecision = evaluateModel(
+      'NVDA',
+      sweepReclaimBar,
+      STRATEGIES['mean-reversion'],
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(sweepDecision.score).toBeGreaterThan(weakDecision.score);
+    expect(sweepDecision.contributions.some((c) => c.label === 'Sweep Reclaim')).toBe(true);
+
+    // 3. Relative-Strength Lead bypasses weakTape penalty when stock outperforms SPY above VWAP
+    const rsDecision = evaluateModel(
+      'NVDA',
+      [
+        ...full.slice(0, -1),
+        {
+          ...tail,
+          isRegularHours: true,
+          timestamp: '12-04 11:45',
+          vwapDistancePct: 0.45,
+          clv: 0.65,
+          rvol20: 1.45,
+        },
+      ],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      {
+        advancingCount: 5,
+        decliningCount: 17,
+        aboveEma21Pct: 22,
+        meanRsi14: 39,
+        corrToSpy: 0.4,
+        betaToSpy: 1.1,
+        residualZScore20: 0.8,
+        intradayRelStrengthVsSpy: 1.4,
+        dominantRegime: 'Consolidation',
+      }
+    );
+    const rsContrib = rsDecision.contributions.find((c) => c.label === 'Rel Strength Lead');
+    expect(rsContrib).toBeDefined();
+    expect(rsContrib?.contribution).toBeGreaterThan(0);
+
+    // 4. Meta-Allocator weight couples to sleeve BUY notional size
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      market[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 60, 2424).rawCandles);
+    }
+    const bullBar = {
+      ...market.NVDA[market.NVDA.length - 1],
+      isRegularHours: true,
+      timestamp: '12-04 10:30',
+      ema9: market.NVDA[market.NVDA.length - 1].ema21 * 1.03,
+      macdHist: market.NVDA[market.NVDA.length - 1].atr14 * 2.2,
+      rsi14: 66,
+      zScore20: -1.1,
+      volumeZ: 1.6,
+      clv: 0.8,
+      rvol20: 1.5,
+      vwapReclaim: true,
+    };
+    const bullMarket = { ...market, NVDA: [...market.NVDA.slice(0, -1), bullBar] };
+    const cfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.54,
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+    };
+    const pfFull = stepAISignals(
+      createInitialPortfolio('neural-perceptron', 100000, bullMarket),
+      bullMarket,
+      cfg,
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false, maxBarVolumePct: 0.5 },
+      { allocatorSizeScale: 1.0 }
+    ).portfolio;
+    const pfScaledDown = stepAISignals(
+      createInitialPortfolio('neural-perceptron', 100000, bullMarket),
+      bullMarket,
+      cfg,
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false, maxBarVolumePct: 0.5 },
+      { allocatorSizeScale: 0.45 }
+    ).portfolio;
+    expect(pfScaledDown.positions.NVDA.quantity).toBeGreaterThan(0);
+    expect(pfScaledDown.positions.NVDA.quantity).toBeLessThan(pfFull.positions.NVDA.quantity);
+  });
 });
 
 

@@ -250,6 +250,7 @@ export function executeOrder(
     deskSymbolStackRatio?: number;
     metaPassProb?: number;
     kellyScale?: number;
+    allocatorSizeScale?: number;
   }
 ): PortfolioState {
   const latest = candles[candles.length - 1];
@@ -268,9 +269,13 @@ export function executeOrder(
       origin === 'AI' && typeof extraContext?.kellyScale === 'number'
         ? Math.max(0.5, Math.min(1.15, extraContext.kellyScale))
         : 1;
+    const allocMult =
+      origin === 'AI' && typeof extraContext?.allocatorSizeScale === 'number'
+        ? Math.max(0.45, Math.min(1.25, extraContext.allocatorSizeScale))
+        : 1;
     const budget = Math.min(
       portfolio.cash * 0.98,
-      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult
+      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult * allocMult
     );
     quantity = Math.floor(budget / (latest.close * (1 + feeRate)));
   } else {
@@ -790,6 +795,7 @@ export function stepAISignals(
   limits: RiskLimits = DEFAULT_RISK_LIMITS,
   options?: {
     entriesEnabled?: boolean;
+    allocatorSizeScale?: number;
     deskExposures?: {
       totalInvestedRatio: number;
       symbolStackRatio: Record<SymbolId, number>;
@@ -931,6 +937,7 @@ export function stepAISignals(
           {
             metaPassProb: item.decision.metaPassProb,
             kellyScale: item.decision.kellyScale,
+            allocatorSizeScale: options?.allocatorSizeScale,
             ...(options?.deskExposures
               ? {
                   deskAggregateInvestedRatio: options.deskExposures.totalInvestedRatio,
@@ -1014,13 +1021,18 @@ export function stepDeskSleeves(
   const postEquities = {} as Record<StrategyId, number>;
 
   for (const sid of priorityOrder) {
+    const allocWeight = options?.metaAllocator?.currentWeights?.[sid];
+    const allocatorSizeScale =
+      typeof allocWeight === 'number'
+        ? Math.max(0.45, Math.min(1.25, allocWeight / (1 / 3)))
+        : 1;
     const stepped = stepAISignals(
       sleeves[sid],
       marketBySymbol,
       strategyConfigs[sid],
       autoExecute,
       limits,
-      { entriesEnabled: options?.entriesEnabled, deskExposures }
+      { entriesEnabled: options?.entriesEnabled, deskExposures, allocatorSizeScale }
     );
     nextSleeves[sid] = markToMarketAndRecord(stepped.portfolio, marketBySymbol, activeSymbol);
     postEquities[sid] = computeTotalEquity(nextSleeves[sid], marketBySymbol);

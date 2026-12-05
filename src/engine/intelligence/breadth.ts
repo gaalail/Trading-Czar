@@ -4,10 +4,12 @@ export interface MarketBreadthSnapshot {
   advancingCount: number;
   decliningCount: number;
   aboveEma21Pct: number;
+  aboveVwapPct?: number;
   meanRsi14: number;
   corrToSpy: number;
   betaToSpy: number;
   residualZScore20: number;
+  intradayRelStrengthVsSpy?: number;
   dominantRegime: string;
 }
 
@@ -102,6 +104,7 @@ export function computeMarketBreadth(
   let advancingCount = 0;
   let decliningCount = 0;
   let aboveEma21 = 0;
+  let aboveVwap = 0;
   let rsiSum = 0;
   const regimeCounts = new Map<string, number>();
 
@@ -120,6 +123,9 @@ export function computeMarketBreadth(
     if (last.close > last.ema21) {
       aboveEma21++;
     }
+    if (last.close > last.vwap) {
+      aboveVwap++;
+    }
     rsiSum += last.rsi14;
     regimeCounts.set(last.regime, (regimeCounts.get(last.regime) ?? 0) + 1);
   }
@@ -133,8 +139,10 @@ export function computeMarketBreadth(
     }
   }
 
-  const activeRets = returnsFromCandles(candlesBySymbol[activeSymbol] ?? []);
-  const spyRets = returnsFromCandles(candlesBySymbol.SPY ?? []);
+  const activeSeries = candlesBySymbol[activeSymbol] ?? [];
+  const spySeries = candlesBySymbol.SPY ?? [];
+  const activeRets = returnsFromCandles(activeSeries);
+  const spyRets = returnsFromCandles(spySeries);
   const corrToSpy =
     activeSymbol === 'SPY' ? 1 : pearsonCorrelation(activeRets, spyRets);
   const { betaToSpy, residualZScore20 } = computeBetaAndResidualZ(
@@ -143,15 +151,22 @@ export function computeMarketBreadth(
     activeSymbol === 'SPY'
   );
 
+  const activeIntraday = activeSeries[activeSeries.length - 1]?.intradayReturnPct ?? 0;
+  const spyIntraday = spySeries[spySeries.length - 1]?.intradayReturnPct ?? 0;
+  const intradayRelStrengthVsSpy =
+    activeSymbol === 'SPY' ? 0 : Number((activeIntraday - spyIntraday).toFixed(3));
+
   const count = Math.max(1, validSeriesCount);
   return {
     advancingCount,
     decliningCount,
     aboveEma21Pct: (aboveEma21 / count) * 100,
+    aboveVwapPct: (aboveVwap / count) * 100,
     meanRsi14: rsiSum / count,
     corrToSpy,
     betaToSpy,
     residualZScore20,
+    intradayRelStrengthVsSpy,
     dominantRegime,
   };
 }

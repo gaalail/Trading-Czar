@@ -75,10 +75,13 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   let minusDm14 = 0;
   let adx14 = 20;
 
-  // Causal Session VWAP accumulators (reset at new trading day & regular open)
+  // Causal Session VWAP & regular-open accumulators (reset at new trading day & regular open)
   let currentDayKey = '';
   let cumPV = 0;
   let cumVol = 0;
+  let sessionOpen = rawCandles[0]?.open ?? 100;
+  let priorRegularClose = rawCandles[0]?.close ?? 100;
+  let sessionGapPct = 0;
 
   for (let i = 0; i < rawCandles.length; i++) {
     const c = rawCandles[i];
@@ -87,9 +90,22 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       i > 0 && !rawCandles[i - 1].isRegularHours && c.isRegularHours;
 
     if (i === 0 || dayKey !== currentDayKey || crossedIntoRegularOpen) {
+      if (i > 0) {
+        for (let k = i - 1; k >= 0; k--) {
+          if (rawCandles[k].isRegularHours) {
+            priorRegularClose = rawCandles[k].close;
+            break;
+          }
+        }
+      }
       currentDayKey = dayKey;
       cumPV = 0;
       cumVol = 0;
+      sessionOpen = c.open;
+      sessionGapPct =
+        i > 0 && priorRegularClose > 0
+          ? Number((((sessionOpen - priorRegularClose) / priorRegularClose) * 100).toFixed(3))
+          : 0;
     }
 
     const typicalPrice = (c.high + c.low + c.close) / 3;
@@ -98,6 +114,15 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     cumVol += barVol;
     const vwap = cumVol > 0 ? cumPV / cumVol : c.close;
     const vwapDistancePct = ((c.close - vwap) / Math.max(0.01, vwap)) * 100;
+    const intradayReturnPct = Number(
+      (((c.close - sessionOpen) / Math.max(0.01, sessionOpen)) * 100).toFixed(3)
+    );
+
+    const hlSpan = c.high - c.low;
+    const clv =
+      hlSpan > 1e-6
+        ? Number((((c.close - c.low) - (c.high - c.close)) / hlSpan).toFixed(3))
+        : 0;
 
     if (i === 0) {
       ema9 = c.close;
@@ -183,6 +208,33 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const rvol20 =
       meanVol > 0 ? Number(Math.max(0.1, Math.min(8, c.volume / meanVol)).toFixed(3)) : 1;
 
+    // Causal Failed-Breakdown Liquidity Sweep Reclaim & VWAP Reclaim
+    let priorLow = Infinity;
+    if (i >= 6) {
+      const lookStart = Math.max(0, i - 16);
+      for (let k = lookStart; k < i; k++) {
+        if (rawCandles[k].low < priorLow) priorLow = rawCandles[k].low;
+      }
+    }
+    const liquiditySweepReclaim =
+      i >= 6 &&
+      Number.isFinite(priorLow) &&
+      c.low < priorLow &&
+      c.close > priorLow &&
+      clv >= 0.2 &&
+      rvol20 >= 1.1;
+
+    const prevEnriched = i > 0 ? result[i - 1] : null;
+    const vwapReclaim =
+      Boolean(
+        prevEnriched &&
+          !crossedIntoRegularOpen &&
+          (prevEnriched.close < prevEnriched.vwap || c.low < vwap) &&
+          c.close > vwap &&
+          clv >= 0.15 &&
+          rvol20 >= 1.05
+      );
+
     const emaSpreadPct = ((ema9 - ema21) / Math.max(0.01, ema21)) * 100;
     const atrPct = atr14 / Math.max(0.01, c.close);
     const atrPctBps = atrPct * 100;
@@ -222,6 +274,11 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       er20,
       atrPct20Norm,
       rvol20,
+      clv,
+      intradayReturnPct,
+      gapPct: sessionGapPct,
+      vwapReclaim,
+      liquiditySweepReclaim,
     });
   }
 
