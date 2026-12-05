@@ -1541,7 +1541,62 @@ describe('Layer Separation & Research Integrity', () => {
     expect(pfScaledDown.positions.NVDA.quantity).toBeGreaterThan(0);
     expect(pfScaledDown.positions.NVDA.quantity).toBeLessThan(pfFull.positions.NVDA.quantity);
   });
+
+  it('computes strictly causal bounded Czar Factor and adaptive anchor spine across regimes', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 72, 9191);
+    const full = enrichMarketIntelligence(rawCandles);
+    const prefix = enrichMarketIntelligence(rawCandles.slice(0, 40));
+
+    // Strict causal invariance: bar 39 must not change when future bars 40..71 exist
+    expect(prefix[39].czarFactor).toBe(full[39].czarFactor);
+    expect(prefix[39].czarAnchor).toBe(full[39].czarAnchor);
+
+    // Every candle stays bounded in [-100, +100] and czarAnchor sits between vwap and ema21
+    for (const c of full) {
+      expect(typeof c.czarFactor).toBe('number');
+      expect(c.czarFactor!).toBeGreaterThanOrEqual(-100);
+      expect(c.czarFactor!).toBeLessThanOrEqual(100);
+      const lo = Math.min(c.vwap, c.ema21) - 0.001;
+      const hi = Math.max(c.vwap, c.ema21) + 0.001;
+      expect(c.czarAnchor!).toBeGreaterThanOrEqual(lo);
+      expect(c.czarAnchor!).toBeLessThanOrEqual(hi);
+    }
+
+    // Construct an accumulation sweep reclaim bar vs a weak-close distribution bar on the same history
+    const baseTail = rawCandles[rawCandles.length - 1];
+    const sweepRaw = [
+      ...rawCandles.slice(0, -1),
+      {
+        ...baseTail,
+        open: baseTail.close * 0.992,
+        low: baseTail.close * 0.975,
+        high: baseTail.close * 1.006,
+        close: baseTail.close * 1.005,
+        volume: baseTail.volume * 2.1,
+      },
+    ];
+    const distRaw = [
+      ...rawCandles.slice(0, -1),
+      {
+        ...baseTail,
+        open: baseTail.close * 1.004,
+        high: baseTail.close * 1.008,
+        low: baseTail.close * 0.974,
+        close: baseTail.close * 0.975,
+        volume: baseTail.volume * 2.1,
+      },
+    ];
+    const sweepEnriched = enrichMarketIntelligence(sweepRaw);
+    const distEnriched = enrichMarketIntelligence(distRaw);
+    const sweepLast = sweepEnriched[sweepEnriched.length - 1];
+    const distLast = distEnriched[distEnriched.length - 1];
+
+    expect(sweepLast.czarFactor!).toBeGreaterThan(20);
+    expect(distLast.czarFactor!).toBeLessThan(-20);
+    expect(sweepLast.czarFactor!).toBeGreaterThan(distLast.czarFactor!);
+  });
 });
+
 
 
 

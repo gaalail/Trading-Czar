@@ -251,6 +251,39 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const bbLower20 = Math.max(0.01, meanClose - 2 * stdClose);
     const sessionWindow = classifySessionWindow(c.timestamp, c.isRegularHours);
 
+    // Causal Czar Factor [-100, +100] & Adaptive Fair-Value Spine (czarAnchor)
+    const erBlend = 0.6 * er5 + 0.4 * er20;
+    const diBalance = diSum > 0 ? (plusDi14 - minusDi14) / diSum : 0;
+    const emaTilt = Math.tanh(emaSpreadPct / 0.85);
+    const trendQuality = (0.55 * emaTilt + 0.45 * diBalance) * (0.45 + 0.75 * erBlend);
+
+    const volIntensity = Math.min(2.2, Math.max(0.4, rvol20));
+    const auctionFlow = Math.tanh(clv * Math.sqrt(volIntensity) * 1.15);
+    const eventImpulse = (liquiditySweepReclaim ? 0.55 : 0) + (vwapReclaim ? 0.4 : 0);
+
+    const vwapScale = Math.max(0.35, atrPct * 100 * 1.4);
+    const vwapControl = Math.tanh(vwapDistancePct / vwapScale);
+    const tensionExhaustion =
+      Math.abs(zScore20) > 2.2 && clv * Math.sign(zScore20) < 0
+        ? -0.25 * Math.sign(zScore20) * Math.min(1.5, Math.abs(zScore20) - 2.2)
+        : 0;
+    const squeezeBoost = atrPct20Norm < 0.85 ? 1.18 : atrPct20Norm > 1.65 ? 0.86 : 1.0;
+
+    const rawCzar =
+      (0.38 * trendQuality +
+        0.34 * auctionFlow +
+        0.28 * vwapControl +
+        eventImpulse +
+        tensionExhaustion) *
+      squeezeBoost;
+    const czarFactor = Number((Math.tanh(rawCzar * 1.35) * 100).toFixed(1));
+
+    const vwapWeight = Math.max(
+      0.25,
+      Math.min(0.85, 0.35 + 0.35 * erBlend + (0.15 * Math.min(2, rvol20)) / 2)
+    );
+    const czarAnchor = Number((vwap * vwapWeight + ema21 * (1 - vwapWeight)).toFixed(4));
+
     result.push({
       ...c,
       regime,
@@ -279,6 +312,8 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       gapPct: sessionGapPct,
       vwapReclaim,
       liquiditySweepReclaim,
+      czarFactor,
+      czarAnchor,
     });
   }
 
