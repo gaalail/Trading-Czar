@@ -53,6 +53,11 @@ import {
 } from '../src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from '../src/engine/risk';
 import {
+  buildCzarSignalContext,
+  evaluateCzarAdvisory,
+  summarizeCzarEntryCounterfactuals,
+} from '../src/engine/intelligence/czarHook';
+import {
   adaptMetaWeights,
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
@@ -62,9 +67,10 @@ import {
   DEFAULT_META_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateModel,
+  extractModelFeatures,
   STRATEGIES,
 } from '../src/engine/strategies';
-import type { Candle, SymbolId } from '../src/engine/types';
+import type { Candle, SymbolId, TradeFill } from '../src/engine/types';
 
 describe('Layer Separation & Research Integrity', () => {
   it('Data layer outputs pure OHLCV bars without indicator or regime leakage', () => {
@@ -1815,5 +1821,147 @@ describe('Layer Separation & Research Integrity', () => {
         expect(momRows[i].avgNetRet4Bps! + fadeRows[i].avgNetRet4Bps!).toBeCloseTo(-2 * costBps, 0);
       }
     }
+  });
+
+  it('Keeps Czar Factor 2.0 integration seam strictly dormant, snapshots CF2 onto entry features, and summarizes counterfactual buckets', () => {
+    const { rawCandles } = generateRawSeries('SPY', 90, 7777);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const last = candles[candles.length - 1];
+
+    // 1. EntryFeatureSnapshot preserves CF2 telemetry without altering weight updates
+    const features = extractModelFeatures(candles);
+    expect(features.czarFactor).toBe(last.czarFactor);
+    expect(features.czarFactorRaw).toBe(last.czarFactorRaw);
+    expect(features.czarTrend).toBe(last.czarTrend);
+    expect(features.czarTrendDelta).toBe(last.czarTrendDelta);
+    expect(features.czarVolZ).toBe(last.czarVolZ);
+    expect(features.czarVolNormTier).toBe(last.czarVolNormTier);
+    const strippedFeatures = { ...features, czarFactor: undefined, czarTrendDelta: undefined, czarVolZ: undefined };
+    expect(adaptPerceptronWeights(DEFAULT_WEIGHTS, features, 250, 0.04)).toEqual(
+      adaptPerceptronWeights(DEFAULT_WEIGHTS, strippedFeatures, 250, 0.04)
+    );
+
+    // 2. evaluateModel attaches non-acting czarAdvisory with identical decisions across shadow modes
+    const dObs = evaluateModel('SPY', candles, { ...STRATEGIES['mean-reversion'], czarIntegrationMode: 'observational' }, DEFAULT_WEIGHTS, false, 0);
+    const dGate = evaluateModel('SPY', candles, { ...STRATEGIES['mean-reversion'], czarIntegrationMode: 'shadow-gate' }, DEFAULT_WEIGHTS, false, 0);
+    const dScore = evaluateModel('SPY', candles, { ...STRATEGIES['mean-reversion'], czarIntegrationMode: 'shadow-score' }, DEFAULT_WEIGHTS, false, 0);
+    expect(dObs.czarAdvisory?.applied).toBe(false);
+    expect(dGate.czarAdvisory?.applied).toBe(false);
+    expect(dScore.czarAdvisory?.applied).toBe(false);
+    expect(dGate.action).toBe(dObs.action);
+    expect(dGate.score).toBe(dObs.score);
+    expect(dGate.confidence).toBe(dObs.confidence);
+    expect(dScore.action).toBe(dObs.action);
+    expect(dScore.score).toBe(dObs.score);
+    expect(dScore.rationale).toBe(dObs.rationale);
+
+    // 3. Advisory classifies curling-up dips, extreme falling knives, uptrend pullbacks, chasing, and thin tape
+    const dipTurn = evaluateCzarAdvisory(
+      { ...last, czarFactor: -1.25, czarFactorRaw: -1.3, czarTrend: -0.6, czarTrendDelta: 0.14, czarVolZ: 0.1 },
+      'mean-reversion',
+      'BUY'
+    );
+    expect(dipTurn.stance).toBe('supportive');
+    expect(dipTurn.wouldFavorDip).toBe(true);
+    expect(dipTurn.wouldVetoBuy).toBe(false);
+    expect(dipTurn.context.turnState).toBe('curling-up');
+
+    const knife = evaluateCzarAdvisory(
+      { ...last, czarFactor: -1.8, czarFactorRaw: -2.1, czarTrend: -0.8, czarTrendDelta: -0.25, czarVolZ: 0.8 },
+      'mean-reversion',
+      'BUY'
+    );
+    expect(knife.stance).toBe('caution');
+    expect(knife.wouldFlagFallingKnife).toBe(true);
+    expect(knife.wouldVetoBuy).toBe(true);
+
+    const chase = evaluateCzarAdvisory(
+      { ...last, czarFactor: 1.75, czarFactorRaw: 1.9, czarTrend: 1.4, czarTrendDelta: 0.05, czarVolZ: -1.4 },
+      'neural-perceptron',
+      'BUY'
+    );
+    expect(chase.wouldFlagChasing).toBe(true);
+    expect(chase.wouldFlagThinTape).toBe(true);
+    expect(chase.wouldVetoBuy).toBe(true);
+    expect(buildCzarSignalContext({ ...last, czarFactor: -0.9, czarTrend: 0.7 }).pullbackInUptrend).toBe(true);
+
+    // 4. Counterfactual ledger aggregator handles newest-first FIFO fills
+    const baseFill: Omit<TradeFill, 'id' | 'clientOrderId' | 'candleIndex' | 'timestamp' | 'side' | 'realizedPnl'> = {
+      symbol: 'NVDA',
+      origin: 'AI',
+      quantity: 10,
+      price: 150,
+      fee: 1,
+      impactBps: 2,
+      confidence: 0.7,
+      reason: 'test',
+    };
+    const sampleTradesNewestFirst: TradeFill[] = [
+      { ...baseFill, id: '4', clientOrderId: '4', candleIndex: 40, timestamp: '12-03 13:00', side: 'SELL', realizedPnl: -100 },
+      { ...baseFill, id: '3', clientOrderId: '3', candleIndex: 30, timestamp: '12-03 10:30', side: 'BUY', realizedPnl: null, czarFactor: 1.7, czarTrendDelta: -0.05, czarVolZ: -1.3 },
+      { ...baseFill, id: '2', clientOrderId: '2', candleIndex: 20, timestamp: '12-03 10:15', side: 'SELL', realizedPnl: 300 },
+      { ...baseFill, id: '1', clientOrderId: '1', candleIndex: 10, timestamp: '12-03 09:45', side: 'BUY', realizedPnl: null, czarFactor: -1.2, czarTrendDelta: 0.15, czarVolZ: 0.2 },
+    ];
+    const buckets = summarizeCzarEntryCounterfactuals(sampleTradesNewestFirst);
+    const byId = Object.fromEntries(buckets.map((b) => [b.id, b]));
+    expect(byId['all'].tradeCount).toBe(2);
+    expect(byId['all'].totalNetPnl).toBe(200);
+    expect(byId['dip-turning'].tradeCount).toBe(1);
+    expect(byId['dip-turning'].totalNetPnl).toBe(300);
+    expect(byId['would-veto'].tradeCount).toBe(1);
+    expect(byId['would-veto'].totalNetPnl).toBe(-100);
+    expect(byId['thin-tape'].tradeCount).toBe(1);
+  });
+
+  it('Replays aged historical bars in runPortfolioWalkForward without false staleness lockouts and zeros Sortino on flat curves', () => {
+    const oldBaseEpoch = Date.UTC(2025, 0, 10, 14, 30, 0);
+    const syms: SymbolId[] = ['SPY', 'QQQ', 'NVDA'];
+    const custom: Record<string, { rawCandles: ReturnType<typeof generateRawSeries>['rawCandles']; fingerprint: string }> = {};
+    for (const sym of syms) {
+      const { rawCandles } = generateRawSeries(sym, 110, 909);
+      custom[sym] = {
+        rawCandles: rawCandles.map((c, idx) => ({ ...c, barEpochMs: oldBaseEpoch + idx * 15 * 60 * 1000 })),
+        fingerprint: `old-${sym}`,
+      };
+    }
+    const res = runPortfolioWalkForward(
+      100000,
+      110,
+      55,
+      undefined,
+      custom,
+      undefined,
+      { ...DEFAULT_RISK_LIMITS, maxBarAgeMinutes: 45 },
+      syms
+    );
+    // Flat halted replay must produce exact 0 Sortino (never -80.29 from RF_PER_BAR subtraction)
+    const haltedRes = runPortfolioWalkForward(
+      100000,
+      110,
+      55,
+      undefined,
+      custom,
+      undefined,
+      { ...DEFAULT_RISK_LIMITS, halted: true },
+      syms
+    );
+    for (const row of haltedRes) {
+      expect(row.tradeCount).toBe(0);
+      expect(row.outOfSampleSortino).toBe(0);
+      expect(row.outOfSampleSharpe).toBe(0);
+    }
+    expect(res.some((r) => r.tradeCount > 0 || r.riskBlockedCount < 110 * syms.length)).toBe(true);
+    // Specifically verify no stale-data block count explosion compared to maxBarAgeMinutes: 0
+    const resNoAge = runPortfolioWalkForward(
+      100000,
+      110,
+      55,
+      undefined,
+      custom,
+      undefined,
+      { ...DEFAULT_RISK_LIMITS, maxBarAgeMinutes: 0 },
+      syms
+    );
+    expect(res).toEqual(resNoAge);
   });
 });

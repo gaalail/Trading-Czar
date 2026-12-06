@@ -1,5 +1,6 @@
 import { getEtMinutesFromTimestamp } from './risk';
 import type { MarketBreadthSnapshot } from './intelligence/breadth';
+import { evaluateCzarAdvisory } from './intelligence/czarHook';
 import type {
   Candle,
   EntryFeatureSnapshot,
@@ -54,6 +55,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 16,
+    czarIntegrationMode: 'observational',
   },
   'mean-reversion': {
     id: 'mean-reversion',
@@ -77,6 +79,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 14,
+    czarIntegrationMode: 'observational',
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
@@ -100,6 +103,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     metaThreshold: 0.54,
     maxHoldingBars: 18,
+    czarIntegrationMode: 'observational',
   },
 };
 
@@ -172,6 +176,14 @@ export function extractModelFeatures(
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
     primaryConfidence,
     metaPassProb,
+    czarFactor: current.czarFactor,
+    czarFactorRaw: current.czarFactorRaw,
+    czarTrend: current.czarTrend,
+    czarTrendDelta: current.czarTrendDelta,
+    czarImpulse: current.czarImpulse,
+    czarVolZ: current.czarVolZ,
+    czarVolNormTier: current.czarVolNormTier,
+    czarRegimeScale: current.czarRegimeScale,
   };
 }
 
@@ -944,6 +956,13 @@ export function evaluateModel(
     }
   }
 
+  const czarAdvisory = evaluateCzarAdvisory(
+    current,
+    config.id,
+    action,
+    config.czarIntegrationMode ?? 'observational'
+  );
+
   return {
     symbol,
     candleIndex: current.index,
@@ -958,6 +977,7 @@ export function evaluateModel(
     metaVetoed,
     kellyScale,
     netEvBps,
+    czarAdvisory,
   };
 }
 

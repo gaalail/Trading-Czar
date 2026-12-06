@@ -1590,13 +1590,15 @@ export function runWalkForwardMatrix(
 
 function calcSortinoFromSeries(series: number[]): number {
   if (series.length < 5) return 0;
-  const returns: number[] = [];
+  const rawReturns: number[] = [];
   for (let i = 1; i < series.length; i++) {
     if (series[i - 1] > 0) {
-      returns.push((series[i] - series[i - 1]) / series[i - 1] - RF_PER_BAR_15M);
+      rawReturns.push((series[i] - series[i - 1]) / series[i - 1]);
     }
   }
-  if (returns.length < 4) return 0;
+  if (rawReturns.length < 4) return 0;
+  if (rawReturns.every((r) => Math.abs(r) <= 1e-8)) return 0;
+  const returns = rawReturns.map((r) => r - RF_PER_BAR_15M);
   const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
   const downsideSq =
     returns.reduce((s, r) => s + (r < 0 ? r * r : 0), 0) / Math.max(1, returns.length - 1);
@@ -1740,7 +1742,10 @@ export function runPortfolioWalkForward(
       const prevEma = portfolio.rollingBrierEma;
       const prevLocked = portfolio.cusumLocked;
       const prevTrips = portfolio.cusumLockTrips;
-      const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, limits);
+      // Disable live wall-clock bar-staleness checks during offline historical replay
+      const replayLimits: RiskLimits =
+        limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
+      const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits);
       portfolio = inOos
         ? {
             ...stepped.portfolio,

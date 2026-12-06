@@ -159,6 +159,62 @@ export interface StrategyConfig {
   useEvKellyGate?: boolean;
   metaThreshold: number;
   maxHoldingBars: number;
+  /**
+   * Reserved strategy integration contract for Czar Factor 2.0.
+   * Currently strictly non-acting (`'observational'`): recorded in advisory
+   * snapshots & shadow trades without altering signals, scores, or sizing.
+   */
+  czarIntegrationMode?: CzarIntegrationMode;
+}
+
+export type CzarIntegrationMode = 'observational' | 'shadow-gate' | 'shadow-score';
+
+export type CzarBand = 'deep-dip' | 'dip' | 'neutral' | 'rally' | 'extended-rally';
+
+export type CzarTurnState = 'curling-up' | 'falling' | 'accelerating' | 'cooling' | 'flat';
+
+export interface CzarSignalContext {
+  czarFactor: number;
+  czarFactorRaw: number;
+  czarPriceZ: number;
+  czarTrend: number;
+  czarTrendChange: number;
+  czarTrendDelta: number;
+  czarImpulse: number;
+  czarVolZ: number;
+  czarVolMult: number;
+  czarVolNormTier?: CzarVolNormTier;
+  czarRegimeScale: number;
+  band: CzarBand;
+  turnState: CzarTurnState;
+  thinTape: boolean;
+  pullbackInUptrend: boolean;
+}
+
+export interface CzarAdvisoryAssessment {
+  mode: CzarIntegrationMode;
+  /** Always false while Czar Factor remains strictly observational. */
+  applied: false;
+  stance: 'supportive' | 'neutral' | 'caution';
+  wouldFavorDip: boolean;
+  wouldFlagFallingKnife: boolean;
+  wouldFlagChasing: boolean;
+  wouldFlagThinTape: boolean;
+  wouldVetoBuy: boolean;
+  /** Hypothetical bounded score delta logged for offline comparison only (never added to live score). */
+  shadowScoreDelta: number;
+  summary: string;
+  context: CzarSignalContext;
+}
+
+export interface CzarCounterfactualBucket {
+  id: string;
+  label: string;
+  tradeCount: number;
+  winCount: number;
+  winRatePct: number | null;
+  totalNetPnl: number;
+  avgNetPnl: number | null;
 }
 
 export type SignalAction = 'BUY' | 'SELL' | 'HOLD';
@@ -183,6 +239,8 @@ export interface ModelDecision {
   metaVetoed?: boolean;
   kellyScale?: number;
   netEvBps?: number;
+  /** Strictly read-only Czar Factor 2.0 shadow evaluation (never modifies action or score). */
+  czarAdvisory?: CzarAdvisoryAssessment;
 }
 
 export interface EntryFeatureSnapshot {
@@ -202,6 +260,15 @@ export interface EntryFeatureSnapshot {
   breadthSupport?: number;
   primaryConfidence?: number;
   metaPassProb?: number;
+  /** Read-only Czar Factor 2.0 telemetry captured on entry & vetoed shadow trades for future credit assignment. */
+  czarFactor?: number;
+  czarFactorRaw?: number;
+  czarTrend?: number;
+  czarTrendDelta?: number;
+  czarImpulse?: number;
+  czarVolZ?: number;
+  czarVolNormTier?: CzarVolNormTier;
+  czarRegimeScale?: number;
 }
 
 export interface ShadowTrade {
