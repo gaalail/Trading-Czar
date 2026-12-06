@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
 import type { TradeFill } from '../engine/types';
+import { downloadTextFile } from '../lib/download';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
@@ -106,13 +107,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'trading-czar-ledger.csv';
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile('trading-czar-ledger.csv', csv, 'text/csv;charset=utf-8;');
   };
 
   return (
@@ -189,17 +184,17 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
-                <th className="py-2.5 px-4">Timestamp</th>
-                <th className="py-2.5 px-4">Symbol</th>
-                <th className="py-2.5 px-4">Side</th>
-                <th className="py-2.5 px-4">Source</th>
-                <th className="py-2.5 px-4 text-right">Qty</th>
-                <th className="py-2.5 px-4 text-right">Fill Price</th>
-                <th className="py-2.5 px-4 text-right">Fee</th>
-                <th className="py-2.5 px-4 text-right">Impact (IEX Proxy)</th>
-                <th className="py-2.5 px-4 text-right">Czar Factor</th>
-                <th className="py-2.5 px-4 text-right">Realized P&amp;L</th>
-                <th className="py-2.5 px-4">Decision Rationale</th>
+                <th scope="col" className="py-2.5 px-4">Timestamp</th>
+                <th scope="col" className="py-2.5 px-4">Symbol</th>
+                <th scope="col" className="py-2.5 px-4">Side</th>
+                <th scope="col" className="py-2.5 px-4">Source</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Qty</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Fill Price</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Fee</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Impact (IEX Proxy)</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Czar Factor</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Realized P&amp;L</th>
+                <th scope="col" className="py-2.5 px-4">Decision Rationale</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">

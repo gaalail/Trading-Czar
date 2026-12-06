@@ -339,6 +339,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               ref={fileInputRef}
               type="file"
               accept=".csv,text/csv"
+              aria-label="Upload custom OHLCV CSV dataset"
               onChange={handleCsvFileChange}
               className="hidden"
             />
@@ -408,7 +409,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             })}
           </div>
 
-          {datasetError && <div className="text-xs text-rose-500 w-full">{datasetError}</div>}
+          {datasetError && (
+            <div role="alert" aria-live="polite" className="text-xs text-rose-500 w-full">
+              {datasetError}
+            </div>
+          )}
         </div>
 
         <div className="border-b border-slate-200/80 dark:border-slate-800/80">
@@ -426,15 +431,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-4">Strategy Sleeve</th>
-                  <th className="py-2.5 px-4">Validation</th>
-                  <th className="py-2.5 px-4 text-right">IS Return</th>
-                  <th className="py-2.5 px-4 text-right">OOS Return</th>
-                  <th className="py-2.5 px-4 text-right">EW Bench</th>
-                  <th className="py-2.5 px-4 text-right">OOS Sharpe / Sortino</th>
-                  <th className="py-2.5 px-4 text-right">Max DD</th>
-                  <th className="py-2.5 px-4 text-right">Closed / Blocks</th>
-                  <th className="py-2.5 px-4 text-right">Action</th>
+                  <th scope="col" className="py-2.5 px-4">Strategy Sleeve</th>
+                  <th scope="col" className="py-2.5 px-4">Validation</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">IS Return</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">OOS Return</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">EW Bench</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">OOS Sharpe / Sortino</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Max DD</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Closed / Blocks</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
@@ -496,7 +501,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleLogPortfolio(s)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-xs text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                         >
                           {justSaved ? (
                             <>
@@ -523,18 +528,18 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
-                <th className="py-2.5 px-4">Strategy</th>
-                <th className="py-2.5 px-4">Symbol</th>
-                <th className="py-2.5 px-4">Validation Check</th>
-                <th className="py-2.5 px-4">Dataset Fingerprint</th>
-                <th className="py-2.5 px-4 text-right">IS Return</th>
-                <th className="py-2.5 px-4 text-right">OOS Return</th>
-                <th className="py-2.5 px-4 text-right">OOS Bench</th>
-                <th className="py-2.5 px-4 text-right">IS / OOS Sharpe</th>
-                <th className="py-2.5 px-4 text-right">Max DD</th>
-                <th className="py-2.5 px-4 text-right">Win Rate</th>
-                <th className="py-2.5 px-4 text-right">Trades</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                <th scope="col" className="py-2.5 px-4">Strategy</th>
+                <th scope="col" className="py-2.5 px-4">Symbol</th>
+                <th scope="col" className="py-2.5 px-4">Validation Check</th>
+                <th scope="col" className="py-2.5 px-4">Dataset Fingerprint</th>
+                <th scope="col" className="py-2.5 px-4 text-right">IS Return</th>
+                <th scope="col" className="py-2.5 px-4 text-right">OOS Return</th>
+                <th scope="col" className="py-2.5 px-4 text-right">OOS Bench</th>
+                <th scope="col" className="py-2.5 px-4 text-right">IS / OOS Sharpe</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Max DD</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Win Rate</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Trades</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
@@ -607,7 +612,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleLog(r)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-xs text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                         >
                           {justSaved ? (
                             <>
@@ -624,7 +629,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectStrategyAndSymbol(r.strategyId, r.symbol)}
-                          className="text-xs font-medium text-slate-900 dark:text-slate-100 underline underline-offset-4 hover:opacity-75 cursor-pointer"
+                          className="rounded-xs text-xs font-medium text-slate-900 dark:text-slate-100 underline underline-offset-4 hover:opacity-75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                         >
                           Load Desk
                         </button>

@@ -594,10 +594,14 @@ function pearsonCorrelation(xs: number[], ys: number[]): number | null {
   return Number((num / denom).toFixed(3));
 }
 
+export type CzarAblationDirection = 'momentum' | 'fade';
+
 export function evaluateCzarAblation(
   candles: Candle[],
-  roundTripCostBps = 4
+  roundTripCostBps = 4,
+  direction: CzarAblationDirection = 'momentum'
 ): CzarAblationRow[] {
+  const dirSign = direction === 'fade' ? -1 : 1;
   const startIdx = candles.length > 35 ? 20 : Math.min(5, candles.length);
   const variants: Array<{
     id: CzarAblationRow['id'];
@@ -730,7 +734,7 @@ export function evaluateCzarAblation(
       if (i + 4 < candles.length && c.close > 0) {
         const centered = sig - v.baseline;
         if (Math.abs(centered) >= v.gate) {
-          const dir = centered >= 0 ? 1 : -1;
+          const dir = (centered >= 0 ? 1 : -1) * dirSign;
           const fwdRet = ((candles[i + 4].close - c.close) / c.close) * dir;
           count4++;
           if (fwdRet > 0) hits4++;
@@ -863,3 +867,54 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
   ]);
   return [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }
+
+/**
+ * Strips derived indicator fields down to the minimal causal OHLCV fields so
+ * disk snapshots stay compact and can be deterministically re-enriched on load.
+ */
+export function stripCandleToRaw(c: RawCandle): RawCandle {
+  const raw: RawCandle = {
+    index: c.index,
+    timestamp: c.timestamp,
+    isRegularHours: Boolean(c.isRegularHours),
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+    volume: c.volume,
+  };
+  if (typeof c.barEpochMs === 'number' && Number.isFinite(c.barEpochMs)) {
+    raw.barEpochMs = c.barEpochMs;
+  }
+  return raw;
+}
+
+/**
+ * Checks whether a persisted candle array lacks core or current observational
+ * indicator fields (e.g. compact raw OHLCV or pre-CF₂ workspace snapshots).
+ */
+export function needsMarketIntelligenceHydration(
+  candles: ReadonlyArray<Partial<Candle>>
+): boolean {
+  if (candles.length === 0) return false;
+  const latest = candles[candles.length - 1];
+  const first = candles[0];
+  return (
+    typeof latest.regime !== 'string' ||
+    typeof latest.ema9 !== 'number' ||
+    typeof latest.czarFactor !== 'number' ||
+    typeof latest.czarFactorRaw !== 'number' ||
+    typeof latest.czarTrendDelta !== 'number' ||
+    typeof latest.czarVolNormTier !== 'string' ||
+    typeof first.czarFactor !== 'number'
+  );
+}
+
+export function hydrateCandleSeries(candles: ReadonlyArray<RawCandle & Partial<Candle>>): Candle[] {
+  if (candles.length === 0) return [];
+  if (!needsMarketIntelligenceHydration(candles)) {
+    return candles as Candle[];
+  }
+  return enrichMarketIntelligence(candles.map(stripCandleToRaw));
+}
+

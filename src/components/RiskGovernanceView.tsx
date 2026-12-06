@@ -420,11 +420,11 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#090E18]">
-                    <th className="py-2.5 px-4">Time</th>
-                    <th className="py-2.5 px-4">Symbol</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4">Rule</th>
-                    <th className="py-2.5 px-4">Detail</th>
+                    <th scope="col" className="py-2.5 px-4">Time</th>
+                    <th scope="col" className="py-2.5 px-4">Symbol</th>
+                    <th scope="col" className="py-2.5 px-4">Status</th>
+                    <th scope="col" className="py-2.5 px-4">Rule</th>
+                    <th scope="col" className="py-2.5 px-4">Detail</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">

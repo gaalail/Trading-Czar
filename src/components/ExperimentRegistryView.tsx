@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Plus, Search, Trash2 } from 'lucide-react';
 import type { ExperimentRecord, ExperimentVerdict } from '../engine/types';
+import { downloadTextFile } from '../lib/download';
 import { Button } from './ui/Button';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
@@ -45,15 +46,11 @@ export const ExperimentRegistryView: React.FC<ExperimentRegistryViewProps> = ({
   }, [experiments, query, verdictFilter]);
 
   const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(filtered, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'trading-czar-experiments.json';
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(
+      'trading-czar-experiments.json',
+      JSON.stringify(filtered, null, 2),
+      'application/json;charset=utf-8;'
+    );
   };
 
   return (

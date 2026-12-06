@@ -7,7 +7,9 @@ import {
   computeCzarLegacy,
   computeCzarVolumeMultiplier,
   evaluateCzarAblation,
+  type CzarAblationDirection,
 } from '../engine/intelligence/indicators';
+import { downloadTextFile } from '../lib/download';
 import { cn } from '../lib/utils';
 
 interface PriceChartProps {
@@ -111,6 +113,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   const [showCzar, setShowCzar] = useState(true);
   const [czarVariant, setCzarVariant] = useState<CzarVariant>('stretch');
   const [showAblation, setShowAblation] = useState(false);
+  const [ablationDirection, setAblationDirection] = useState<CzarAblationDirection>('momentum');
 
   const visibleCandles = useMemo(() => candles.slice(-64), [candles]);
 
@@ -188,8 +191,8 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   }, [visibleCandles, czarVariant]);
 
   const ablationRows = useMemo(
-    () => (showCzar && showAblation ? evaluateCzarAblation(candles) : []),
-    [showCzar, showAblation, candles]
+    () => (showCzar && showAblation ? evaluateCzarAblation(candles, 4, ablationDirection) : []),
+    [showCzar, showAblation, candles, ablationDirection]
   );
 
   const width = 920;
@@ -391,14 +394,31 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   const handleExportBarsCsv = () => {
     if (candles.length === 0) return;
     const csv = buildCzarBarsCsv(symbol, candles);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `trading-czar-${symbol.toLowerCase()}-bars.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(`trading-czar-${symbol.toLowerCase()}-bars.csv`, csv, 'text/csv;charset=utf-8;');
   };
+
+  const handleChartKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (visibleCandles.length === 0) return;
+    const lastIdx = visibleCandles.length - 1;
+    const current = hoverIndex ?? lastIdx;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHoverIndex(Math.max(0, current - 1));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setHoverIndex(Math.min(lastIdx, current + 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setHoverIndex(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setHoverIndex(lastIdx);
+    } else if (e.key === 'Escape') {
+      setHoverIndex(null);
+    }
+  };
+
+  const chartAriaLabel = `${symbol} price chart (${visibleCandles.length} visible bars). Active bar ${activeCandle.timestamp}: open $${activeCandle.open.toFixed(2)}, high $${activeCandle.high.toFixed(2)}, low $${activeCandle.low.toFixed(2)}, close $${activeCandle.close.toFixed(2)}, regime ${activeCandle.regime}, ${czarVariant === 'legacy' ? 'Czar v1' : 'CF₂'} ${activeCzarScore >= 0 ? '+' : ''}${activeCzarScore.toFixed(2)} (${activeCzarState.label}). Use Left and Right arrow keys to scrub bars.`;
 
   const hoverCzarY =
     hoverIndex !== null && czarScores[hoverIndex] !== undefined
@@ -518,8 +538,13 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
       <div className="relative w-full overflow-hidden px-2 pt-2 pb-1">
         <svg
           viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label={chartAriaLabel}
+          tabIndex={0}
+          onKeyDown={handleChartKeyDown}
+          onBlur={() => setHoverIndex(null)}
           className={cn(
-            'w-full select-none',
+            'w-full select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45',
             showCzar ? 'h-[362px] sm:h-[424px]' : 'h-[300px] sm:h-[344px]'
           )}
           onMouseLeave={() => setHoverIndex(null)}
@@ -1065,9 +1090,40 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 <span>
                   Observational Forward-Return Ablation · {symbol} ({ablationRows[0]?.sampleSize ?? 0} bars · 4bps est. cost)
                 </span>
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Ablation trade direction"
+                    className="inline-flex items-center rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070B12] p-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'momentum', label: 'Momentum', title: 'Simulate trading in the direction of the signal (+signal = long)' },
+                        { id: 'fade', label: 'Fade', title: 'Simulate mean-reversion fade against the signal (+signal = short/fade)' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = ablationDirection === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          title={opt.title}
+                          onClick={() => setAblationDirection(opt.id)}
+                          className={cn(
+                            'font-sans px-1.5 py-0.5 text-[10px] font-medium rounded-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
+                            active
+                              ? 'bg-sky-500/15 text-sky-800 dark:bg-sky-400/20 dark:text-sky-200'
+                              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <span className="font-mono tabular-nums">
-                    IC = corr(signal, fwd return) · unclipped raw data in CSV
+                    IC = raw corr(signal, fwd) · {ablationDirection === 'fade' ? 'Hit/Net/MFE inverted' : 'unclipped in CSV'}
                   </span>
                   <button
                     type="button"
@@ -1083,29 +1139,30 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
               <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-sans">
-                    <th className="py-1.5 pr-3 font-medium">Variant</th>
-                    <th className="py-1.5 px-2 text-right font-medium">IC 1b</th>
-                    <th className="py-1.5 px-2 text-right font-medium">IC 2b</th>
-                    <th className="py-1.5 px-2 text-right font-medium">IC 4b</th>
-                    <th className="py-1.5 px-2 text-right font-medium">IC 8b</th>
-                    <th className="py-1.5 px-2 text-right font-medium">Hit 4b (n)</th>
-                    <th className="py-1.5 px-2 text-right font-medium">Net 4b</th>
-                    <th className="py-1.5 px-2 text-right font-medium">MFE/MAE</th>
-                    <th className="py-1.5 pl-2 text-right font-medium">r(Raw Z)</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Variant</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">IC 1b</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">IC 2b</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">IC 4b</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">IC 8b</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">Hit 4b (n)</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">Net 4b</th>
+                    <th scope="col" className="py-1.5 px-2 text-right font-medium">MFE/MAE</th>
+                    <th scope="col" className="py-1.5 pl-2 text-right font-medium">r(Raw Z)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
                   {ablationRows.map((row) => {
                     const fmtIc = (v: number | null) =>
                       v === null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
-                    const toneIc = (v: number | null) =>
-                      v === null
-                        ? 'text-slate-400'
-                        : v >= 0.08
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : v <= -0.08
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-slate-600 dark:text-slate-300';
+                    const toneIc = (v: number | null) => {
+                      if (v === null) return 'text-slate-400';
+                      const aligned = ablationDirection === 'fade' ? -v : v;
+                      return aligned >= 0.08
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : aligned <= -0.08
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-600 dark:text-slate-300';
+                    };
                     return (
                       <tr key={row.id} className="text-slate-700 dark:text-slate-200">
                         <td className="py-1.5 pr-3 font-sans font-medium whitespace-nowrap">

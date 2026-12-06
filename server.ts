@@ -13,7 +13,11 @@ import {
   createInitialMetaAllocator,
   stepMetaAllocator,
 } from './src/engine/intelligence/allocator';
-import { enrichMarketIntelligence } from './src/engine/intelligence/indicators';
+import {
+  enrichMarketIntelligence,
+  hydrateCandleSeries,
+  stripCandleToRaw,
+} from './src/engine/intelligence/indicators';
 import {
   computeBarsHeld,
   computeTotalEquity,
@@ -143,20 +147,33 @@ function readLiveStateFromDisk(): LiveDeskServerState {
       allowShortSelling: false,
       allowMargin: false,
     };
+    let hydratedCandlesBySymbol: Record<SymbolId, Candle[]> | null = null;
+    if (parsed.candlesBySymbol && typeof parsed.candlesBySymbol === 'object') {
+      hydratedCandlesBySymbol = {};
+      for (const [sym, bars] of Object.entries(parsed.candlesBySymbol)) {
+        if (Array.isArray(bars) && bars.length > 0) {
+          hydratedCandlesBySymbol[sym] = hydrateCandleSeries(bars);
+        } else {
+          hydratedCandlesBySymbol[sym] = [];
+        }
+      }
+    }
+
     const mergedSymbols = normalizeSymbolList([
       ...CORE_SYMBOL_IDS,
       ...(Array.isArray(parsed.activeSymbols) ? parsed.activeSymbols : []),
-      ...(parsed.candlesBySymbol ? Object.keys(parsed.candlesBySymbol) : []),
+      ...(hydratedCandlesBySymbol ? Object.keys(hydratedCandlesBySymbol) : []),
     ]);
     return {
       ...defaults,
       ...parsed,
+      candlesBySymbol: hydratedCandlesBySymbol,
       activeSymbols: Array.isArray(parsed.activeSymbols) && parsed.activeSymbols.length >= CORE_SYMBOL_IDS.length
         ? normalizeSymbolList(parsed.activeSymbols)
         : mergedSymbols,
       strategyConfigs,
       riskLimits,
-      initialized: Boolean(parsed.candlesBySymbol && parsed.sleeves),
+      initialized: Boolean(hydratedCandlesBySymbol && parsed.sleeves),
     };
   } catch {
     return createEmptyLiveState();
@@ -168,8 +185,20 @@ function writeLiveStateToDisk(state: LiveDeskServerState): void {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+  const compactCandlesBySymbol = state.candlesBySymbol
+    ? Object.fromEntries(
+        Object.entries(state.candlesBySymbol).map(([sym, bars]) => [
+          sym,
+          Array.isArray(bars) ? bars.map(stripCandleToRaw) : [],
+        ])
+      )
+    : null;
+  const payload = {
+    ...state,
+    candlesBySymbol: compactCandlesBySymbol,
+  };
   const tmpPath = `${LIVE_STATE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state) + '\n', 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(payload) + '\n', 'utf8');
   fs.renameSync(tmpPath, LIVE_STATE_PATH);
 }
 

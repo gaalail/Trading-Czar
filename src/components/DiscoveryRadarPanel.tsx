@@ -151,7 +151,11 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
       )}
 
       {error && (
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 text-xs text-rose-600 dark:text-rose-400">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 text-xs text-rose-600 dark:text-rose-400"
+        >
           {error}
         </div>
       )}
@@ -187,23 +191,23 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
-                <th className="py-2.5 px-4">Ticker</th>
-                <th className="py-2.5 px-4">Discovery Source</th>
-                <th className="py-2.5 px-4 text-right">Last Price</th>
-                <th className="py-2.5 px-4 text-right">Day Change</th>
-                <th className="py-2.5 px-4 text-right" title="Time-of-day session-normalized Relative Volume">
+                <th scope="col" className="py-2.5 px-4">Ticker</th>
+                <th scope="col" className="py-2.5 px-4">Discovery Source</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Last Price</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Day Change</th>
+                <th scope="col" className="py-2.5 px-4 text-right" title="Time-of-day session-normalized Relative Volume">
                   Sess RVOL
                 </th>
-                <th className="py-2.5 px-4 text-right" title="Day range width and close position inside day high-low range">
+                <th scope="col" className="py-2.5 px-4 text-right" title="Day range width and close position inside day high-low range">
                   Range · Loc
                 </th>
-                <th className="py-2.5 px-4 text-right" title="Live quote bid-ask spread and share volume">
+                <th scope="col" className="py-2.5 px-4 text-right" title="Live quote bid-ask spread and share volume">
                   Spread · Vol
                 </th>
-                <th className="py-2.5 px-4">Long Fit</th>
-                <th className="py-2.5 px-4">Gate</th>
-                <th className="py-2.5 px-4 text-right">Radar Score</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                <th scope="col" className="py-2.5 px-4">Long Fit</th>
+                <th scope="col" className="py-2.5 px-4">Gate</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Radar Score</th>
+                <th scope="col" className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">

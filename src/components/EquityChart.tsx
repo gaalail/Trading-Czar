@@ -114,7 +114,34 @@ export const EquityChart: React.FC<EquityChartProps> = ({
   const spreadPct = activeBench > 0 ? ((activeEquity - activeBench) / activeBench) * 100 : 0;
 
   const activeColor = SLEEVE_COLORS[activeStrategyId] ?? SLEEVE_COLORS['neural-perceptron'];
+  const activeSleeveLabel =
+    sleeves.find((s) => s.id === activeStrategyId)?.label ?? sleeves[0]?.label ?? 'Active sleeve';
   const yTicks = [minVal, (minVal + maxVal) / 2, maxVal];
+
+  const handleChartKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (primaryCurve.length === 0) return;
+    const lastIdx = primaryCurve.length - 1;
+    const current = hoverIdx ?? lastIdx;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHoverIdx(Math.max(0, current - 1));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setHoverIdx(Math.min(lastIdx, current + 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setHoverIdx(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setHoverIdx(lastIdx);
+    } else if (e.key === 'Escape') {
+      setHoverIdx(null);
+    }
+  };
+
+  const chartAriaLabel = activePoint
+    ? `Strategy sleeve equity curve vs benchmark (${primaryCurve.length} points). ${activeSleeveLabel} at ${activePoint.timestamp}: $${activeEquity.toFixed(0)} vs benchmark $${activeBench.toFixed(0)} (${spreadPct >= 0 ? '+' : ''}${spreadPct.toFixed(2)}%). Use Left and Right arrow keys to scrub.`
+    : 'Strategy sleeve equity curve vs benchmark.';
 
   return (
     <div className="flex flex-col h-full">
@@ -167,7 +194,12 @@ export const EquityChart: React.FC<EquityChartProps> = ({
       <div className="px-3 py-2 flex-1 flex items-center">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-[212px] select-none"
+          role="img"
+          aria-label={chartAriaLabel}
+          tabIndex={0}
+          onKeyDown={handleChartKeyDown}
+          onBlur={() => setHoverIdx(null)}
+          className="w-full h-[212px] select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>

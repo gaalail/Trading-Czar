@@ -32,7 +32,10 @@ import {
   enrichMarketIntelligence,
   evaluateCzarAblation,
   getRegimeNormalizer,
+  hydrateCandleSeries,
+  needsMarketIntelligenceHydration,
   softClipCzar,
+  stripCandleToRaw,
 } from '../src/engine/intelligence/indicators';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
 import {
@@ -1772,5 +1775,45 @@ describe('Layer Separation & Research Integrity', () => {
     expect(fill.er20).toBeCloseTo(lastNvda.er20, 4);
     expect(fill.adx14).toBeCloseTo(lastNvda.adx14, 2);
     expect(fill.regime).toBe(lastNvda.regime);
+  });
+
+  it('Compacts enriched candles to raw OHLCV, hydrates stale series deterministically, and flips trade direction cleanly in fade ablation mode', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 120, 4242);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    expect(needsMarketIntelligenceHydration(enriched)).toBe(false);
+
+    // Strip to minimal raw OHLCV (simulates compact workspace.json persistence)
+    const compact = enriched.map(stripCandleToRaw);
+    expect(Object.keys(compact[0]).sort()).toEqual(
+      ['close', 'high', 'index', 'isRegularHours', 'low', 'open', 'timestamp', 'volume']
+    );
+    expect(needsMarketIntelligenceHydration(compact)).toBe(true);
+
+    // Simulate legacy pre-CF2 enriched snapshot (has ema9/regime, missing czarFactor*)
+    const legacySnapshot = enriched.map(({ czarFactor: _a, czarFactorRaw: _b, czarVolNormTier: _c, czarTrendDelta: _d, ...rest }) => rest);
+    expect(needsMarketIntelligenceHydration(legacySnapshot)).toBe(true);
+
+    // Hydrating either compact or legacy series reproduces exact CF2 outputs
+    const fromCompact = hydrateCandleSeries(compact);
+    const fromLegacy = hydrateCandleSeries(legacySnapshot);
+    const last = enriched.length - 1;
+    expect(fromCompact[last]).toEqual(enriched[last]);
+    expect(fromLegacy[last]).toEqual(enriched[last]);
+
+    // Observational fade mode preserves raw IC & signal count while inverting gross 4-bar return around round-trip cost
+    const costBps = 4;
+    const momRows = evaluateCzarAblation(enriched, costBps, 'momentum');
+    const fadeRows = evaluateCzarAblation(enriched, costBps, 'fade');
+    expect(fadeRows.length).toBe(momRows.length);
+    for (let i = 0; i < momRows.length; i++) {
+      expect(fadeRows[i].id).toBe(momRows[i].id);
+      expect(fadeRows[i].ic1).toBe(momRows[i].ic1);
+      expect(fadeRows[i].ic4).toBe(momRows[i].ic4);
+      expect(fadeRows[i].signalCount4).toBe(momRows[i].signalCount4);
+      if (momRows[i].avgNetRet4Bps !== null && fadeRows[i].avgNetRet4Bps !== null) {
+        // (gross - cost) + (-gross - cost) === -2 * cost
+        expect(momRows[i].avgNetRet4Bps! + fadeRows[i].avgNetRet4Bps!).toBeCloseTo(-2 * costBps, 0);
+      }
+    }
   });
 });

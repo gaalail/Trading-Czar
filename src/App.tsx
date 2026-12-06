@@ -1450,24 +1450,25 @@ export function App() {
           type="button"
           onClick={() => setMobileMenuOpen(false)}
           aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          className="lg:hidden p-1.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <nav className="p-3 space-y-1 border-b border-slate-200/80 dark:border-slate-800/80">
+      <nav aria-label="Primary navigation" className="p-3 space-y-1 border-b border-slate-200/80 dark:border-slate-800/80">
         {navItems.map((item) => {
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45 ${
                 active
                   ? 'bg-slate-900 text-white dark:bg-sky-500/15 dark:text-sky-300 dark:ring-1 dark:ring-sky-400/30'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
@@ -1541,7 +1542,11 @@ export function App() {
         )}
 
         {universeNotice && (
-          <div className="mx-1 mb-2 px-2 py-1.5 rounded text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20">
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-1 mb-2 px-2 py-1.5 rounded text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20"
+          >
             {universeNotice}
           </div>
         )}
@@ -1608,7 +1613,7 @@ export function App() {
                       setActiveTab('desk');
                       setMobileMenuOpen(false);
                     }}
-                    className="flex-1 min-w-0 flex items-center justify-between text-left cursor-pointer"
+                    className="flex-1 min-w-0 flex items-center justify-between text-left rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -1673,7 +1678,7 @@ export function App() {
                       onClick={() => void handleRemoveTicker(profile.id)}
                       title={`Remove ${profile.id} from active watchlist`}
                       aria-label={`Remove ${profile.id} from watchlist`}
-                      className="ml-1.5 p-0.5 rounded text-slate-400 opacity-0 group-hover:opacity-100 hover:text-rose-500 focus:opacity-100 transition-opacity cursor-pointer"
+                      className="ml-1.5 p-0.5 rounded text-slate-400 opacity-0 group-hover:opacity-100 hover:text-rose-500 focus:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45 transition-opacity cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -1708,6 +1713,12 @@ export function App() {
 
   return (
     <div className="min-h-screen flex desk-canvas-bg text-slate-900 dark:text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2.5 focus:left-2.5 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-slate-900 focus:text-white dark:focus:bg-sky-500 dark:focus:text-slate-950 focus:text-xs focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-sky-400"
+      >
+        Skip to main content
+      </a>
       <aside className="hidden lg:block w-68 shrink-0 bg-white/95 dark:bg-[#080D16]/95 border-r border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md">
         <div className="sticky top-0 h-screen">{SidebarContent}</div>
       </aside>
@@ -1778,14 +1789,18 @@ export function App() {
           </div>
         </header>
         {(alpacaFeedError || (feedMode === 'alpaca' && liveServerMeta.heartbeatAlert)) && (
-          <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/60 px-6 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-4">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/60 px-6 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-4"
+          >
             <span>{alpacaFeedError ?? liveServerMeta.heartbeatAlert}</span>
             <div className="flex items-center gap-3 shrink-0">
               {feedMode === 'alpaca' && (
                 <button
                   type="button"
                   onClick={() => void syncAlpacaLiveWorkspace(false, false)}
-                  className="underline cursor-pointer"
+                  className="rounded-xs underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50"
                 >
                   Retry Sync
                 </button>
@@ -1794,7 +1809,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setAlpacaFeedError(null)}
-                  className="underline cursor-pointer"
+                  className="rounded-xs underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50"
                 >
                   Dismiss
                 </button>
@@ -1803,7 +1818,11 @@ export function App() {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5 focus:outline-none"
+        >
           <Surface className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               {alpacaStatus.configured && (
@@ -2170,7 +2189,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => setInspectedTicker(null)}
-                            className="text-xs font-medium text-sky-600 dark:text-sky-400 underline underline-offset-4 hover:opacity-80 cursor-pointer"
+                            className="rounded-xs text-xs font-medium text-sky-600 dark:text-sky-400 underline underline-offset-4 hover:opacity-80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                           >
                             Return to {resolvedActiveSymbol}
                           </button>
@@ -2466,7 +2485,7 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setActiveTab('ledger')}
-                      className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:opacity-80 underline underline-offset-4 cursor-pointer"
+                      className="rounded-xs text-xs font-medium text-sky-600 dark:text-sky-400 hover:opacity-80 underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                     >
                       View Sleeve Ledger
                     </button>
@@ -2486,12 +2505,12 @@ export function App() {
                       <table className="w-full text-left border-collapse">
                         <thead>
                           <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
-                            <th className="py-2.5 px-4">Symbol</th>
-                            <th className="py-2.5 px-4 text-right">Qty</th>
-                            <th className="py-2.5 px-4 text-right">Avg Entry</th>
-                            <th className="py-2.5 px-4 text-right">Mark</th>
-                            <th className="py-2.5 px-4 text-right">Unrealized P&amp;L</th>
-                            <th className="py-2.5 px-4 text-right">Action</th>
+                            <th scope="col" className="py-2.5 px-4">Symbol</th>
+                            <th scope="col" className="py-2.5 px-4 text-right">Qty</th>
+                            <th scope="col" className="py-2.5 px-4 text-right">Avg Entry</th>
+                            <th scope="col" className="py-2.5 px-4 text-right">Mark</th>
+                            <th scope="col" className="py-2.5 px-4 text-right">Unrealized P&amp;L</th>
+                            <th scope="col" className="py-2.5 px-4 text-right">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
@@ -2504,7 +2523,7 @@ export function App() {
                                 <button
                                   type="button"
                                   onClick={() => setActiveSymbol(pos.symbol)}
-                                  className="hover:underline cursor-pointer"
+                                  className="rounded-xs hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
                                 >
                                   {pos.symbol}
                                 </button>
@@ -2531,7 +2550,7 @@ export function App() {
                                 <button
                                   type="button"
                                   onClick={() => handleManualOrder('SELL', pos.symbol)}
-                                  className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                  className="rounded-xs text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/45"
                                 >
                                   Close
                                 </button>
@@ -2575,15 +2594,15 @@ export function App() {
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#0B111D]">
                       <tr className="border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
-                        <th className="py-2.5 px-4">Symbol</th>
-                        <th className="py-2.5 px-4 text-right">Last Price</th>
-                        <th className="py-2.5 px-4">Regime</th>
-                        <th className="py-2.5 px-4">Session</th>
-                        <th className="py-2.5 px-4 text-right">BB Z-Score</th>
-                        <th className="py-2.5 px-4 text-right">Vol Z</th>
-                        <th className="py-2.5 px-4 text-right">ATR %</th>
-                        <th className="py-2.5 px-4">Signal</th>
-                        <th className="py-2.5 px-4 text-right">Setup Score</th>
+                        <th scope="col" className="py-2.5 px-4">Symbol</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">Last Price</th>
+                        <th scope="col" className="py-2.5 px-4">Regime</th>
+                        <th scope="col" className="py-2.5 px-4">Session</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">BB Z-Score</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">Vol Z</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">ATR %</th>
+                        <th scope="col" className="py-2.5 px-4">Signal</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">Setup Score</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
