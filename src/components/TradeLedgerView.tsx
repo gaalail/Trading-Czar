@@ -46,12 +46,21 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'IEXParticipationPct',
       'RealizedPnL',
       'Confidence',
-      'CzarFactor',
+      'CzarFactor_CF2',
+      'CzarTrend_EMA',
+      'CzarImpulse_Bar',
+      'CzarLegacy_v1',
+      'CzarPriceZ_Prior20',
+      'CzarEmaAtr',
+      'CzarVolZ_LogMAD',
+      'CzarRegimeScale_R',
       'ZScore20',
       'VolumeZ',
       'Regime',
       'Rationale',
     ];
+    const fmt = (v: number | undefined, decimals = 3) =>
+      typeof v === 'number' && Number.isFinite(v) ? v.toFixed(decimals) : '';
     const rows = filtered.map((t) => [
       t.id,
       t.timestamp,
@@ -65,9 +74,16 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       t.iexParticipationPct !== undefined ? `${t.iexParticipationPct.toFixed(2)}%` : '',
       t.realizedPnl !== null ? t.realizedPnl.toFixed(2) : '',
       t.confidence !== null ? `${(t.confidence * 100).toFixed(1)}%` : '',
-      typeof t.czarFactor === 'number' ? t.czarFactor.toFixed(3) : '',
-      typeof t.zScore20 === 'number' ? t.zScore20.toFixed(3) : '',
-      typeof t.volumeZ === 'number' ? t.volumeZ.toFixed(3) : '',
+      fmt(t.czarFactor, 3),
+      fmt(t.czarTrend, 3),
+      fmt(t.czarImpulse, 3),
+      fmt(t.czarLegacy, 3),
+      fmt(t.czarPriceZ, 3),
+      fmt(t.czarEmaAtr, 3),
+      fmt(t.czarVolZ, 3),
+      fmt(t.czarRegimeScale, 4),
+      fmt(t.zScore20, 3),
+      fmt(t.volumeZ, 3),
       t.regime ?? '',
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
@@ -214,15 +230,25 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                     className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
                       typeof t.czarFactor !== 'number'
                         ? 'text-slate-400'
-                        : t.czarFactor >= 2.0
+                        : t.czarFactor >= 1.75
                           ? 'text-emerald-600 dark:text-emerald-400'
-                          : t.czarFactor <= -2.0
+                          : t.czarFactor <= -1.75
                             ? 'text-rose-600 dark:text-rose-400'
                             : 'text-slate-600 dark:text-slate-300'
                     }`}
                     title={
-                      typeof t.zScore20 === 'number' && typeof t.volumeZ === 'number'
-                        ? `Z=${t.zScore20.toFixed(2)} · VolZ=${t.volumeZ.toFixed(2)} · ${t.regime ?? ''}`
+                      typeof t.czarFactor === 'number'
+                        ? [
+                            `CF₂=${t.czarFactor.toFixed(2)}`,
+                            typeof t.czarTrend === 'number' ? `Trend=${t.czarTrend.toFixed(2)}` : null,
+                            typeof t.czarImpulse === 'number' ? `Imp=${t.czarImpulse.toFixed(2)}` : null,
+                            typeof t.czarLegacy === 'number' ? `v1=${t.czarLegacy.toFixed(2)}` : null,
+                            typeof t.czarVolZ === 'number' ? `logVolZ=${t.czarVolZ.toFixed(2)}` : null,
+                            typeof t.czarRegimeScale === 'number' ? `R=${t.czarRegimeScale.toFixed(2)}` : null,
+                            t.regime ?? null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
                         : undefined
                     }
                   >

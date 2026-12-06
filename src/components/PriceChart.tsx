@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import type { Candle, TradeFill } from '../engine/types';
-import { computeCzarFactor } from '../engine/intelligence/indicators';
+import {
+  computeCzarFactor,
+  computeCzarLegacy,
+  computeCzarVolumeMultiplier,
+  evaluateCzarAblation,
+} from '../engine/intelligence/indicators';
 import { cn } from '../lib/utils';
 
 interface PriceChartProps {
@@ -9,24 +14,89 @@ interface PriceChartProps {
   symbol: string;
 }
 
-const CZAR_BULL_INFLECTION = 2.0;
-const CZAR_BEAR_INFLECTION = -2.0;
+type CzarVariant = 'stretch' | 'trend' | 'impulse' | 'legacy';
 
-function resolveCzarFactor(c: Candle): number {
-  const z = Number.isFinite(c.zScore20) ? c.zScore20 : 0;
-  const volZ = Number.isFinite(c.volumeZ) ? c.volumeZ : 0;
-  return computeCzarFactor(z, volZ, c.regime);
+const CZAR_VARIANT_META: Record<
+  CzarVariant,
+  { short: string; title: string; gate: number; baseline: number }
+> = {
+  stretch: {
+    short: 'B · Stretch',
+    title: 'CF₂ Stretch (Prior-20 Z × Log-MAD Vol / R)',
+    gate: 1.75,
+    baseline: 0,
+  },
+  trend: {
+    short: 'C · Trend',
+    title: 'CF₂ Trend ((EMA9−EMA21)/ATR × Log-MAD Vol / R)',
+    gate: 1.75,
+    baseline: 0,
+  },
+  impulse: {
+    short: 'Impulse',
+    title: 'CF₂ Bar Impulse (Body/ATR + CLV × Log-MAD Vol / R)',
+    gate: 1.75,
+    baseline: 0,
+  },
+  legacy: {
+    short: 'A · Legacy',
+    title: 'Legacy v1 ((1+Z)(1+VolZ) / Regime)',
+    gate: 2.0,
+    baseline: 1,
+  },
+};
+
+function resolveCzarValue(c: Candle, variant: CzarVariant): number {
+  const volZ = typeof c.czarVolZ === 'number' && Number.isFinite(c.czarVolZ) ? c.czarVolZ : c.volumeZ;
+  const scale =
+    typeof c.czarRegimeScale === 'number' && Number.isFinite(c.czarRegimeScale)
+      ? c.czarRegimeScale
+      : 1.0;
+
+  if (variant === 'stretch') {
+    if (typeof c.czarFactor === 'number' && Number.isFinite(c.czarFactor)) return c.czarFactor;
+    return computeCzarFactor(c.czarPriceZ ?? c.zScore20, volZ, scale);
+  }
+  if (variant === 'trend') {
+    if (typeof c.czarTrend === 'number' && Number.isFinite(c.czarTrend)) return c.czarTrend;
+    const safeAtr = Math.max(c.atr14, c.close * 0.001, 1e-4);
+    return computeCzarFactor(c.czarEmaAtr ?? (c.ema9 - c.ema21) / safeAtr, volZ, scale);
+  }
+  if (variant === 'impulse') {
+    if (typeof c.czarImpulse === 'number' && Number.isFinite(c.czarImpulse)) return c.czarImpulse;
+    const safeAtr = Math.max(c.atr14, c.close * 0.001, 1e-4);
+    const raw = 0.65 * ((c.close - c.open) / safeAtr) + 0.35 * (c.clv ?? 0);
+    return computeCzarFactor(raw, volZ, scale);
+  }
+  if (typeof c.czarLegacy === 'number' && Number.isFinite(c.czarLegacy)) return c.czarLegacy;
+  return computeCzarLegacy(c.zScore20, c.volumeZ, c.regime);
 }
 
-function describeCzarState(score: number): { label: string; tone: string } {
-  if (score >= CZAR_BULL_INFLECTION) {
+function describeCzarState(
+  score: number,
+  variant: CzarVariant,
+  trendScore: number
+): { label: string; tone: string } {
+  const gate = CZAR_VARIANT_META[variant].gate;
+  if (variant === 'stretch') {
+    if (trendScore >= 0.5 && score <= -1.0) {
+      return { label: 'Pullback', tone: 'text-sky-600 dark:text-sky-400' };
+    }
+    if (trendScore <= -0.5 && score >= 1.0) {
+      return { label: 'Bounce', tone: 'text-amber-600 dark:text-amber-400' };
+    }
+  }
+  if (score >= gate) {
     return { label: 'Bull Inflection', tone: 'text-emerald-600 dark:text-emerald-400' };
   }
-  if (score <= CZAR_BEAR_INFLECTION) {
+  if (score <= -gate) {
     return { label: 'Bear Inflection', tone: 'text-rose-600 dark:text-rose-400' };
   }
-  if (score >= 1.0) {
-    return { label: 'Positive', tone: 'text-amber-600 dark:text-amber-400' };
+  if (score >= 0.75) {
+    return { label: 'Bull Pressure', tone: 'text-emerald-600/85 dark:text-emerald-400/85' };
+  }
+  if (score <= -0.75) {
+    return { label: 'Bear Pressure', tone: 'text-rose-600/85 dark:text-rose-400/85' };
   }
   return { label: 'Neutral', tone: 'text-slate-600 dark:text-slate-300' };
 }
@@ -37,6 +107,8 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   const [showBands, setShowBands] = useState(true);
   const [showVwap, setShowVwap] = useState(true);
   const [showCzar, setShowCzar] = useState(true);
+  const [czarVariant, setCzarVariant] = useState<CzarVariant>('stretch');
+  const [showAblation, setShowAblation] = useState(false);
 
   const visibleCandles = useMemo(() => candles.slice(-64), [candles]);
 
@@ -85,22 +157,38 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
     return { minPrice: min - pad, maxPrice: max + pad, maxVol: mVol };
   }, [visibleCandles, showEma, showBands, showVwap]);
 
-  const { czarScores, czarMin, czarMax } = useMemo(() => {
-    const scores = visibleCandles.map((c) => resolveCzarFactor(c));
-    let min = -2.5;
-    let max = 3.5;
-    for (const s of scores) {
+  const czarMeta = CZAR_VARIANT_META[czarVariant];
+  const czarGate = czarMeta.gate;
+
+  const { czarScores, czarTrendOverlay, czarMin, czarMax } = useMemo(() => {
+    const scores = visibleCandles.map((c) => resolveCzarValue(c, czarVariant));
+    const trend = visibleCandles.map((c) => resolveCzarValue(c, 'trend'));
+    let min = -2.4;
+    let max = czarVariant === 'legacy' ? 3.5 : 2.4;
+    for (let i = 0; i < scores.length; i++) {
+      const s = scores[i];
       if (s < min) min = s;
       if (s > max) max = s;
+      if (czarVariant === 'stretch') {
+        const t = trend[i];
+        if (t < min) min = t;
+        if (t > max) max = t;
+      }
     }
     const span = Math.max(2, max - min);
     const pad = span * 0.12;
     return {
       czarScores: scores,
+      czarTrendOverlay: trend,
       czarMin: min - pad,
       czarMax: max + pad,
     };
-  }, [visibleCandles]);
+  }, [visibleCandles, czarVariant]);
+
+  const ablationRows = useMemo(
+    () => (showCzar && showAblation ? evaluateCzarAblation(candles) : []),
+    [showCzar, showAblation, candles]
+  );
 
   const width = 920;
   const height = showCzar ? 424 : 344;
@@ -176,11 +264,12 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
     return `${topPts.join(' ')} ${botPts.join(' ')} Z`;
   }, [visibleCandles, stepX, minPrice, maxPrice, chartH]);
 
-  const { czarLinePath, czarAreaPath, inflectionMarkers } = useMemo(() => {
+  const { czarLinePath, czarAreaPath, czarTrendPath, inflectionMarkers } = useMemo(() => {
     if (!showCzar || visibleCandles.length === 0) {
       return {
         czarLinePath: '',
         czarAreaPath: '',
+        czarTrendPath: '',
         inflectionMarkers: [] as Array<{ x: number; y: number; kind: 'bull' | 'bear' }>,
       };
     }
@@ -198,16 +287,26 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
       pts.length >= 2
         ? `${line} L${pts[pts.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} L${pts[0].x.toFixed(1)},${zeroY.toFixed(1)} Z`
         : '';
+    const trendPath =
+      czarVariant === 'stretch'
+        ? czarTrendOverlay
+            .map((t, idx) => {
+              const x = padLeft + idx * stepX + stepX / 2;
+              const y = yForCzar(t);
+              return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+            })
+            .join(' ')
+        : '';
 
     const markers: Array<{ x: number; y: number; kind: 'bull' | 'bear' }> = [];
     for (let i = 1; i < pts.length; i++) {
       const prev = pts[i - 1].score;
       const curr = pts[i].score;
       const next = i + 1 < pts.length ? pts[i + 1].score : curr;
-      const bullCross = curr >= CZAR_BULL_INFLECTION && prev < CZAR_BULL_INFLECTION;
-      const bearCross = curr <= CZAR_BEAR_INFLECTION && prev > CZAR_BEAR_INFLECTION;
-      const bullPeak = curr >= CZAR_BULL_INFLECTION && curr > prev && curr >= next;
-      const bearTrough = curr <= CZAR_BEAR_INFLECTION && curr < prev && curr <= next;
+      const bullCross = curr >= czarGate && prev < czarGate;
+      const bearCross = curr <= -czarGate && prev > -czarGate;
+      const bullPeak = curr >= czarGate && curr > prev && curr >= next;
+      const bearTrough = curr <= -czarGate && curr < prev && curr <= next;
       if (bullCross || bullPeak) {
         markers.push({ x: pts[i].x, y: pts[i].y, kind: 'bull' });
       } else if (bearCross || bearTrough) {
@@ -215,8 +314,25 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
       }
     }
 
-    return { czarLinePath: line, czarAreaPath: area, inflectionMarkers: markers };
-  }, [showCzar, visibleCandles.length, czarScores, czarMin, czarMax, stepX, czarTop, czarStripH]);
+    return {
+      czarLinePath: line,
+      czarAreaPath: area,
+      czarTrendPath: trendPath,
+      inflectionMarkers: markers,
+    };
+  }, [
+    showCzar,
+    visibleCandles.length,
+    czarScores,
+    czarTrendOverlay,
+    czarVariant,
+    czarGate,
+    czarMin,
+    czarMax,
+    stepX,
+    czarTop,
+    czarStripH,
+  ]);
 
   const latestCandle = visibleCandles[visibleCandles.length - 1];
   const activeIndex =
@@ -254,15 +370,27 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
     );
   }
 
-  const activeCzarScore = czarScores[activeIndex] ?? resolveCzarFactor(activeCandle);
-  const activeCzarState = describeCzarState(activeCzarScore);
+  const activeCzarScore = czarScores[activeIndex] ?? resolveCzarValue(activeCandle, czarVariant);
+  const activeCzarTrend =
+    czarTrendOverlay[activeIndex] ?? resolveCzarValue(activeCandle, 'trend');
+  const activeCzarState = describeCzarState(activeCzarScore, czarVariant, activeCzarTrend);
+  const activePriceZ = activeCandle.czarPriceZ ?? activeCandle.zScore20;
+  const activeLogVolZ = activeCandle.czarVolZ ?? activeCandle.volumeZ;
+  const activeVolMult = computeCzarVolumeMultiplier(activeLogVolZ);
+  const activeRegimeScale = activeCandle.czarRegimeScale ?? 1.0;
+  const activeEmaAtr =
+    activeCandle.czarEmaAtr ??
+    (activeCandle.ema9 - activeCandle.ema21) /
+      Math.max(activeCandle.atr14, activeCandle.close * 0.001, 1e-4);
+
   const hoverCzarY =
     hoverIndex !== null && czarScores[hoverIndex] !== undefined
       ? yForCzar(czarScores[hoverIndex])
       : null;
   const czarZeroY = yForCzar(0);
-  const czarUpperGateY = yForCzar(CZAR_BULL_INFLECTION);
-  const czarLowerGateY = yForCzar(CZAR_BEAR_INFLECTION);
+  const czarLegacyBaseY = czarVariant === 'legacy' ? yForCzar(1) : null;
+  const czarUpperGateY = yForCzar(czarGate);
+  const czarLowerGateY = yForCzar(-czarGate);
 
   return (
     <div className="flex flex-col">
@@ -304,7 +432,8 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             ·
           </span>
           <span className={cn('font-semibold', activeCzarState.tone)}>
-            Czar {activeCzarScore >= 0 ? '+' : ''}
+            {czarVariant === 'legacy' ? 'Czar v1' : 'CF₂'}{' '}
+            {activeCzarScore >= 0 ? '+' : ''}
             {activeCzarScore.toFixed(2)} ({activeCzarState.label})
           </span>
         </div>
@@ -356,7 +485,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             type="button"
             aria-pressed={showCzar}
             onClick={() => setShowCzar((v) => !v)}
-            title="Czar Factor: ((1 + Bollinger Z-Score) × (1 + Volume Impulse)) normalized by current market regime"
+            title="Czar Factor 2.0: directional pressure × nonnegative session-bucketed log-MAD volume confirmation, normalized by smooth independent ATR/ER/ADX regime scale"
             className={cn(
               'px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
               showCzar
@@ -700,6 +829,28 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 </>
               )}
 
+              {czarLegacyBaseY !== null && (
+                <line
+                  x1={padLeft}
+                  y1={czarLegacyBaseY}
+                  x2={width - padRight}
+                  y2={czarLegacyBaseY}
+                  className="stroke-amber-500/35 dark:stroke-amber-400/35"
+                  strokeDasharray="1 3"
+                  strokeWidth={1}
+                />
+              )}
+
+              {czarTrendPath && (
+                <path
+                  d={czarTrendPath}
+                  fill="none"
+                  className="stroke-sky-500/65 dark:stroke-sky-400/65"
+                  strokeDasharray="3 2.5"
+                  strokeWidth={1.15}
+                />
+              )}
+
               {inflectionMarkers.map((m, mIdx) => (
                 <circle
                   key={`czar-inf-${mIdx}`}
@@ -720,7 +871,9 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y={czarTop + 11}
                 className="fill-slate-400 dark:fill-slate-500 font-mono text-[9.5px] uppercase tracking-wider"
               >
-                {`Czar Factor · Z ${activeCandle.zScore20 >= 0 ? '+' : ''}${activeCandle.zScore20.toFixed(2)} · Vol ${activeCandle.volumeZ >= 0 ? '+' : ''}${activeCandle.volumeZ.toFixed(2)} · ${activeCandle.regime}`}
+                {czarVariant === 'stretch'
+                  ? `CF₂ Stretch · Dashed: Trend (${activeCzarTrend >= 0 ? '+' : ''}${activeCzarTrend.toFixed(2)}) · ±${czarGate.toFixed(2)} gate`
+                  : `${czarMeta.title} · ±${czarGate.toFixed(2)} gate`}
               </text>
               <text
                 x={width - padRight + 8}
@@ -734,9 +887,9 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y={czarZeroY + 3}
                 className={cn(
                   'font-mono text-[10px] font-semibold',
-                  activeCzarScore >= CZAR_BULL_INFLECTION
+                  activeCzarScore >= czarGate
                     ? 'fill-emerald-600 dark:fill-emerald-400'
-                    : activeCzarScore <= CZAR_BEAR_INFLECTION
+                    : activeCzarScore <= -czarGate
                       ? 'fill-rose-600 dark:fill-rose-400'
                       : 'fill-amber-600 dark:fill-amber-400'
                 )}
@@ -817,6 +970,154 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             })}
         </svg>
       </div>
+
+      {showCzar && (
+        <div className="border-t border-slate-200/80 dark:border-slate-800/80 desk-surface-muted px-5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Czar Factor variant">
+              {(['stretch', 'trend', 'impulse', 'legacy'] as CzarVariant[]).map((variantKey) => {
+                const active = czarVariant === variantKey;
+                return (
+                  <button
+                    key={variantKey}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setCzarVariant(variantKey)}
+                    title={CZAR_VARIANT_META[variantKey].title}
+                    className={cn(
+                      'px-2 py-0.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
+                      active
+                        ? 'bg-sky-500/12 text-sky-800 border-sky-500/40 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/40'
+                        : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800 dark:hover:text-slate-100'
+                    )}
+                  >
+                    {CZAR_VARIANT_META[variantKey].short}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+              <span>
+                Z<sub>p20</sub> {activePriceZ >= 0 ? '+' : ''}
+                {activePriceZ.toFixed(2)}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span>
+                logV<sub>MAD</sub> {activeLogVolZ >= 0 ? '+' : ''}
+                {activeLogVolZ.toFixed(2)} ({activeVolMult.toFixed(2)}×)
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span>
+                EMA/ATR {activeEmaAtr >= 0 ? '+' : ''}
+                {activeEmaAtr.toFixed(2)}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span>R {activeRegimeScale.toFixed(2)}</span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <button
+                type="button"
+                aria-expanded={showAblation}
+                onClick={() => setShowAblation((v) => !v)}
+                className={cn(
+                  'font-sans px-2 py-0.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
+                  showAblation
+                    ? 'bg-amber-500/12 text-amber-800 border-amber-500/40 dark:bg-amber-400/15 dark:text-amber-300 dark:border-amber-400/40'
+                    : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-300 dark:border-slate-800 dark:hover:text-slate-100'
+                )}
+              >
+                {showAblation ? 'Hide A/B/C Study' : 'A/B/C Study'}
+              </button>
+            </div>
+          </div>
+
+          {showAblation && (
+            <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 overflow-x-auto">
+              <div className="flex items-center justify-between mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  Observational Forward-Return Ablation · {symbol} ({ablationRows[0]?.sampleSize ?? 0} bars · 4bps est. cost)
+                </span>
+                <span className="font-mono tabular-nums">
+                  IC = Pearson corr(signal, fwd return) · Hit/Net on |Δ| ≥ 1.0
+                </span>
+              </div>
+              <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-sans">
+                    <th className="py-1.5 pr-3 font-medium">Variant</th>
+                    <th className="py-1.5 px-2 text-right font-medium">IC 1b</th>
+                    <th className="py-1.5 px-2 text-right font-medium">IC 2b</th>
+                    <th className="py-1.5 px-2 text-right font-medium">IC 4b</th>
+                    <th className="py-1.5 px-2 text-right font-medium">IC 8b</th>
+                    <th className="py-1.5 px-2 text-right font-medium">Hit 4b (n)</th>
+                    <th className="py-1.5 px-2 text-right font-medium">Net 4b</th>
+                    <th className="py-1.5 px-2 text-right font-medium">MFE/MAE</th>
+                    <th className="py-1.5 pl-2 text-right font-medium">r(Raw Z)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
+                  {ablationRows.map((row) => {
+                    const fmtIc = (v: number | null) =>
+                      v === null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+                    const toneIc = (v: number | null) =>
+                      v === null
+                        ? 'text-slate-400'
+                        : v >= 0.08
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : v <= -0.08
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-600 dark:text-slate-300';
+                    return (
+                      <tr key={row.id} className="text-slate-700 dark:text-slate-200">
+                        <td className="py-1.5 pr-3 font-sans font-medium whitespace-nowrap">
+                          {row.label}
+                        </td>
+                        <td className={cn('py-1.5 px-2 text-right', toneIc(row.ic1))}>
+                          {fmtIc(row.ic1)}
+                        </td>
+                        <td className={cn('py-1.5 px-2 text-right', toneIc(row.ic2))}>
+                          {fmtIc(row.ic2)}
+                        </td>
+                        <td className={cn('py-1.5 px-2 text-right', toneIc(row.ic4))}>
+                          {fmtIc(row.ic4)}
+                        </td>
+                        <td className={cn('py-1.5 px-2 text-right', toneIc(row.ic8))}>
+                          {fmtIc(row.ic8)}
+                        </td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap text-slate-600 dark:text-slate-300">
+                          {row.hitRate4Pct === null
+                            ? '—'
+                            : `${row.hitRate4Pct.toFixed(0)}% (${row.signalCount4})`}
+                        </td>
+                        <td
+                          className={cn(
+                            'py-1.5 px-2 text-right whitespace-nowrap',
+                            row.avgNetRet4Bps === null
+                              ? 'text-slate-400'
+                              : row.avgNetRet4Bps >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                          )}
+                        >
+                          {row.avgNetRet4Bps === null
+                            ? '—'
+                            : `${row.avgNetRet4Bps >= 0 ? '+' : ''}${row.avgNetRet4Bps.toFixed(1)}bp`}
+                        </td>
+                        <td className="py-1.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                          {row.mfeMaeRatio4 === null ? '—' : `${row.mfeMaeRatio4.toFixed(2)}×`}
+                        </td>
+                        <td className="py-1.5 pl-2 text-right text-slate-500 dark:text-slate-400">
+                          {row.corrWithRawZ === null ? '—' : row.corrWithRawZ.toFixed(2)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

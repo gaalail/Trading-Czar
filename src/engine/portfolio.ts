@@ -8,7 +8,11 @@ import {
   getRegimeSleevePriorityOrder,
   stepMetaAllocator,
 } from './intelligence/allocator';
-import { computeCzarFactor, enrichMarketIntelligence } from './intelligence/indicators';
+import {
+  computeCzarFactor,
+  computeCzarLegacy,
+  enrichMarketIntelligence,
+} from './intelligence/indicators';
 import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
@@ -233,6 +237,58 @@ function computeBenchmarkEquity(
   return total > 0 ? total : portfolio.initialCapital;
 }
 
+function snapshotCzarFillTelemetry(latest: Candle): Pick<
+  TradeFill,
+  | 'czarFactor'
+  | 'czarTrend'
+  | 'czarImpulse'
+  | 'czarLegacy'
+  | 'czarPriceZ'
+  | 'czarEmaAtr'
+  | 'czarVolZ'
+  | 'czarRegimeScale'
+  | 'zScore20'
+  | 'volumeZ'
+  | 'regime'
+> {
+  const safeNum = (v: number | undefined, fallback: number, decimals = 3) =>
+    Number((typeof v === 'number' && Number.isFinite(v) ? v : fallback).toFixed(decimals));
+  const zRaw = safeNum(latest.zScore20, 0, 3);
+  const volRaw = safeNum(latest.volumeZ, 0, 3);
+  const priceZ = safeNum(latest.czarPriceZ, zRaw, 3);
+  const volZ = safeNum(latest.czarVolZ, volRaw, 3);
+  const regimeScale = safeNum(latest.czarRegimeScale, 1.0, 4);
+  const safeAtr = Math.max(latest.atr14, latest.close * 0.001, 1e-4);
+  const emaAtr = safeNum(latest.czarEmaAtr, (latest.ema9 - latest.ema21) / safeAtr, 3);
+  const barImpulse = 0.65 * ((latest.close - latest.open) / safeAtr) + 0.35 * (latest.clv ?? 0);
+
+  return {
+    czarFactor:
+      typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
+        ? latest.czarFactor
+        : computeCzarFactor(priceZ, volZ, regimeScale),
+    czarTrend:
+      typeof latest.czarTrend === 'number' && Number.isFinite(latest.czarTrend)
+        ? latest.czarTrend
+        : computeCzarFactor(emaAtr, volZ, regimeScale),
+    czarImpulse:
+      typeof latest.czarImpulse === 'number' && Number.isFinite(latest.czarImpulse)
+        ? latest.czarImpulse
+        : computeCzarFactor(barImpulse, volZ, regimeScale),
+    czarLegacy:
+      typeof latest.czarLegacy === 'number' && Number.isFinite(latest.czarLegacy)
+        ? latest.czarLegacy
+        : computeCzarLegacy(zRaw, volRaw, latest.regime),
+    czarPriceZ: priceZ,
+    czarEmaAtr: emaAtr,
+    czarVolZ: volZ,
+    czarRegimeScale: regimeScale,
+    zScore20: zRaw,
+    volumeZ: volRaw,
+    regime: latest.regime,
+  };
+}
+
 export function executeOrder(
   portfolio: PortfolioState,
   symbol: SymbolId,
@@ -380,11 +436,6 @@ export function executeOrder(
           : currentPos.entryFeatures,
     };
 
-    const fillCzar =
-      typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
-        ? latest.czarFactor
-        : computeCzarFactor(latest.zScore20, latest.volumeZ, latest.regime);
-
     const fill: TradeFill = {
       id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
       clientOrderId,
@@ -401,10 +452,7 @@ export function executeOrder(
       realizedPnl: null,
       confidence,
       reason,
-      czarFactor: fillCzar,
-      zScore20: Number((Number.isFinite(latest.zScore20) ? latest.zScore20 : 0).toFixed(3)),
-      volumeZ: Number((Number.isFinite(latest.volumeZ) ? latest.volumeZ : 0).toFixed(3)),
-      regime: latest.regime,
+      ...snapshotCzarFillTelemetry(latest),
     };
 
     return {
@@ -480,11 +528,6 @@ export function executeOrder(
         )
       : portfolio.metaWeights;
 
-  const fillCzar =
-    typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
-      ? latest.czarFactor
-      : computeCzarFactor(latest.zScore20, latest.volumeZ, latest.regime);
-
   const fill: TradeFill = {
     id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
     clientOrderId,
@@ -501,10 +544,7 @@ export function executeOrder(
     realizedPnl: realized,
     confidence,
     reason,
-    czarFactor: fillCzar,
-    zScore20: Number((Number.isFinite(latest.zScore20) ? latest.zScore20 : 0).toFixed(3)),
-    volumeZ: Number((Number.isFinite(latest.volumeZ) ? latest.volumeZ : 0).toFixed(3)),
-    regime: latest.regime,
+    ...snapshotCzarFillTelemetry(latest),
   };
 
   return {

@@ -62,6 +62,28 @@ export interface Candle extends RawCandle {
   vwapReclaim?: boolean;
   liquiditySweepReclaim?: boolean;
   czarFactor?: number;
+  czarTrend?: number;
+  czarImpulse?: number;
+  czarLegacy?: number;
+  czarPriceZ?: number;
+  czarEmaAtr?: number;
+  czarVolZ?: number;
+  czarRegimeScale?: number;
+}
+
+export interface CzarAblationRow {
+  id: 'legacy' | 'stretch' | 'trend' | 'impulse' | 'price-only';
+  label: string;
+  sampleSize: number;
+  signalCount4: number;
+  ic1: number | null;
+  ic2: number | null;
+  ic4: number | null;
+  ic8: number | null;
+  hitRate4Pct: number | null;
+  avgNetRet4Bps: number | null;
+  mfeMaeRatio4: number | null;
+  corrWithRawZ: number | null;
 }
 
 export type StrategyId = 'neural-perceptron' | 'mean-reversion' | 'regime-ensemble';
@@ -211,6 +233,13 @@ export interface TradeFill {
   confidence: number | null;
   reason: string;
   czarFactor?: number;
+  czarTrend?: number;
+  czarImpulse?: number;
+  czarLegacy?: number;
+  czarPriceZ?: number;
+  czarEmaAtr?: number;
+  czarVolZ?: number;
+  czarRegimeScale?: number;
   zScore20?: number;
   volumeZ?: number;
   regime?: MarketRegime;

@@ -23,8 +23,14 @@ import {
 } from '../src/engine/intelligence/discovery';
 import {
   computeCzarFactor,
+  computeCzarLegacy,
+  computeCzarVolumeMultiplier,
+  computeIndependentRegimeScale,
+  computeRobustLogVolumeZ,
   enrichMarketIntelligence,
+  evaluateCzarAblation,
   getRegimeNormalizer,
+  softClipCzar,
 } from '../src/engine/intelligence/indicators';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
 import {
@@ -1546,38 +1552,103 @@ describe('Layer Separation & Research Integrity', () => {
     expect(pfScaledDown.positions.NVDA.quantity).toBeLessThan(pfFull.positions.NVDA.quantity);
   });
 
-  it('computes strictly causal Czar Factor as (1 + Z) * (1 + VolumeZ) normalized by market regime', () => {
-    const { rawCandles } = generateRawSeries('NVDA', 72, 9191);
+  it('computes strictly causal Czar Factor 2.0 with sign preservation, session log-MAD volume, smooth independent R, and ablation telemetry', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 80, 9191);
     const full = enrichMarketIntelligence(rawCandles);
     const prefix = enrichMarketIntelligence(rawCandles.slice(0, 40));
 
-    // Strict causal invariance: bar 39 must not change when future bars 40..71 exist
+    // 1. Strict causal invariance across all CF2 fields
     expect(prefix[39].czarFactor).toBe(full[39].czarFactor);
+    expect(prefix[39].czarTrend).toBe(full[39].czarTrend);
+    expect(prefix[39].czarImpulse).toBe(full[39].czarImpulse);
+    expect(prefix[39].czarLegacy).toBe(full[39].czarLegacy);
+    expect(prefix[39].czarPriceZ).toBe(full[39].czarPriceZ);
+    expect(prefix[39].czarEmaAtr).toBe(full[39].czarEmaAtr);
+    expect(prefix[39].czarVolZ).toBe(full[39].czarVolZ);
+    expect(prefix[39].czarRegimeScale).toBe(full[39].czarRegimeScale);
 
-    // Every candle matches ((1 + zScore20) * (1 + volumeZ)) / getRegimeNormalizer(regime)
+    // 2. Zero baseline & sign-preserving volume confirmation (fixes v1 double-negative flip)
+    expect(computeCzarFactor(0, 0, 1.0)).toBe(0);
+    expect(computeCzarFactor(0, 3.0, 0.85)).toBe(0);
+    const bullHighVol = computeCzarFactor(2.0, 2.0, 1.0);
+    const bullLowVol = computeCzarFactor(2.0, -2.0, 1.0);
+    const bearHighVol = computeCzarFactor(-2.0, 2.0, 1.0);
+    const bearLowVol = computeCzarFactor(-2.0, -2.0, 1.0);
+    expect(bullHighVol).toBeGreaterThan(bullLowVol);
+    expect(bullLowVol).toBeGreaterThan(0);
+    expect(bearHighVol).toBeLessThan(bearLowVol);
+    expect(bearLowVol).toBeLessThan(0); // stays negative on weak-volume decline!
+    // Contrast with legacy v1 double-negative flip
+    expect(computeCzarLegacy(-2.0, -2.0, 'Mean Reverting')).toBeGreaterThan(0);
+
+    // Volume multiplier bounded strictly in (0.5, 1.5) for alpha=0.5
+    expect(computeCzarVolumeMultiplier(-50)).toBeGreaterThanOrEqual(0.5);
+    expect(computeCzarVolumeMultiplier(50)).toBeLessThanOrEqual(1.5);
+    expect(computeCzarVolumeMultiplier(0)).toBeCloseTo(1.0, 6);
+
+    // Soft-clipping preserves tail ordering without flat plateau at +/-3
+    expect(softClipCzar(5, 3)).toBeGreaterThan(softClipCzar(3, 3));
+    expect(softClipCzar(3, 3)).toBeGreaterThan(softClipCzar(2, 3));
+    expect(softClipCzar(50, 3)).toBeLessThanOrEqual(3);
+
+    // 3. Smooth independent regime normalizer (cross-symbol portable, zero zScore20 dependency)
+    const rConsol = computeIndependentRegimeScale(0.65, 0.18, 0.15, 12);
+    const rNormal = computeIndependentRegimeScale(1.0, 0.35, 0.35, 18);
+    const rTrend = computeIndependentRegimeScale(1.1, 0.72, 0.65, 34);
+    const rHighVol = computeIndependentRegimeScale(2.4, 0.55, 0.5, 28);
+    expect(rConsol).toBeGreaterThanOrEqual(0.8);
+    expect(rConsol).toBeLessThan(rNormal);
+    expect(rNormal).toBeLessThan(rTrend);
+    expect(rTrend).toBeLessThan(rHighVol);
+    expect(rHighVol).toBeLessThanOrEqual(1.55);
+
+    // 4. Every enriched candle matches exact CF2 & legacy v1 formulas
     for (const c of full) {
-      expect(typeof c.czarFactor).toBe('number');
-      const expected = computeCzarFactor(c.zScore20, c.volumeZ, c.regime);
-      expect(c.czarFactor).toBe(expected);
-      expect(c.czarFactor).toBeCloseTo(
+      expect(c.czarFactor).toBe(computeCzarFactor(c.czarPriceZ!, c.czarVolZ!, c.czarRegimeScale!));
+      expect(c.czarTrend).toBe(computeCzarFactor(c.czarEmaAtr!, c.czarVolZ!, c.czarRegimeScale!));
+      expect(c.czarLegacy).toBeCloseTo(
         ((1 + c.zScore20) * (1 + c.volumeZ)) / getRegimeNormalizer(c.regime),
         2
       );
+      expect(c.czarRegimeScale!).toBeGreaterThanOrEqual(0.8);
+      expect(c.czarRegimeScale!).toBeLessThanOrEqual(1.55);
     }
 
-    // Regime normalization: Consolidation amplifies vs Mean Reverting, High Volatility damps
-    const bullConsol = computeCzarFactor(1.6, 1.5, 'Consolidation');
-    const bullMr = computeCzarFactor(1.6, 1.5, 'Mean Reverting');
-    const bullHighVol = computeCzarFactor(1.6, 1.5, 'High Volatility');
-    expect(bullConsol).toBeGreaterThan(bullMr);
-    expect(bullMr).toBeGreaterThan(bullHighVol);
+    // 5. Robust log-volume MAD resists outliers and guards against MAD=0 / zero-volume bars
+    const flatLogs = Array.from({ length: 12 }, () => Math.log1p(1000));
+    expect(Number.isFinite(computeRobustLogVolumeZ(1000, flatLogs))).toBe(true);
+    expect(computeRobustLogVolumeZ(1000, flatLogs)).toBe(0);
+    expect(computeRobustLogVolumeZ(5000, flatLogs)).toBeGreaterThan(2);
 
-    // High-conviction upside breakout vs downside breakdown on identical history
+    const zeroVol = enrichMarketIntelligence(
+      rawCandles.slice(0, 25).map((b) => ({ ...b, volume: 0 }))
+    );
+    for (const zBar of zeroVol) {
+      expect(Number.isFinite(zBar.volumeZ)).toBe(true);
+      expect(Number.isFinite(zBar.czarVolZ)).toBe(true);
+      expect(Number.isFinite(zBar.czarFactor)).toBe(true);
+    }
+
+    // 6. Session separation prevents thin extended-hours volume from poisoning RTH open
+    const mixedRaw = rawCandles.slice(0, 30).map((b, idx) => {
+      if (idx < 10) {
+        return { ...b, isRegularHours: true, timestamp: `12-04 10:${String(idx).padStart(2, '0')}`, volume: 100000 };
+      }
+      if (idx < 20) {
+        return { ...b, isRegularHours: false, timestamp: `12-04 17:${String(idx - 10).padStart(2, '0')}`, volume: 2500 };
+      }
+      return { ...b, isRegularHours: true, timestamp: `12-05 10:${String(idx - 20).padStart(2, '0')}`, volume: 100000 };
+    });
+    const mixedEnriched = enrichMarketIntelligence(mixedRaw);
+    // Bar 20 is normal 100k RTH volume right after 10 thin extended bars; should stay ~0, not falsely spike!
+    expect(Math.abs(mixedEnriched[20].czarVolZ!)).toBeLessThan(0.5);
+
+    // 7. High-conviction breakout vs breakdown on identical history
     const tailSlice = rawCandles.slice(-20, -1);
     const mean20 = tailSlice.reduce((s, x) => s + x.close, 0) / tailSlice.length;
     const maxVol20 = Math.max(...tailSlice.map((x) => x.volume));
     const baseTail = rawCandles[rawCandles.length - 1];
-    const bullRaw = [
+    const bullLast = enrichMarketIntelligence([
       ...rawCandles.slice(0, -1),
       {
         ...baseTail,
@@ -1587,8 +1658,8 @@ describe('Layer Separation & Research Integrity', () => {
         close: mean20 * 1.11,
         volume: maxVol20 * 3.5,
       },
-    ];
-    const bearRaw = [
+    ]).slice(-1)[0];
+    const bearLast = enrichMarketIntelligence([
       ...rawCandles.slice(0, -1),
       {
         ...baseTail,
@@ -1598,49 +1669,51 @@ describe('Layer Separation & Research Integrity', () => {
         close: mean20 * 0.88,
         volume: maxVol20 * 3.5,
       },
-    ];
-    const bullLast = enrichMarketIntelligence(bullRaw).slice(-1)[0];
-    const bearLast = enrichMarketIntelligence(bearRaw).slice(-1)[0];
+    ]).slice(-1)[0];
+    expect(bullLast.czarFactor!).toBeGreaterThanOrEqual(1.75);
+    expect(bearLast.czarFactor!).toBeLessThanOrEqual(-1.75);
+    expect(bullLast.czarImpulse!).toBeGreaterThan(0);
+    expect(bearLast.czarImpulse!).toBeLessThan(0);
 
-    expect(bullLast.czarFactor!).toBeGreaterThanOrEqual(2.0);
-    expect(bearLast.czarFactor!).toBeLessThanOrEqual(-2.0);
-
-    // Zero-volume bars stay finite without NaN poisoning volumeZ or czarFactor
-    const zeroVol = enrichMarketIntelligence(
-      rawCandles.slice(0, 25).map((b) => ({ ...b, volume: 0 }))
-    );
-    for (const zBar of zeroVol) {
-      expect(Number.isFinite(zBar.volumeZ)).toBe(true);
-      expect(Number.isFinite(zBar.czarFactor)).toBe(true);
+    // 8. Ablation evaluator returns all 5 comparison rows with valid bounded correlations
+    const ablation = evaluateCzarAblation(full);
+    expect(ablation.map((r) => r.id)).toEqual(['stretch', 'trend', 'impulse', 'price-only', 'legacy']);
+    for (const row of ablation) {
+      expect(row.sampleSize).toBeGreaterThan(0);
+      if (row.ic1 !== null) expect(Math.abs(row.ic1)).toBeLessThanOrEqual(1);
+      if (row.ic4 !== null) expect(Math.abs(row.ic4)).toBeLessThanOrEqual(1);
+      if (row.corrWithRawZ !== null) expect(Math.abs(row.corrWithRawZ)).toBeLessThanOrEqual(1);
     }
 
-    // TradeFill snapshots Czar Factor, ZScore20, VolumeZ, and Regime on fills
+    // 9. TradeFill snapshots all CF2 variants and raw unclipped components on fills
     const market = {} as Record<SymbolId, Candle[]>;
     for (const profile of SYMBOL_LIST) {
       market[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 60, 1212).rawCandles);
     }
     const basePf = createInitialPortfolio('neural-perceptron', 100000, market);
-    const execCfg = {
-      ...STRATEGIES['neural-perceptron'],
-    };
     const afterBuy = executeOrder(
       basePf,
       'NVDA',
       'BUY',
       market.NVDA,
       market,
-      execCfg,
+      { ...STRATEGIES['neural-perceptron'] },
       'AI',
       0.8,
-      'Test buy fill telemetry',
+      'Test buy fill CF2 telemetry',
       { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false, maxBarVolumePct: 0.5 }
     );
     expect(afterBuy.trades.length).toBeGreaterThan(0);
     const fill = afterBuy.trades[0];
     const lastNvda = market.NVDA[market.NVDA.length - 1];
     expect(fill.czarFactor).toBe(lastNvda.czarFactor);
-    expect(fill.zScore20).toBeCloseTo(lastNvda.zScore20, 3);
-    expect(fill.volumeZ).toBeCloseTo(lastNvda.volumeZ, 3);
+    expect(fill.czarTrend).toBe(lastNvda.czarTrend);
+    expect(fill.czarImpulse).toBe(lastNvda.czarImpulse);
+    expect(fill.czarLegacy).toBe(lastNvda.czarLegacy);
+    expect(fill.czarPriceZ).toBe(lastNvda.czarPriceZ);
+    expect(fill.czarEmaAtr).toBe(lastNvda.czarEmaAtr);
+    expect(fill.czarVolZ).toBe(lastNvda.czarVolZ);
+    expect(fill.czarRegimeScale).toBe(lastNvda.czarRegimeScale);
     expect(fill.regime).toBe(lastNvda.regime);
   });
 });
