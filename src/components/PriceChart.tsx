@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { Download } from 'lucide-react';
 import type { Candle, TradeFill } from '../engine/types';
 import {
+  buildCzarBarsCsv,
   computeCzarFactor,
   computeCzarLegacy,
   computeCzarVolumeMultiplier,
@@ -376,12 +378,27 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
   const activeCzarState = describeCzarState(activeCzarScore, czarVariant, activeCzarTrend);
   const activePriceZ = activeCandle.czarPriceZ ?? activeCandle.zScore20;
   const activeLogVolZ = activeCandle.czarVolZ ?? activeCandle.volumeZ;
+  const activeVolTier = activeCandle.czarVolNormTier;
   const activeVolMult = computeCzarVolumeMultiplier(activeLogVolZ);
   const activeRegimeScale = activeCandle.czarRegimeScale ?? 1.0;
+  const activeTrendDelta = activeCandle.czarTrendDelta ?? 0;
+  const activeCzarRaw = activeCandle.czarFactorRaw;
   const activeEmaAtr =
     activeCandle.czarEmaAtr ??
     (activeCandle.ema9 - activeCandle.ema21) /
       Math.max(activeCandle.atr14, activeCandle.close * 0.001, 1e-4);
+
+  const handleExportBarsCsv = () => {
+    if (candles.length === 0) return;
+    const csv = buildCzarBarsCsv(symbol, candles);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `trading-czar-${symbol.toLowerCase()}-bars.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const hoverCzarY =
     hoverIndex !== null && czarScores[hoverIndex] !== undefined
@@ -998,19 +1015,30 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
             </div>
 
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+              {czarVariant === 'stretch' && typeof activeCzarRaw === 'number' && Math.abs(activeCzarRaw - activeCzarScore) >= 0.05 && (
+                <>
+                  <span title="Unclipped CzarFactorRaw before soft-clip display compression">
+                    Raw {activeCzarRaw >= 0 ? '+' : ''}
+                    {activeCzarRaw.toFixed(2)}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                </>
+              )}
               <span>
                 Z<sub>p20</sub> {activePriceZ >= 0 ? '+' : ''}
                 {activePriceZ.toFixed(2)}
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span>
-                logV<sub>MAD</sub> {activeLogVolZ >= 0 ? '+' : ''}
-                {activeLogVolZ.toFixed(2)} ({activeVolMult.toFixed(2)}×)
+              <span title={`Raw bar volume: ${Math.round(activeCandle.volume).toLocaleString()}${activeVolTier ? ` · baseline tier: ${activeVolTier}` : ''}`}>
+                logV {activeLogVolZ >= 0 ? '+' : ''}
+                {activeLogVolZ.toFixed(2)} ({activeVolMult.toFixed(2)}×
+                {activeVolTier ? ` · ${activeVolTier}` : ''})
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span>
-                EMA/ATR {activeEmaAtr >= 0 ? '+' : ''}
-                {activeEmaAtr.toFixed(2)}
+              <span title="EMA/ATR trend state and denominator-safe 1-bar trend change">
+                T {activeEmaAtr >= 0 ? '+' : ''}
+                {activeEmaAtr.toFixed(2)} (Δ {activeTrendDelta >= 0 ? '+' : ''}
+                {activeTrendDelta.toFixed(2)})
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
               <span>R {activeRegimeScale.toFixed(2)}</span>
@@ -1033,13 +1061,24 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
 
           {showAblation && (
             <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 overflow-x-auto">
-              <div className="flex items-center justify-between mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 <span>
                   Observational Forward-Return Ablation · {symbol} ({ablationRows[0]?.sampleSize ?? 0} bars · 4bps est. cost)
                 </span>
-                <span className="font-mono tabular-nums">
-                  IC = Pearson corr(signal, fwd return) · Hit/Net on |Δ| ≥ 1.0
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono tabular-nums">
+                    IC = corr(signal, fwd return) · unclipped raw data in CSV
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleExportBarsCsv}
+                    disabled={candles.length === 0}
+                    className="inline-flex items-center gap-1 font-sans px-2 py-0.5 text-[11px] font-medium rounded border bg-white text-slate-700 border-slate-200 hover:text-slate-900 dark:bg-[#070B12] dark:text-slate-200 dark:border-slate-800 dark:hover:text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+                  >
+                    <Download className="w-3 h-3" />
+                    Export Bars CSV
+                  </button>
+                </div>
               </div>
               <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
                 <thead>

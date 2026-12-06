@@ -1,4 +1,11 @@
-import type { Candle, CzarAblationRow, MarketRegime, RawCandle, SessionWindow } from '../types';
+import type {
+  Candle,
+  CzarAblationRow,
+  CzarVolNormTier,
+  MarketRegime,
+  RawCandle,
+  SessionWindow,
+} from '../types';
 
 /**
  * Pure Market Intelligence Layer:
@@ -19,6 +26,15 @@ function classifySessionWindow(timestamp: string, isRegularHours: boolean): Sess
 function extractSessionDateKey(timestamp: string): string {
   const token = timestamp.trim().split(/[\sT]+/)[0];
   return token || 'session';
+}
+
+function extractQuarterHourSlot(timestamp: string): number | null {
+  const match = timestamp.match(/(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+  return Math.floor((hh * 60 + mm) / 15) * 15;
 }
 
 function classifyRegime(
@@ -69,7 +85,7 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   let atr14 = 0;
   const atrPctHistory: number[] = [];
 
-  // Strictly causal prior-bar log-volume pools for session-normalized MAD volume impulse
+  // Strictly causal prior-bar log-volume pools for intraday time-slot & session MAD normalization
   const allLogVolHistory: number[] = [];
   const rthLogVolHistory: number[] = [];
   const extLogVolHistory: number[] = [];
@@ -79,6 +95,10 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     'Power Hour': [],
     Extended: [],
   };
+  const slotLogVolBuckets = new Map<string, Array<{ idx: number; logVol: number }>>();
+  let prevEmaSpreadRaw = 0;
+  let prevEmaAtr = 0;
+  let prevSafeAtr = 0;
 
   // Causal Wilder ADX(14) state
   let tr14 = 0;
@@ -284,23 +304,62 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       czarPriceZ = Number(((c.close - priorMean) / priorStd).toFixed(3));
     }
 
-    // Session-bucketed log-volume MAD Z-score (neutralizes intraday U-shape & RTH/Extended jump)
+    // Hierarchical time-of-day log-volume MAD Z-score (excludes bar i; never mixes RTH & Extended)
+    const slotMin = extractQuarterHourSlot(c.timestamp);
+    const sessionPrefix = c.isRegularHours ? 'R' : 'E';
+    const exactSlotKey = slotMin !== null ? `${sessionPrefix}:${slotMin}` : null;
+    const exactSlotEntries = exactSlotKey ? slotLogVolBuckets.get(exactSlotKey) ?? [] : [];
     const sameWindowPool = windowLogVolBuckets[sessionWindow];
     const sameSessionPool = c.isRegularHours ? rthLogVolHistory : extLogVolHistory;
-    const volRefPool =
-      sameWindowPool.length >= 6
-        ? sameWindowPool.slice(-20)
-        : sameSessionPool.length >= 4
-          ? sameSessionPool.slice(-20)
-          : allLogVolHistory.slice(-20);
-    const czarVolZ = computeRobustLogVolumeZ(c.volume, volRefPool);
+
+    let volRefPool: number[] = [];
+    let czarVolNormTier: CzarVolNormTier = 'warmup';
+
+    if (exactSlotEntries.length >= 6) {
+      volRefPool = exactSlotEntries.slice(-20).map((e) => e.logVol);
+      czarVolNormTier = 'slot';
+    } else if (slotMin !== null) {
+      const neighborEntries = [
+        ...(slotLogVolBuckets.get(`${sessionPrefix}:${slotMin - 15}`) ?? []),
+        ...exactSlotEntries,
+        ...(slotLogVolBuckets.get(`${sessionPrefix}:${slotMin + 15}`) ?? []),
+      ];
+      if (neighborEntries.length >= 6) {
+        neighborEntries.sort((a, b) => a.idx - b.idx);
+        volRefPool = neighborEntries.slice(-20).map((e) => e.logVol);
+        czarVolNormTier = 'slot3';
+      }
+    }
+
+    if (czarVolNormTier === 'warmup') {
+      if (sameWindowPool.length >= 6) {
+        volRefPool = sameWindowPool.slice(-20);
+        czarVolNormTier = 'window';
+      } else if (sameSessionPool.length >= 4) {
+        volRefPool = sameSessionPool.slice(-20);
+        czarVolNormTier = 'session';
+      } else if (allLogVolHistory.length >= 2) {
+        volRefPool = allLogVolHistory.slice(-20);
+        czarVolNormTier = 'rolling';
+      }
+    }
+
+    const czarVolZ =
+      czarVolNormTier === 'warmup' ? 0 : computeRobustLogVolumeZ(c.volume, volRefPool);
 
     const curLogVol = Math.log1p(Math.max(0, Number.isFinite(c.volume) ? c.volume : 0));
     allLogVolHistory.push(curLogVol);
     sameSessionPool.push(curLogVol);
     sameWindowPool.push(curLogVol);
+    if (exactSlotKey) {
+      const list = slotLogVolBuckets.get(exactSlotKey) ?? [];
+      list.push({ idx: i, logVol: curLogVol });
+      slotLogVolBuckets.set(exactSlotKey, list);
+    }
 
     // Smooth, continuous, cross-symbol portable regime scale (independent of zScore20)
+    const czarAtrRatio = Number(independentAtrRatio.toFixed(4));
+    const atrOnlyScale = computeAtrOnlyRegimeScale(independentAtrRatio);
     const czarRegimeScale = computeIndependentRegimeScale(
       independentAtrRatio,
       er5,
@@ -309,11 +368,25 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     );
 
     const safeAtr = Math.max(atr14, c.close * 0.001, 1e-4);
-    const czarEmaAtr = Number(((ema9 - ema21) / safeAtr).toFixed(3));
+    const emaSpreadRaw = ema9 - ema21;
+    const czarEmaAtr = Number((emaSpreadRaw / safeAtr).toFixed(3));
+    const czarTrendChange = i > 0 ? Number((czarEmaAtr - prevEmaAtr).toFixed(3)) : 0;
+    // Denominator-safe trend change: freezes ATR at t-1 so a breakout ATR spike never flips sign
+    const czarTrendDelta =
+      i > 0 && prevSafeAtr > 0
+        ? Number(((emaSpreadRaw - prevEmaSpreadRaw) / prevSafeAtr).toFixed(3))
+        : 0;
+    prevEmaSpreadRaw = emaSpreadRaw;
+    prevEmaAtr = czarEmaAtr;
+    prevSafeAtr = safeAtr;
+
     const barBodyAtr = (c.close - c.open) / safeAtr;
     const rawBarImpulse = 0.65 * barBodyAtr + 0.35 * clv;
 
     const czarFactor = computeCzarFactor(czarPriceZ, czarVolZ, czarRegimeScale);
+    const czarFactorRaw = computeCzarFactorRaw(czarPriceZ, czarVolZ, czarRegimeScale);
+    const czarUnnorm = computeCzarFactor(czarPriceZ, czarVolZ, 1.0);
+    const czarAtrOnly = computeCzarFactor(czarPriceZ, czarVolZ, atrOnlyScale);
     const czarTrend = computeCzarFactor(czarEmaAtr, czarVolZ, czarRegimeScale);
     const czarImpulse = computeCzarFactor(rawBarImpulse, czarVolZ, czarRegimeScale);
     const czarLegacy = computeCzarLegacy(zScore20, volumeZ, regime);
@@ -347,12 +420,19 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       vwapReclaim,
       liquiditySweepReclaim,
       czarFactor,
+      czarFactorRaw,
+      czarUnnorm,
+      czarAtrOnly,
       czarTrend,
+      czarTrendChange,
+      czarTrendDelta,
       czarImpulse,
       czarLegacy,
       czarPriceZ,
       czarEmaAtr,
       czarVolZ,
+      czarVolNormTier,
+      czarAtrRatio,
       czarRegimeScale,
     });
   }
@@ -412,6 +492,14 @@ export function computeRobustLogVolumeZ(
   return Number.isFinite(z) ? Number(z.toFixed(3)) : 0;
 }
 
+export function computeAtrOnlyRegimeScale(atrRatio: number): number {
+  const safeAtrRatio = Number.isFinite(atrRatio)
+    ? Math.max(0.35, Math.min(3.0, atrRatio))
+    : 1.0;
+  const volTerm = 0.34 * Math.tanh((safeAtrRatio - 1.0) / 0.6);
+  return Number(Math.max(0.8, Math.min(1.55, 1.0 + volTerm)).toFixed(4));
+}
+
 export function computeIndependentRegimeScale(
   atrRatio: number,
   er5: number,
@@ -433,6 +521,22 @@ export function computeIndependentRegimeScale(
   const dirTerm = 0.16 * Math.tanh((dirScore - 0.35) / 0.28);
   const scale = Math.max(0.8, Math.min(1.55, 1.0 + volTerm + dirTerm));
   return Number(scale.toFixed(4));
+}
+
+export function computeCzarFactorRaw(
+  priceInput: number,
+  robustVolZ: number,
+  regimeScale = 1.0,
+  options?: { alpha?: number; k?: number }
+): number {
+  const safeP = Number.isFinite(priceInput) ? priceInput : 0;
+  const alpha = options?.alpha ?? 0.5;
+  const k = options?.k ?? 1.5;
+  const volMult = computeCzarVolumeMultiplier(robustVolZ, alpha, k);
+  const safeR =
+    Number.isFinite(regimeScale) && regimeScale > 0.1 ? regimeScale : 1.0;
+  const value = (safeP * volMult) / safeR;
+  return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
 }
 
 export function computeCzarFactor(
@@ -499,21 +603,55 @@ export function evaluateCzarAblation(
     id: CzarAblationRow['id'];
     label: string;
     baseline: number;
+    gate: number;
     read: (c: Candle) => number;
   }> = [
     {
       id: 'stretch',
-      label: 'B · CF₂ Stretch (Z)',
+      label: 'B · CF₂ Stretch (Full R)',
       baseline: 0,
+      gate: 1.0,
       read: (c) =>
         typeof c.czarFactor === 'number'
           ? c.czarFactor
           : computeCzarFactor(c.czarPriceZ ?? c.zScore20, c.czarVolZ ?? c.volumeZ, c.czarRegimeScale ?? 1),
     },
     {
-      id: 'trend',
-      label: 'C · CF₂ Trend (EMA)',
+      id: 'atr-only',
+      label: 'CF₂ (ATR-Only R)',
       baseline: 0,
+      gate: 1.0,
+      read: (c) =>
+        typeof c.czarAtrOnly === 'number'
+          ? c.czarAtrOnly
+          : computeCzarFactor(
+              c.czarPriceZ ?? c.zScore20,
+              c.czarVolZ ?? c.volumeZ,
+              computeAtrOnlyRegimeScale(c.czarAtrRatio ?? c.atrPct20Norm ?? 1)
+            ),
+    },
+    {
+      id: 'unnorm',
+      label: 'CF₂ (Unnorm R=1)',
+      baseline: 0,
+      gate: 1.0,
+      read: (c) =>
+        typeof c.czarUnnorm === 'number'
+          ? c.czarUnnorm
+          : computeCzarFactor(c.czarPriceZ ?? c.zScore20, c.czarVolZ ?? c.volumeZ, 1.0),
+    },
+    {
+      id: 'price-only',
+      label: 'Price-Only Z (No Vol)',
+      baseline: 0,
+      gate: 1.0,
+      read: (c) => (typeof c.czarPriceZ === 'number' ? c.czarPriceZ : c.zScore20),
+    },
+    {
+      id: 'trend',
+      label: 'C · CF₂ Trend (EMA/ATR)',
+      baseline: 0,
+      gate: 0.75,
       read: (c) =>
         typeof c.czarTrend === 'number'
           ? c.czarTrend
@@ -524,9 +662,17 @@ export function evaluateCzarAblation(
             ),
     },
     {
+      id: 'trend-delta',
+      label: 'Trend Δ (Safe)',
+      baseline: 0,
+      gate: 0.12,
+      read: (c) => (typeof c.czarTrendDelta === 'number' ? c.czarTrendDelta : 0),
+    },
+    {
       id: 'impulse',
       label: 'Bar Impulse',
       baseline: 0,
+      gate: 0.75,
       read: (c) =>
         typeof c.czarImpulse === 'number'
           ? c.czarImpulse
@@ -538,15 +684,10 @@ export function evaluateCzarAblation(
             ),
     },
     {
-      id: 'price-only',
-      label: 'Price-Only Z',
-      baseline: 0,
-      read: (c) => (typeof c.czarPriceZ === 'number' ? c.czarPriceZ : c.zScore20),
-    },
-    {
       id: 'legacy',
       label: 'A · Legacy v1',
       baseline: 1,
+      gate: 1.0,
       read: (c) =>
         typeof c.czarLegacy === 'number'
           ? c.czarLegacy
@@ -588,7 +729,7 @@ export function evaluateCzarAblation(
 
       if (i + 4 < candles.length && c.close > 0) {
         const centered = sig - v.baseline;
-        if (Math.abs(centered) >= 1.0) {
+        if (Math.abs(centered) >= v.gate) {
           const dir = centered >= 0 ? 1 : -1;
           const fwdRet = ((candles[i + 4].close - c.close) / c.close) * dir;
           count4++;
@@ -631,4 +772,94 @@ export function evaluateCzarAblation(
       corrWithRawZ: pearsonCorrelation(sigAll, rawZAll),
     };
   });
+}
+
+export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
+  const header = [
+    'Symbol',
+    'BarIndex',
+    'Timestamp',
+    'IsRegularHours',
+    'SessionWindow',
+    'Regime',
+    'Open',
+    'High',
+    'Low',
+    'Close',
+    'RawVolume',
+    'VolNormTier',
+    'CzarFactorDisplay',
+    'CzarFactorRaw',
+    'CzarUnnorm_R1',
+    'CzarAtrOnly_R',
+    'CzarTrend',
+    'CzarTrendChange',
+    'CzarTrendDelta',
+    'CzarImpulse',
+    'CzarLegacy_v1',
+    'CzarPriceZ_Prior20',
+    'CzarEmaAtr',
+    'CzarVolZ_LogMAD',
+    'CzarVolMult',
+    'CzarAtrRatio',
+    'CzarRegimeScale_R',
+    'ER5',
+    'ER20',
+    'ADX14',
+    'ATR14',
+    'CLV',
+    'ZScore20',
+    'VolumeZ',
+    'FwdRet1_bps',
+    'FwdRet2_bps',
+    'FwdRet4_bps',
+    'FwdRet8_bps',
+  ];
+  const fmt = (v: number | undefined, d = 3) =>
+    typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
+  const fwdBps = (i: number, h: number) => {
+    if (i + h >= candles.length || candles[i].close <= 0) return '';
+    return (((candles[i + h].close - candles[i].close) / candles[i].close) * 10000).toFixed(2);
+  };
+  const rows = candles.map((c, i) => [
+    symbol,
+    c.index,
+    c.timestamp,
+    c.isRegularHours ? '1' : '0',
+    c.sessionWindow,
+    c.regime,
+    c.open.toFixed(4),
+    c.high.toFixed(4),
+    c.low.toFixed(4),
+    c.close.toFixed(4),
+    Math.round(c.volume),
+    c.czarVolNormTier ?? '',
+    fmt(c.czarFactor, 3),
+    fmt(c.czarFactorRaw, 3),
+    fmt(c.czarUnnorm, 3),
+    fmt(c.czarAtrOnly, 3),
+    fmt(c.czarTrend, 3),
+    fmt(c.czarTrendChange, 3),
+    fmt(c.czarTrendDelta, 3),
+    fmt(c.czarImpulse, 3),
+    fmt(c.czarLegacy, 3),
+    fmt(c.czarPriceZ, 3),
+    fmt(c.czarEmaAtr, 3),
+    fmt(c.czarVolZ, 3),
+    typeof c.czarVolZ === 'number' ? computeCzarVolumeMultiplier(c.czarVolZ).toFixed(4) : '',
+    fmt(c.czarAtrRatio, 4),
+    fmt(c.czarRegimeScale, 4),
+    fmt(c.er5, 4),
+    fmt(c.er20, 4),
+    fmt(c.adx14, 2),
+    fmt(c.atr14, 4),
+    fmt(c.clv, 4),
+    fmt(c.zScore20, 3),
+    fmt(c.volumeZ, 3),
+    fwdBps(i, 1),
+    fwdBps(i, 2),
+    fwdBps(i, 4),
+    fwdBps(i, 8),
+  ]);
+  return [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }

@@ -62,17 +62,34 @@ export interface Candle extends RawCandle {
   vwapReclaim?: boolean;
   liquiditySweepReclaim?: boolean;
   czarFactor?: number;
+  czarFactorRaw?: number;
+  czarUnnorm?: number;
+  czarAtrOnly?: number;
   czarTrend?: number;
+  czarTrendChange?: number;
+  czarTrendDelta?: number;
   czarImpulse?: number;
   czarLegacy?: number;
   czarPriceZ?: number;
   czarEmaAtr?: number;
   czarVolZ?: number;
+  czarVolNormTier?: CzarVolNormTier;
+  czarAtrRatio?: number;
   czarRegimeScale?: number;
 }
 
+export type CzarVolNormTier = 'slot' | 'slot3' | 'window' | 'session' | 'rolling' | 'warmup';
+
 export interface CzarAblationRow {
-  id: 'legacy' | 'stretch' | 'trend' | 'impulse' | 'price-only';
+  id:
+    | 'legacy'
+    | 'stretch'
+    | 'atr-only'
+    | 'unnorm'
+    | 'trend'
+    | 'trend-delta'
+    | 'impulse'
+    | 'price-only';
   label: string;
   sampleSize: number;
   signalCount4: number;
@@ -232,14 +249,23 @@ export interface TradeFill {
   realizedPnl: number | null;
   confidence: number | null;
   reason: string;
+  rawVolume?: number;
   czarFactor?: number;
+  czarFactorRaw?: number;
   czarTrend?: number;
+  czarTrendChange?: number;
+  czarTrendDelta?: number;
   czarImpulse?: number;
   czarLegacy?: number;
   czarPriceZ?: number;
   czarEmaAtr?: number;
   czarVolZ?: number;
+  czarVolNormTier?: CzarVolNormTier;
+  czarAtrRatio?: number;
   czarRegimeScale?: number;
+  er5?: number;
+  er20?: number;
+  adx14?: number;
   zScore20?: number;
   volumeZ?: number;
   regime?: MarketRegime;

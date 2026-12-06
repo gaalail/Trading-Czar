@@ -10,6 +10,7 @@ import {
 } from './intelligence/allocator';
 import {
   computeCzarFactor,
+  computeCzarFactorRaw,
   computeCzarLegacy,
   enrichMarketIntelligence,
 } from './intelligence/indicators';
@@ -239,14 +240,23 @@ function computeBenchmarkEquity(
 
 function snapshotCzarFillTelemetry(latest: Candle): Pick<
   TradeFill,
+  | 'rawVolume'
   | 'czarFactor'
+  | 'czarFactorRaw'
   | 'czarTrend'
+  | 'czarTrendChange'
+  | 'czarTrendDelta'
   | 'czarImpulse'
   | 'czarLegacy'
   | 'czarPriceZ'
   | 'czarEmaAtr'
   | 'czarVolZ'
+  | 'czarVolNormTier'
+  | 'czarAtrRatio'
   | 'czarRegimeScale'
+  | 'er5'
+  | 'er20'
+  | 'adx14'
   | 'zScore20'
   | 'volumeZ'
   | 'regime'
@@ -263,14 +273,21 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
   const barImpulse = 0.65 * ((latest.close - latest.open) / safeAtr) + 0.35 * (latest.clv ?? 0);
 
   return {
+    rawVolume: Number.isFinite(latest.volume) ? Math.round(latest.volume) : 0,
     czarFactor:
       typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
         ? latest.czarFactor
         : computeCzarFactor(priceZ, volZ, regimeScale),
+    czarFactorRaw:
+      typeof latest.czarFactorRaw === 'number' && Number.isFinite(latest.czarFactorRaw)
+        ? latest.czarFactorRaw
+        : computeCzarFactorRaw(priceZ, volZ, regimeScale),
     czarTrend:
       typeof latest.czarTrend === 'number' && Number.isFinite(latest.czarTrend)
         ? latest.czarTrend
         : computeCzarFactor(emaAtr, volZ, regimeScale),
+    czarTrendChange: safeNum(latest.czarTrendChange, 0, 3),
+    czarTrendDelta: safeNum(latest.czarTrendDelta, 0, 3),
     czarImpulse:
       typeof latest.czarImpulse === 'number' && Number.isFinite(latest.czarImpulse)
         ? latest.czarImpulse
@@ -282,7 +299,12 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
     czarPriceZ: priceZ,
     czarEmaAtr: emaAtr,
     czarVolZ: volZ,
+    czarVolNormTier: latest.czarVolNormTier,
+    czarAtrRatio: safeNum(latest.czarAtrRatio, latest.atrPct20Norm ?? 1.0, 4),
     czarRegimeScale: regimeScale,
+    er5: safeNum(latest.er5, 0.5, 4),
+    er20: safeNum(latest.er20, 0.5, 4),
+    adx14: safeNum(latest.adx14, 20, 2),
     zScore20: zRaw,
     volumeZ: volRaw,
     regime: latest.regime,

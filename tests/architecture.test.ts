@@ -22,7 +22,9 @@ import {
   rankDiscoveryMovers,
 } from '../src/engine/intelligence/discovery';
 import {
+  buildCzarBarsCsv,
   computeCzarFactor,
+  computeCzarFactorRaw,
   computeCzarLegacy,
   computeCzarVolumeMultiplier,
   computeIndependentRegimeScale,
@@ -1672,18 +1674,64 @@ describe('Layer Separation & Research Integrity', () => {
     ]).slice(-1)[0];
     expect(bullLast.czarFactor!).toBeGreaterThanOrEqual(1.75);
     expect(bearLast.czarFactor!).toBeLessThanOrEqual(-1.75);
+    expect(bullLast.czarFactorRaw!).toBeGreaterThan(bullLast.czarFactor!);
+    expect(bearLast.czarFactorRaw!).toBeLessThan(bearLast.czarFactor!);
+    expect(bullLast.czarFactorRaw).toBe(
+      computeCzarFactorRaw(bullLast.czarPriceZ!, bullLast.czarVolZ!, bullLast.czarRegimeScale!)
+    );
     expect(bullLast.czarImpulse!).toBeGreaterThan(0);
     expect(bearLast.czarImpulse!).toBeLessThan(0);
+    // Denominator-safe TrendDelta stays positive on a strong upside breakout even when ATR expands
+    expect(bullLast.czarTrendDelta!).toBeGreaterThan(0);
 
-    // 8. Ablation evaluator returns all 5 comparison rows with valid bounded correlations
+    // 7b. Exact 15m slot & ±15m slot3 matching activates on multi-day data without crossing 09:30 RTH/Ext boundary
+    const multiDayRaw = Array.from({ length: 16 }, (_, idx) => {
+      const day = Math.floor(idx / 2) + 1;
+      const isExt = idx % 2 === 0;
+      return {
+        index: idx,
+        timestamp: `12-${String(day).padStart(2, '0')} ${isExt ? '09:15' : '09:30'}`,
+        isRegularHours: !isExt,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100.5,
+        volume: isExt ? 1500 : 250000,
+      };
+    });
+    const multiDayEnriched = enrichMarketIntelligence(multiDayRaw);
+    const lastOpenBar = multiDayEnriched[multiDayEnriched.length - 1];
+    expect(lastOpenBar.czarVolNormTier).toBe('slot');
+    expect(Math.abs(lastOpenBar.czarVolZ!)).toBeLessThan(0.1);
+
+    // 8. Ablation evaluator returns all 8 rows including R=1 and ATR-only R decomposition controls
     const ablation = evaluateCzarAblation(full);
-    expect(ablation.map((r) => r.id)).toEqual(['stretch', 'trend', 'impulse', 'price-only', 'legacy']);
+    expect(ablation.map((r) => r.id)).toEqual([
+      'stretch',
+      'atr-only',
+      'unnorm',
+      'price-only',
+      'trend',
+      'trend-delta',
+      'impulse',
+      'legacy',
+    ]);
     for (const row of ablation) {
       expect(row.sampleSize).toBeGreaterThan(0);
       if (row.ic1 !== null) expect(Math.abs(row.ic1)).toBeLessThanOrEqual(1);
       if (row.ic4 !== null) expect(Math.abs(row.ic4)).toBeLessThanOrEqual(1);
       if (row.corrWithRawZ !== null) expect(Math.abs(row.corrWithRawZ)).toBeLessThanOrEqual(1);
     }
+
+    // 8b. Unbiased Bar History CSV export contains both Display & Raw plus forward return columns
+    const barsCsv = buildCzarBarsCsv('NVDA', full);
+    const csvLines = barsCsv.split('\n');
+    expect(csvLines.length).toBe(full.length + 1);
+    expect(csvLines[0]).toContain('CzarFactorDisplay,CzarFactorRaw');
+    expect(csvLines[0]).toContain('RawVolume,VolNormTier');
+    expect(csvLines[0]).toContain('FwdRet1_bps,FwdRet2_bps,FwdRet4_bps,FwdRet8_bps');
+    // Final bar has blank forward returns (no look-ahead)
+    expect(csvLines[csvLines.length - 1].endsWith(',,,,')).toBe(true);
 
     // 9. TradeFill snapshots all CF2 variants and raw unclipped components on fills
     const market = {} as Record<SymbolId, Candle[]>;
@@ -1706,14 +1754,23 @@ describe('Layer Separation & Research Integrity', () => {
     expect(afterBuy.trades.length).toBeGreaterThan(0);
     const fill = afterBuy.trades[0];
     const lastNvda = market.NVDA[market.NVDA.length - 1];
+    expect(fill.rawVolume).toBe(Math.round(lastNvda.volume));
     expect(fill.czarFactor).toBe(lastNvda.czarFactor);
+    expect(fill.czarFactorRaw).toBe(lastNvda.czarFactorRaw);
     expect(fill.czarTrend).toBe(lastNvda.czarTrend);
+    expect(fill.czarTrendChange).toBe(lastNvda.czarTrendChange);
+    expect(fill.czarTrendDelta).toBe(lastNvda.czarTrendDelta);
     expect(fill.czarImpulse).toBe(lastNvda.czarImpulse);
     expect(fill.czarLegacy).toBe(lastNvda.czarLegacy);
     expect(fill.czarPriceZ).toBe(lastNvda.czarPriceZ);
     expect(fill.czarEmaAtr).toBe(lastNvda.czarEmaAtr);
     expect(fill.czarVolZ).toBe(lastNvda.czarVolZ);
+    expect(fill.czarVolNormTier).toBe(lastNvda.czarVolNormTier);
+    expect(fill.czarAtrRatio).toBe(lastNvda.czarAtrRatio);
     expect(fill.czarRegimeScale).toBe(lastNvda.czarRegimeScale);
+    expect(fill.er5).toBeCloseTo(lastNvda.er5, 4);
+    expect(fill.er20).toBeCloseTo(lastNvda.er20, 4);
+    expect(fill.adx14).toBeCloseTo(lastNvda.adx14, 2);
     expect(fill.regime).toBe(lastNvda.regime);
   });
 });
