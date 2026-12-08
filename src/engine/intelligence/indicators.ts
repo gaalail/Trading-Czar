@@ -1,6 +1,7 @@
 import type {
   Candle,
   CzarAblationRow,
+  CzarElasticState,
   CzarVolNormTier,
   MarketRegime,
   RawCandle,
@@ -390,6 +391,9 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const czarTrend = computeCzarFactor(czarEmaAtr, czarVolZ, czarRegimeScale);
     const czarImpulse = computeCzarFactor(rawBarImpulse, czarVolZ, czarRegimeScale);
     const czarLegacy = computeCzarLegacy(zScore20, volumeZ, regime);
+    const czarTailExcess = computeCzarTailExcess(czarPriceZ, 3);
+    const czarYield = computeCzarYieldIndex(czarPriceZ, czarTrendDelta, 3);
+    const czarElasticState = classifyCzarElasticState(czarFactor, czarPriceZ, czarYield);
 
     result.push({
       ...c,
@@ -434,6 +438,9 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       czarVolNormTier,
       czarAtrRatio,
       czarRegimeScale,
+      czarTailExcess,
+      czarYield,
+      czarElasticState,
     });
   }
 
@@ -463,6 +470,56 @@ export function softClipCzar(value: number, limit = 3): number {
   const safe = Number.isFinite(value) ? value : 0;
   if (limit <= 0) return 0;
   return limit * Math.tanh(safe / limit);
+}
+
+/**
+ * Unclipped tail excess discarded by `softClipCzar`:
+ * `max(0, |Z_p| - |L * tanh(Z_p / L)|)`. Near zero inside ±1.5σ and rises cleanly in extreme tails.
+ */
+export function computeCzarTailExcess(priceZ: number, clipLimit = 3): number {
+  const safeZ = Number.isFinite(priceZ) ? priceZ : 0;
+  const clipped = softClipCzar(safeZ, clipLimit);
+  const excess = Math.max(0, Math.abs(safeZ) - Math.abs(clipped));
+  return Number(excess.toFixed(4));
+}
+
+/**
+ * Elastic Liquidity Absorption Yield / Fracture Index (`Y_t`):
+ * `Y_t = (|Z_p| - |L * tanh(Z_p / L)|) * max(0, sign(Z_p) * deltaT)`.
+ * Zero extra free parameters: spikes only when price is stretched into the tail AND
+ * the ATR-normalized EMA spread (`deltaT`) is actively accelerating in the same direction.
+ */
+export function computeCzarYieldIndex(
+  priceZ: number,
+  trendDelta: number,
+  clipLimit = 3
+): number {
+  const safeZ = Number.isFinite(priceZ) ? priceZ : 0;
+  const safeDt = Number.isFinite(trendDelta) ? trendDelta : 0;
+  if (safeZ === 0) return 0;
+  const excess = Math.max(0, Math.abs(safeZ) - Math.abs(softClipCzar(safeZ, clipLimit)));
+  const alignedAccel = Math.max(0, Math.sign(safeZ) * safeDt);
+  return Number((excess * alignedAccel).toFixed(4));
+}
+
+/**
+ * Classifies the bar's Elastic Liquidity Absorption state from `(CF₂, Z_p, Y_t)`.
+ */
+export function classifyCzarElasticState(
+  czarFactor: number,
+  priceZ: number,
+  yieldIndex: number
+): CzarElasticState {
+  const cf = Number.isFinite(czarFactor) ? czarFactor : 0;
+  const zp = Number.isFinite(priceZ) ? priceZ : 0;
+  const y = Number.isFinite(yieldIndex) ? yieldIndex : 0;
+
+  if (zp < 0 && y >= 0.2) return 'dip-fracture';
+  if (zp < 0 && y >= 0.15) return 'dip-tension';
+  if (cf <= -1.0) return 'elastic-dip';
+  if (cf >= 1.25 && y >= 0.05) return 'upside-breakout';
+  if (cf >= 1.25 && y < 0.05) return 'elastic-stall';
+  return 'neutral';
 }
 
 export function computeCzarVolumeMultiplier(
@@ -807,6 +864,9 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
     'CzarVolMult',
     'CzarAtrRatio',
     'CzarRegimeScale_R',
+    'CzarTailExcess',
+    'CzarYield_Y',
+    'CzarElasticState',
     'ER5',
     'ER20',
     'ADX14',
@@ -853,6 +913,9 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
     typeof c.czarVolZ === 'number' ? computeCzarVolumeMultiplier(c.czarVolZ).toFixed(4) : '',
     fmt(c.czarAtrRatio, 4),
     fmt(c.czarRegimeScale, 4),
+    fmt(c.czarTailExcess, 4),
+    fmt(c.czarYield, 4),
+    c.czarElasticState ?? '',
     fmt(c.er5, 4),
     fmt(c.er20, 4),
     fmt(c.adx14, 2),
@@ -906,6 +969,7 @@ export function needsMarketIntelligenceHydration(
     typeof latest.czarFactorRaw !== 'number' ||
     typeof latest.czarTrendDelta !== 'number' ||
     typeof latest.czarVolNormTier !== 'string' ||
+    typeof latest.czarYield !== 'number' ||
     typeof first.czarFactor !== 'number'
   );
 }
@@ -918,3 +982,48 @@ export function hydrateCandleSeries(candles: ReadonlyArray<RawCandle & Partial<C
   return enrichMarketIntelligence(candles.map(stripCandleToRaw));
 }
 
+export const DEFAULT_BAR_DURATION_MS = 15 * 60 * 1000;
+export const DEFAULT_BAR_FINALIZE_GRACE_MS = 10 * 1000;
+
+/**
+ * Returns true when a raw OHLCV bar is finalized (closed + aggregation grace elapsed).
+ * Simulated or CSV bars without `barEpochMs` are treated as already complete.
+ */
+export function isRawCandleComplete(
+  bar: Pick<RawCandle, 'barEpochMs'>,
+  nowMs: number,
+  barDurationMs: number = DEFAULT_BAR_DURATION_MS,
+  graceMs: number = DEFAULT_BAR_FINALIZE_GRACE_MS
+): boolean {
+  if (typeof bar.barEpochMs !== 'number' || !Number.isFinite(bar.barEpochMs)) {
+    return true;
+  }
+  return nowMs >= bar.barEpochMs + barDurationMs + graceMs;
+}
+
+/**
+ * Splits a chronological bar array into strictly finalized bars (re-indexed 0..n-1)
+ * and the newest still-forming in-progress bar (if any).
+ */
+export function partitionCompletedRawCandles(
+  rawBars: ReadonlyArray<RawCandle>,
+  nowMs: number,
+  barDurationMs: number = DEFAULT_BAR_DURATION_MS,
+  graceMs: number = DEFAULT_BAR_FINALIZE_GRACE_MS
+): { completed: RawCandle[]; inProgress: RawCandle | null } {
+  const completed: RawCandle[] = [];
+  let inProgress: RawCandle | null = null;
+  for (const bar of rawBars) {
+    if (isRawCandleComplete(bar, nowMs, barDurationMs, graceMs)) {
+      completed.push({ ...bar, index: completed.length });
+    } else if (
+      !inProgress ||
+      (typeof bar.barEpochMs === 'number' &&
+        typeof inProgress.barEpochMs === 'number' &&
+        bar.barEpochMs >= inProgress.barEpochMs)
+    ) {
+      inProgress = bar;
+    }
+  }
+  return { completed, inProgress };
+}

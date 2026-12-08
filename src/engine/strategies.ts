@@ -35,10 +35,10 @@ export const DEFAULT_META_WEIGHTS: MetaLabelWeights = {
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.6.0',
+    version: '1.7.0',
     name: 'Momentum Perceptron',
     summary:
-      'Online regularized logistic scorer with ER×ATR chop filter, dynamic ER×RVOL vertical barrier, ATR Chandelier trailing stop, CUSUM drift lock, and EV/Kelly gate.',
+      'Online regularized logistic scorer with Czar Factor 2.1 breakout/stall & pullback filter, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
     stopLossPct: 0.016,
@@ -53,16 +53,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useBetaResidualSpread: true,
     useMetaLabeling: true,
     useEvKellyGate: true,
+    useCzarFactor: true,
     metaThreshold: 0.54,
     maxHoldingBars: 16,
-    czarIntegrationMode: 'observational',
+    czarIntegrationMode: 'active',
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.6.0',
+    version: '1.7.0',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with dynamic ER×RVOL exits, ER×ATR chop guard, and cost-cleared EV/Kelly sizing.',
+      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip & plastic-fracture protection, dynamic ER×RVOL exits, and EV/Kelly sizing.',
     confidenceThreshold: 0.64,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
@@ -77,16 +78,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useBetaResidualSpread: true,
     useMetaLabeling: true,
     useEvKellyGate: true,
+    useCzarFactor: true,
     metaThreshold: 0.54,
     maxHoldingBars: 14,
-    czarIntegrationMode: 'observational',
+    czarIntegrationMode: 'active',
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.6.0',
+    version: '1.7.0',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility parity, ADX(14), ER×ATR chop guard, ATR Chandelier trailing stops, dynamic ER×RVOL vertical barrier, and cost-cleared EV/Kelly gating.',
+      'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 elastic/plastic regime routing, ER×ATR chop guard, ATR Chandelier trailing stops, dynamic ER×RVOL barrier, and EV/Kelly gating.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -101,9 +103,10 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useBetaResidualSpread: true,
     useMetaLabeling: true,
     useEvKellyGate: true,
+    useCzarFactor: true,
     metaThreshold: 0.54,
     maxHoldingBars: 18,
-    czarIntegrationMode: 'observational',
+    czarIntegrationMode: 'active',
   },
 };
 
@@ -184,6 +187,9 @@ export function extractModelFeatures(
     czarVolZ: current.czarVolZ,
     czarVolNormTier: current.czarVolNormTier,
     czarRegimeScale: current.czarRegimeScale,
+    czarTailExcess: current.czarTailExcess,
+    czarYield: current.czarYield,
+    czarElasticState: current.czarElasticState,
   };
 }
 
@@ -627,6 +633,7 @@ export function evaluateModel(
   }
 
   let rawScore = 0;
+  let isTrendingEnsemble = false;
   let contributions: FeatureContribution[] = [];
 
   if (config.id === 'neural-perceptron') {
@@ -735,6 +742,7 @@ export function evaluateModel(
       (config.useAdxRegimeGate && current.adx14 >= 25) ||
       Math.abs(emaSpread) > 0.65 ||
       volRatio > 0.022;
+    isTrendingEnsemble = isTrending;
     const trendScore = (emaSpread * 1.1 + macdNorm * 0.9 + volAligned * 0.4) * trendScale;
     const revertScore = (-zScore20 * 1.1 + rsiCentered * 0.9) * revertScale;
     const squeezeBreakout =
@@ -820,6 +828,28 @@ export function evaluateModel(
     });
   }
 
+  // Resolve effective Czar Factor 2.1 integration mode (`useCzarFactor === false` overrides to observational)
+  const effectiveCzarMode =
+    config.useCzarFactor === false
+      ? 'observational'
+      : (config.czarIntegrationMode ?? 'observational');
+  const czarPreEval = evaluateCzarAdvisory(current, config.id, 'HOLD', effectiveCzarMode, {
+    isTrendingEnsemble,
+  });
+
+  // Apply bounded Czar Factor 2.1 elastic-strain / yield-fracture scoring on entries only
+  if (czarPreEval.applied && !hasOpenPosition) {
+    rawScore += czarPreEval.shadowScoreDelta;
+    entryThresholdShift += czarPreEval.thresholdShift;
+    const cf = czarPreEval.context.czarFactor;
+    const y = czarPreEval.context.czarYield;
+    contributions.push({
+      label: 'Czar Factor 2.1',
+      rawValue: `CF₂ ${cf >= 0 ? '+' : ''}${cf.toFixed(2)} · Y ${y.toFixed(3)} (${czarPreEval.context.elasticState})`,
+      contribution: czarPreEval.shadowScoreDelta,
+    });
+  }
+
   const effectiveEntryThreshold = Math.max(
     0.52,
     Math.min(0.85, config.confidenceThreshold + entryThresholdShift)
@@ -833,7 +863,9 @@ export function evaluateModel(
   let rationale = 'Signal conviction below execution threshold; holding current allocation.';
   let metaPassProb: number | undefined;
   let metaVetoed: boolean | undefined;
+  let czarVetoed: boolean | undefined;
   let kellyScale: number | undefined;
+  let czarSizeScale: number | undefined = czarPreEval.applied ? czarPreEval.sizeScale : undefined;
   let netEvBps: number | undefined;
 
   const minsEt = getEtMinutesFromTimestamp(current.timestamp);
@@ -899,6 +931,18 @@ export function evaluateModel(
         }
       }
 
+      if (action === 'BUY' && czarPreEval.applied && czarPreEval.vetoReason) {
+        action = 'HOLD';
+        czarVetoed = true;
+        confidence = clampValue(buyProb * 0.78, 0.5, 0.6);
+        contributions.push({
+          label: 'Czar Fracture/Stall Gate',
+          rawValue: czarPreEval.context.elasticState,
+          contribution: -0.9,
+        });
+        rationale = `Czar Factor 2.1 blocked BUY: ${czarPreEval.vetoReason}.`;
+      }
+
       if (action === 'BUY' && config.useEvKellyGate !== false) {
         const winProbForEv = metaPassProb !== undefined ? 0.45 * buyProb + 0.55 * metaPassProb : buyProb;
         const evKelly = computeSessionEvAndKelly({
@@ -929,12 +973,18 @@ export function evaluateModel(
   } else if (hasOpenPosition) {
     // Decoupled asymmetric exit rules (avoids 1 - buyProb clipping small bounces or dumping dip entries)
     if (config.id === 'mean-reversion') {
+      const elasticRallyLock =
+        czarPreEval.applied &&
+        czarPreEval.context.elasticState === 'elastic-stall' &&
+        unrealizedPnlPct >= 0.002;
       const reversionHit =
-        (zScore20 >= 0.35 && unrealizedPnlPct >= 0.0025) || zScore20 >= 0.9;
+        (zScore20 >= 0.35 && unrealizedPnlPct >= 0.0025) || zScore20 >= 0.9 || elasticRallyLock;
       if (reversionHit) {
         action = 'SELL';
         confidence = Math.max(0.68, sellProb);
-        rationale = `Mean-reversion target cleared (z=${zScore20.toFixed(2)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`;
+        rationale = elasticRallyLock
+          ? `Czar 2.1 elastic rally stall exit (CF₂=+${czarPreEval.context.czarFactor.toFixed(2)}, Y=${czarPreEval.context.czarYield.toFixed(3)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`
+          : `Mean-reversion target cleared (z=${zScore20.toFixed(2)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`;
       }
     } else {
       const momentumFading = current.macdHist < prevBar.macdHist;
@@ -959,8 +1009,9 @@ export function evaluateModel(
   const czarAdvisory = evaluateCzarAdvisory(
     current,
     config.id,
-    action,
-    config.czarIntegrationMode ?? 'observational'
+    czarVetoed ? 'BUY' : action,
+    effectiveCzarMode,
+    { isTrendingEnsemble }
   );
 
   return {
@@ -975,7 +1026,9 @@ export function evaluateModel(
     buyProb,
     metaPassProb,
     metaVetoed,
+    czarVetoed,
     kellyScale,
+    czarSizeScale,
     netEvBps,
     czarAdvisory,
   };

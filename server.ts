@@ -16,6 +16,7 @@ import {
 import {
   enrichMarketIntelligence,
   hydrateCandleSeries,
+  partitionCompletedRawCandles,
   stripCandleToRaw,
 } from './src/engine/intelligence/indicators';
 import {
@@ -28,7 +29,12 @@ import {
   stepDeskSleeves,
 } from './src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from './src/engine/risk';
-import { evaluateModel, STRATEGIES, STRATEGY_LIST } from './src/engine/strategies';
+import {
+  computeAtrScaledRiskGuards,
+  evaluateModel,
+  STRATEGIES,
+  STRATEGY_LIST,
+} from './src/engine/strategies';
 import type {
   Candle,
   DeskMetaAllocatorState,
@@ -131,10 +137,19 @@ function readLiveStateFromDisk(): LiveDeskServerState {
     const strategyConfigs = cloneDefaultStrategyConfigs();
     if (parsed.strategyConfigs) {
       for (const strat of STRATEGY_LIST) {
-        if (parsed.strategyConfigs[strat.id]) {
+        const savedCfg = parsed.strategyConfigs[strat.id];
+        if (savedCfg) {
+          const upgradingFromPreCzarActive = savedCfg.version !== STRATEGIES[strat.id].version;
           strategyConfigs[strat.id] = {
             ...strategyConfigs[strat.id],
-            ...parsed.strategyConfigs[strat.id],
+            ...savedCfg,
+            ...(upgradingFromPreCzarActive
+              ? {
+                  useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
+                  czarIntegrationMode: STRATEGIES[strat.id].czarIntegrationMode,
+                  summary: STRATEGIES[strat.id].summary,
+                }
+              : {}),
             version: STRATEGIES[strat.id].version,
           };
         }
@@ -458,26 +473,32 @@ async function startServer() {
         const prevCandlesSnapshot = liveState.candlesBySymbol ?? {};
         const fetched = await mapWithConcurrency(symbols, 6, async (sym) => {
           try {
-            const rawBars = await fetchSymbolBars(sym, 140, cfg);
-            if (rawBars.length > 0) {
-              return [sym, enrichMarketIntelligence(rawBars)] as const;
+            const { completed, inProgress } = await fetchSymbolBarsWithLiveMark(sym, 140, cfg);
+            if (completed.length > 0) {
+              return { sym, candles: enrichMarketIntelligence(completed), inProgress };
             }
           } catch {
             // Preserve previously cached series if one symbol transiently throttles/lags
           }
           const fallback = prevCandlesSnapshot[sym];
-          return fallback && fallback.length > 0 ? ([sym, fallback] as const) : null;
+          return fallback && fallback.length > 0
+            ? { sym, candles: fallback, inProgress: null }
+            : null;
         });
 
         const nextCandles: Record<SymbolId, Candle[]> = {};
+        const inProgressBySymbol: Record<SymbolId, RawCandle> = {};
         for (const item of fetched) {
           if (item) {
-            nextCandles[item[0]] = item[1];
+            nextCandles[item.sym] = item.candles;
+            if (item.inProgress && Number.isFinite(item.inProgress.close) && item.inProgress.close > 0) {
+              inProgressBySymbol[item.sym] = item.inProgress;
+            }
           }
         }
         const loadedSymbols = Object.keys(nextCandles);
         if (loadedSymbols.length === 0) {
-          throw new Error('Alpaca returned zero market bars across the active universe.');
+          throw new Error('Alpaca returned zero finalized market bars across the active universe.');
         }
 
         const canonicalSymbol = pickLatestBarSymbol(nextCandles);
@@ -577,20 +598,25 @@ async function startServer() {
           nextFlattenDate !== etClock.dateKey &&
           hasAnyOpenPositions(nextSleeves)
         ) {
+          const flattenMarket = buildPriceMarkedCandles(nextCandles, inProgressBySymbol);
           const preFlattenEquities = {} as Record<StrategyId, number>;
           const postFlattenEquities = {} as Record<StrategyId, number>;
           const flattened = {} as Record<StrategyId, PortfolioState>;
           for (const strat of STRATEGY_LIST) {
-            preFlattenEquities[strat.id] = computeTotalEquity(nextSleeves[strat.id], nextCandles);
+            preFlattenEquities[strat.id] = computeTotalEquity(nextSleeves[strat.id], flattenMarket);
             const closedPortfolio = flattenPortfolioPositions(
               nextSleeves[strat.id],
-              nextCandles,
+              flattenMarket,
               liveState.strategyConfigs[strat.id],
               liveState.riskLimits,
               `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`
             );
-            flattened[strat.id] = markToMarketAndRecord(closedPortfolio, nextCandles, canonicalSymbol);
-            postFlattenEquities[strat.id] = computeTotalEquity(flattened[strat.id], nextCandles);
+            flattened[strat.id] = markToMarketAndRecord(
+              closedPortfolio,
+              flattenMarket,
+              canonicalSymbol
+            );
+            postFlattenEquities[strat.id] = computeTotalEquity(flattened[strat.id], flattenMarket);
           }
           nextSleeves = flattened;
           nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
@@ -620,6 +646,93 @@ async function startServer() {
           nextDecisions = stepped.decisionsByStrategy;
           nextAllocator = stepped.metaAllocator;
         } else {
+          // Between finalized 15-minute bar closes, keep open positions protected against hard
+          // ATR stop-loss and take-profit breaches using the live tick price while preserving
+          // finalized bar volume and observational CF₂ telemetry.
+          if (
+            !options?.initializeOnly &&
+            liveState.autoExecuteAI &&
+            !liveState.riskLimits.halted &&
+            hasAnyOpenPositions(nextSleeves) &&
+            Object.keys(inProgressBySymbol).length > 0
+          ) {
+            const exitMarket = buildPriceMarkedCandles(nextCandles, inProgressBySymbol);
+            const preExitEquities = {} as Record<StrategyId, number>;
+            const postExitEquities = {} as Record<StrategyId, number>;
+            const updatedSleeves = { ...nextSleeves };
+            let anyIntrabarExit = false;
+
+            for (const strat of STRATEGY_LIST) {
+              let pf = updatedSleeves[strat.id];
+              const cfg = liveState.strategyConfigs[strat.id];
+              preExitEquities[strat.id] = computeTotalEquity(pf, exitMarket);
+              let sleeveExited = false;
+
+              for (const sym of loadedSymbols) {
+                const pos = pf.positions[sym];
+                if (!pos || pos.quantity <= 0 || pos.avgEntryPrice <= 0) continue;
+                const liveBar = inProgressBySymbol[sym];
+                if (!liveBar) continue;
+                if (liveState.riskLimits.enforceMarketHours && !liveBar.isRegularHours) continue;
+
+                const completedSeries = nextCandles[sym];
+                const latestCompleted = completedSeries?.[completedSeries.length - 1];
+                if (!latestCompleted) continue;
+
+                const guards = computeAtrScaledRiskGuards(latestCompleted, cfg);
+                const livePnlPct = (liveBar.close - pos.avgEntryPrice) / pos.avgEntryPrice;
+                const hitStop = livePnlPct <= -guards.stopLossPct;
+                const hitTarget = livePnlPct >= guards.takeProfitPct;
+                if (!hitStop && !hitTarget) continue;
+
+                const reason = hitStop
+                  ? `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'stop-loss'} triggered at ${(livePnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark, volume/telemetry from finalized ${latestCompleted.timestamp} bar).`
+                  : `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted target' : 'take-profit target'} reached at +${(livePnlPct * 100).toFixed(2)}% (goal +${(guards.takeProfitPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark, volume/telemetry from finalized ${latestCompleted.timestamp} bar).`;
+
+                const prevQty = pos.quantity;
+                pf = executeOrder(
+                  pf,
+                  sym,
+                  'SELL',
+                  exitMarket[sym],
+                  exitMarket,
+                  cfg,
+                  'AI',
+                  hitStop ? 0.96 : 0.92,
+                  reason,
+                  liveState.riskLimits
+                );
+                if ((pf.positions[sym]?.quantity ?? 0) < prevQty) {
+                  sleeveExited = true;
+                  anyIntrabarExit = true;
+                }
+              }
+
+              if (sleeveExited) {
+                pf = markToMarketAndRecord(pf, exitMarket, canonicalSymbol);
+              }
+              updatedSleeves[strat.id] = pf;
+              postExitEquities[strat.id] = computeTotalEquity(pf, exitMarket);
+            }
+
+            if (anyIntrabarExit) {
+              nextSleeves = updatedSleeves;
+              nextDecisions = evaluateAllDecisions(
+                nextSleeves,
+                nextCandles,
+                liveState.strategyConfigs
+              );
+              nextAllocator = stepMetaAllocator(
+                nextAllocator,
+                preExitEquities,
+                nextSleeves,
+                postExitEquities,
+                nextCandles,
+                canonicalSymbol
+              );
+            }
+          }
+
           const missingDecision =
             !nextDecisions ||
             STRATEGY_LIST.some((s) =>
@@ -749,13 +862,43 @@ async function startServer() {
     }
   });
 
-  async function fetchSymbolBars(
+  /**
+   * Builds a transient shallow copy of completed candles whose tail prices reflect
+   * live in-progress marks while preserving full finalized bar volume and indicators.
+   * Used solely for live exit fills (intrabar hard stop/TP and 15:45 ET EOD flatten).
+   */
+  function buildPriceMarkedCandles(
+    completedBySymbol: Record<SymbolId, Candle[]>,
+    inProgressBySymbol: Record<SymbolId, RawCandle>
+  ): Record<SymbolId, Candle[]> {
+    const marked: Record<SymbolId, Candle[]> = { ...completedBySymbol };
+    for (const [sym, liveBar] of Object.entries(inProgressBySymbol)) {
+      const series = completedBySymbol[sym];
+      if (!series || series.length === 0) continue;
+      if (!Number.isFinite(liveBar.close) || liveBar.close <= 0) continue;
+      const tail = series[series.length - 1];
+      const patchedTail: Candle = {
+        ...tail,
+        timestamp: liveBar.timestamp,
+        barEpochMs: liveBar.barEpochMs ?? tail.barEpochMs,
+        isRegularHours: liveBar.isRegularHours,
+        close: liveBar.close,
+        high: Math.max(tail.high, liveBar.close),
+        low: Math.min(tail.low, liveBar.close),
+      };
+      marked[sym] = [...series.slice(0, -1), patchedTail];
+    }
+    return marked;
+  }
+
+  async function fetchSymbolBarsWithLiveMark(
     symbol: string,
     limit: number,
     cfg: ReturnType<typeof getAlpacaPaperConfig>
-  ): Promise<RawCandle[]> {
+  ): Promise<{ completed: RawCandle[]; inProgress: RawCandle | null }> {
     const startIso = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
-    const url = `${DATA_BASE_URL}/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=${limit}&sort=desc&adjustment=split&feed=${cfg.feed}`;
+    const requestLimit = Math.min(10000, limit + 2);
+    const url = `${DATA_BASE_URL}/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=${requestLimit}&sort=desc&adjustment=split&feed=${cfg.feed}`;
     const response = await fetch(url, {
       headers: {
         'APCA-API-KEY-ID': cfg.apiKey,
@@ -770,7 +913,7 @@ async function startServer() {
       bars?: Array<{ t: string; o: number; h: number; l: number; c: number; v: number }>;
     }>(response, `Alpaca bars (${symbol})`);
     const rawBars = (payload.bars ?? []).slice().reverse();
-    return rawBars.map((b, idx) => {
+    const mapped: RawCandle[] = rawBars.map((b, idx) => {
       const d = new Date(b.t);
       const parts = Object.fromEntries(
         etFormatter.formatToParts(d).map((p) => [p.type, p.value])
@@ -793,6 +936,21 @@ async function startServer() {
         volume: b.v,
       };
     });
+    const { completed, inProgress } = partitionCompletedRawCandles(mapped, Date.now());
+    const trimmedCompleted =
+      completed.length > limit
+        ? completed.slice(-limit).map((bar, idx) => ({ ...bar, index: idx }))
+        : completed;
+    return { completed: trimmedCompleted, inProgress };
+  }
+
+  async function fetchSymbolBars(
+    symbol: string,
+    limit: number,
+    cfg: ReturnType<typeof getAlpacaPaperConfig>
+  ): Promise<RawCandle[]> {
+    const { completed } = await fetchSymbolBarsWithLiveMark(symbol, limit, cfg);
+    return completed;
   }
 
   app.get('/api/alpaca/bars', async (req, res) => {

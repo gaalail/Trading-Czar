@@ -76,7 +76,20 @@ export interface Candle extends RawCandle {
   czarVolNormTier?: CzarVolNormTier;
   czarAtrRatio?: number;
   czarRegimeScale?: number;
+  /** Unclipped tail excess discarded by softClipCzar: max(0, |Zp| - |3*tanh(Zp/3)|). */
+  czarTailExcess?: number;
+  /** Elastic Liquidity Absorption Yield/Fracture index Y_t = tailExcess * max(0, sign(Zp) * deltaT). */
+  czarYield?: number;
+  czarElasticState?: CzarElasticState;
 }
+
+export type CzarElasticState =
+  | 'neutral'
+  | 'elastic-dip'
+  | 'dip-tension'
+  | 'dip-fracture'
+  | 'elastic-stall'
+  | 'upside-breakout';
 
 export type CzarVolNormTier = 'slot' | 'slot3' | 'window' | 'session' | 'rolling' | 'warmup';
 
@@ -157,17 +170,19 @@ export interface StrategyConfig {
   useBetaResidualSpread: boolean;
   useMetaLabeling: boolean;
   useEvKellyGate?: boolean;
+  /** Enables active Czar Factor 2.1 (CF₂ + Yield/Fracture Y_t) scoring, veto, and sizing adjustments. */
+  useCzarFactor?: boolean;
   metaThreshold: number;
   maxHoldingBars: number;
   /**
-   * Reserved strategy integration contract for Czar Factor 2.0.
-   * Currently strictly non-acting (`'observational'`): recorded in advisory
-   * snapshots & shadow trades without altering signals, scores, or sizing.
+   * Integration mode for Czar Factor 2.1:
+   * - 'active': modifies entry scores, blocks elastic rally stalls & plastic dip fractures, and applies bounded sizing
+   * - 'observational' | 'shadow-gate' | 'shadow-score': strictly read-only shadow telemetry
    */
   czarIntegrationMode?: CzarIntegrationMode;
 }
 
-export type CzarIntegrationMode = 'observational' | 'shadow-gate' | 'shadow-score';
+export type CzarIntegrationMode = 'observational' | 'shadow-gate' | 'shadow-score' | 'active';
 
 export type CzarBand = 'deep-dip' | 'dip' | 'neutral' | 'rally' | 'extended-rally';
 
@@ -185,6 +200,9 @@ export interface CzarSignalContext {
   czarVolMult: number;
   czarVolNormTier?: CzarVolNormTier;
   czarRegimeScale: number;
+  czarTailExcess: number;
+  czarYield: number;
+  elasticState: CzarElasticState;
   band: CzarBand;
   turnState: CzarTurnState;
   thinTape: boolean;
@@ -193,16 +211,24 @@ export interface CzarSignalContext {
 
 export interface CzarAdvisoryAssessment {
   mode: CzarIntegrationMode;
-  /** Always false while Czar Factor remains strictly observational. */
-  applied: false;
+  /** True when mode === 'active' and the factor actively influenced strategy evaluation. */
+  applied: boolean;
   stance: 'supportive' | 'neutral' | 'caution';
   wouldFavorDip: boolean;
   wouldFlagFallingKnife: boolean;
+  wouldFlagDipFracture: boolean;
   wouldFlagChasing: boolean;
+  wouldFlagUpsideBreakout: boolean;
   wouldFlagThinTape: boolean;
   wouldVetoBuy: boolean;
-  /** Hypothetical bounded score delta logged for offline comparison only (never added to live score). */
+  /** Bounded score adjustment computed for this strategy sleeve. Applied to rawScore only when applied === true. */
   shadowScoreDelta: number;
+  /** Actual threshold shift applied when active (e.g. +0.04 on dip-tension). */
+  thresholdShift: number;
+  /** Bounded position size multiplier [0.75, 1.12]. Applied only when applied === true. */
+  sizeScale: number;
+  /** Optional rationale explaining why Czar vetoed a BUY candidate. */
+  vetoReason?: string;
   summary: string;
   context: CzarSignalContext;
 }
@@ -238,8 +264,10 @@ export interface ModelDecision {
   metaPassProb?: number;
   metaVetoed?: boolean;
   kellyScale?: number;
+  czarSizeScale?: number;
+  czarVetoed?: boolean;
   netEvBps?: number;
-  /** Strictly read-only Czar Factor 2.0 shadow evaluation (never modifies action or score). */
+  /** Czar Factor 2.1 evaluation (active when strategy czarIntegrationMode === 'active', read-only otherwise). */
   czarAdvisory?: CzarAdvisoryAssessment;
 }
 
@@ -269,6 +297,9 @@ export interface EntryFeatureSnapshot {
   czarVolZ?: number;
   czarVolNormTier?: CzarVolNormTier;
   czarRegimeScale?: number;
+  czarTailExcess?: number;
+  czarYield?: number;
+  czarElasticState?: CzarElasticState;
 }
 
 export interface ShadowTrade {
@@ -330,6 +361,12 @@ export interface TradeFill {
   czarVolNormTier?: CzarVolNormTier;
   czarAtrRatio?: number;
   czarRegimeScale?: number;
+  czarTailExcess?: number;
+  czarYield?: number;
+  czarElasticState?: CzarElasticState;
+  czarMode?: CzarIntegrationMode;
+  czarAppliedDelta?: number;
+  czarSizeScale?: number;
   er5?: number;
   er20?: number;
   adx14?: number;

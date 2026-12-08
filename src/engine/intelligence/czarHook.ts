@@ -1,7 +1,10 @@
 import {
+  classifyCzarElasticState,
   computeCzarFactor,
   computeCzarFactorRaw,
+  computeCzarTailExcess,
   computeCzarVolumeMultiplier,
+  computeCzarYieldIndex,
 } from './indicators';
 import type {
   Candle,
@@ -17,28 +20,45 @@ import type {
 } from '../types';
 
 /**
- * Dormant Czar Factor 2.0 Integration Seam (Groundwork Only — Non-Acting)
- * -----------------------------------------------------------------------
- * Centralizes read-only feature extraction, shadow advisory tagging, and
- * round-trip counterfactual attribution so CF₂ can later be audited across
- * weeks of live paper trades before any live strategy logic reads it.
+ * Czar Factor 2.1 — Elastic Liquidity Absorption Engine
+ * -----------------------------------------------------
+ * Pairs `CF₂` (bounded dealer inventory strain normalized by channel capacity `R`)
+ * with the parameter-free Yield / Fracture Index `Y_t`:
+ *   Y_t = (|Z_p| - |3 * tanh(Z_p / 3)|) * max(0, sign(Z_p) * deltaT)
  *
- * Contract: `applied` is always `false`. Callers MUST NOT mutate `action`,
- * `score`, `confidence`, or order size from this output until explicitly promoted.
+ * Economic behavior across sleeves when `mode === 'active'`:
+ *  - Elastic dips (CF₂ <= -1.0, Y_t < 0.15) are supportive for mean-reversion;
+ *    moderate quiet dips (-2 < Z_p <= -1, -1 <= logV <= 0) get a small air-pocket bonus.
+ *  - Plastic dip fractures (Z_p < 0, Y_t >= 0.20, or deep extreme falling knife) veto BUY entries.
+ *  - Stalled elastic rallies (CF₂ >= +1.50, Y_t < 0.05) veto chasing BUYs in Momentum & Ensemble.
+ *  - Plastic upside breakouts (CF₂ >= +1.25, Y_t >= 0.05) are NOT vetoed in Momentum & Ensemble.
+ *  - Uptrend elastic pullbacks (T >= +0.40, CF₂ <= -0.60, Y_t < 0.15) boost trend sleeves.
+ *
+ * In `'observational' | 'shadow-gate' | 'shadow-score'` modes, `applied` is strictly `false`
+ * and strategies behave identically to baseline without Czar modulation.
  */
 
 export const CZAR_SHADOW_THRESHOLDS = {
   deepDip: -1.5,
   dip: -1.0,
   rally: 1.0,
+  mildStallRally: 1.25,
   extendedRally: 1.5,
-  pullbackMinTrend: 0.5,
-  pullbackMaxStretch: -0.75,
+  pullbackMinTrend: 0.4,
+  pullbackMaxStretch: -0.6,
   turnDeltaEps: 0.02,
   fallingKnifeDelta: -0.1,
   extremeFallingKnifeDelta: -0.15,
   thinTapeLogVolZ: -1.0,
-  maxShadowScoreDelta: 0.35,
+  /** Yield/Fracture index thresholds (derived from softClip residual * aligned deltaT). */
+  rallyBreakoutYield: 0.05,
+  dipElasticPeakYield: 0.05,
+  dipTensionYield: 0.15,
+  dipFractureYield: 0.2,
+  maxPositiveScoreDelta: 0.4,
+  maxNegativeScoreDelta: -0.55,
+  minSizeScale: 0.75,
+  maxSizeScale: 1.12,
 } as const;
 
 function classifyCzarBand(cf2: number): CzarBand {
@@ -103,13 +123,24 @@ export function buildCzarSignalContext(candle: Candle): CzarSignalContext {
       ? candle.czarImpulse
       : computeCzarFactor(rawImpulse, czarVolZ, czarRegimeScale);
 
+  const czarTailExcess =
+    typeof candle.czarTailExcess === 'number' && Number.isFinite(candle.czarTailExcess)
+      ? candle.czarTailExcess
+      : computeCzarTailExcess(czarPriceZ, 3);
+  const czarYield =
+    typeof candle.czarYield === 'number' && Number.isFinite(candle.czarYield)
+      ? candle.czarYield
+      : computeCzarYieldIndex(czarPriceZ, czarTrendDelta, 3);
+  const elasticState = classifyCzarElasticState(czarFactor, czarPriceZ, czarYield);
+
   const czarVolMult = Number(computeCzarVolumeMultiplier(czarVolZ).toFixed(4));
   const band = classifyCzarBand(czarFactor);
   const turnState = classifyCzarTurnState(czarFactor, czarTrendDelta);
   const thinTape = czarVolZ < CZAR_SHADOW_THRESHOLDS.thinTapeLogVolZ;
   const pullbackInUptrend =
     czarTrend >= CZAR_SHADOW_THRESHOLDS.pullbackMinTrend &&
-    czarFactor <= CZAR_SHADOW_THRESHOLDS.pullbackMaxStretch;
+    czarFactor <= CZAR_SHADOW_THRESHOLDS.pullbackMaxStretch &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.dipTensionYield;
 
   return {
     czarFactor,
@@ -123,6 +154,9 @@ export function buildCzarSignalContext(candle: Candle): CzarSignalContext {
     czarVolMult,
     czarVolNormTier: candle.czarVolNormTier,
     czarRegimeScale,
+    czarTailExcess,
+    czarYield,
+    elasticState,
     band,
     turnState,
     thinTape,
@@ -135,75 +169,192 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 /**
- * Evaluates a strictly observational shadow advisory for a strategy bar.
- * Reflects the asymmetric long-only hypotheses observed on intraday bars:
- *  - Dip dislocation (`CF₂ <= -1.0`) especially when turning (`ΔT > 0`) or pulling back inside an uptrend
- *  - Chasing caution on extended rallies (`CF₂ >= +1.5`)
- *  - Falling-knife caution when `CF₂ <= -1.0` and `ΔT <= -0.10`
- *  - Thin-tape participation warning when session-bucketed `logV < -1.0`
+ * Evaluates Czar Factor 2.1 score adjustment, entry veto, and sizing multiplier for a strategy bar.
+ * When `mode === 'active'`, callers apply `shadowScoreDelta`, `thresholdShift`, `sizeScale`, and
+ * `wouldVetoBuy` (for entry BUY signals only — never impairs protective exits).
  */
 export function evaluateCzarAdvisory(
   candle: Candle,
   strategyId: StrategyId,
   proposedAction: SignalAction,
-  mode: CzarIntegrationMode = 'observational'
+  mode: CzarIntegrationMode = 'observational',
+  options?: { isTrendingEnsemble?: boolean }
 ): CzarAdvisoryAssessment {
   const ctx = buildCzarSignalContext(candle);
-  const { czarFactor, czarTrendDelta, czarVolZ, pullbackInUptrend, thinTape } = ctx;
+  const {
+    czarFactor,
+    czarPriceZ,
+    czarTrendDelta,
+    czarVolZ,
+    czarYield,
+    pullbackInUptrend,
+    thinTape,
+  } = ctx;
 
-  const wouldFavorDip = czarFactor <= CZAR_SHADOW_THRESHOLDS.dip || pullbackInUptrend;
-  const wouldFlagFallingKnife =
-    czarFactor <= CZAR_SHADOW_THRESHOLDS.dip &&
-    czarTrendDelta <= CZAR_SHADOW_THRESHOLDS.fallingKnifeDelta;
-  const wouldFlagChasing = czarFactor >= CZAR_SHADOW_THRESHOLDS.extendedRally;
-  const wouldFlagThinTape = thinTape;
-
-  const extremeKnife =
+  const isDipFracture =
+    czarPriceZ < 0 && czarYield >= CZAR_SHADOW_THRESHOLDS.dipFractureYield;
+  const isDipTension =
+    czarPriceZ < 0 &&
+    czarYield >= CZAR_SHADOW_THRESHOLDS.dipTensionYield &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.dipFractureYield;
+  const isDeepFallingKnife =
     czarFactor <= CZAR_SHADOW_THRESHOLDS.deepDip &&
     czarTrendDelta <= CZAR_SHADOW_THRESHOLDS.extremeFallingKnifeDelta;
-  const wouldVetoBuy = proposedAction === 'BUY' && (wouldFlagChasing || extremeKnife);
 
-  // Hypothetical bounded nudge logged for offline score attribution only (never applied).
+  const wouldFlagDipFracture = isDipFracture || isDeepFallingKnife;
+  const wouldFlagFallingKnife =
+    wouldFlagDipFracture ||
+    isDipTension ||
+    (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip &&
+      czarTrendDelta <= CZAR_SHADOW_THRESHOLDS.fallingKnifeDelta);
+
+  const wouldFlagUpsideBreakout =
+    czarFactor >= CZAR_SHADOW_THRESHOLDS.mildStallRally &&
+    czarYield >= CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield;
+  const isMildElasticStall =
+    czarFactor >= CZAR_SHADOW_THRESHOLDS.mildStallRally &&
+    czarFactor < CZAR_SHADOW_THRESHOLDS.extendedRally &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield;
+  const wouldFlagChasing =
+    czarFactor >= CZAR_SHADOW_THRESHOLDS.extendedRally &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield;
+
+  const wouldFavorDip =
+    (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && !wouldFlagDipFracture && !isDipTension) ||
+    pullbackInUptrend;
+  const wouldFlagThinTape = thinTape;
+
+  const isQuietModerateDip =
+    czarPriceZ > -2.0 &&
+    czarPriceZ <= -1.0 &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.dipTensionYield &&
+    czarVolZ >= CZAR_SHADOW_THRESHOLDS.thinTapeLogVolZ &&
+    czarVolZ <= 0;
+
+  let vetoReason: string | undefined;
+  if (wouldFlagDipFracture) {
+    vetoReason = isDipFracture
+      ? `plastic dip fracture (Y=${czarYield.toFixed(3)} ≥ ${CZAR_SHADOW_THRESHOLDS.dipFractureYield.toFixed(2)}, Zp=${czarPriceZ.toFixed(2)}, ΔT=${czarTrendDelta.toFixed(2)})`
+      : `extreme falling knife (CF₂=${czarFactor.toFixed(2)}, ΔT=${czarTrendDelta.toFixed(2)})`;
+  } else if (wouldFlagChasing) {
+    vetoReason = `exhausted elastic rally stall (CF₂=+${czarFactor.toFixed(2)}, Y=${czarYield.toFixed(3)} < ${CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield.toFixed(2)})`;
+  }
+
+  const wouldVetoBuy = proposedAction === 'BUY' && Boolean(vetoReason);
+
   let rawDelta = 0;
-  if (strategyId === 'mean-reversion') {
-    if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
-      rawDelta += czarTrendDelta > 0 ? 0.3 : wouldFlagFallingKnife ? -0.1 : 0.15;
+  let thresholdShift = 0;
+  let rawSizeScale = 1.0;
+
+  const useTrendBranch =
+    strategyId === 'neural-perceptron' ||
+    (strategyId === 'regime-ensemble' && Boolean(options?.isTrendingEnsemble));
+
+  if (strategyId === 'mean-reversion' || !useTrendBranch) {
+    // Mean-Reversion Z-Score (and Regime Ensemble in non-trending mode): Elastic Reversion Hunter
+    if (isDipFracture || isDeepFallingKnife) {
+      rawDelta -= 0.5;
+      thresholdShift += 0.06;
+      rawSizeScale *= 0.78;
+    } else if (isDipTension) {
+      rawDelta -= 0.38;
+      thresholdShift += 0.04;
+      rawSizeScale *= 0.82;
+    } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
+      if (czarTrendDelta > 0) {
+        rawDelta += 0.32;
+        rawSizeScale *= 1.08;
+      } else if (czarPriceZ < 0 && czarYield >= CZAR_SHADOW_THRESHOLDS.dipElasticPeakYield) {
+        // Peak elastic stress band (0.05 <= Y < 0.15): historically strongest snapback w/ lowest MAE
+        rawDelta += 0.28;
+        rawSizeScale *= 1.06;
+      } else {
+        rawDelta += 0.16;
+      }
+      if (isQuietModerateDip) {
+        rawDelta += 0.1;
+      }
+    } else if (isQuietModerateDip) {
+      rawDelta += 0.1;
     } else if (wouldFlagChasing) {
+      rawDelta -= 0.4;
+      rawSizeScale *= 0.8;
+    } else if (isMildElasticStall || (strategyId === 'mean-reversion' && wouldFlagUpsideBreakout)) {
       rawDelta -= 0.3;
+      rawSizeScale *= 0.85;
     }
   } else {
-    if (pullbackInUptrend) {
-      rawDelta += czarTrendDelta >= 0 ? 0.3 : 0.15;
-    } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && czarTrendDelta > 0) {
+    // Momentum Perceptron (and Regime Ensemble in trending mode): Breakout vs. Stall Filter
+    if (wouldFlagChasing) {
+      rawDelta -= 0.45;
+      thresholdShift += 0.05;
+      rawSizeScale *= 0.78;
+    } else if (isMildElasticStall) {
+      rawDelta -= 0.28;
+      thresholdShift += 0.02;
+      rawSizeScale *= 0.84;
+    } else if (isDipFracture || isDeepFallingKnife) {
+      rawDelta -= 0.45;
+      thresholdShift += 0.05;
+      rawSizeScale *= 0.78;
+    } else if (pullbackInUptrend) {
+      rawDelta += czarTrendDelta >= 0 ? 0.34 : 0.22;
+      rawSizeScale *= 1.08;
+    } else if (wouldFlagUpsideBreakout) {
+      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto; mildly confirm
+      rawDelta += strategyId === 'regime-ensemble' ? 0.2 : 0.18;
+      rawSizeScale *= 1.04;
+    } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && czarTrendDelta > 0 && !isDipTension) {
       rawDelta += 0.2;
-    } else if (wouldFlagChasing) {
-      rawDelta -= 0.25;
-    } else if (extremeKnife) {
-      rawDelta -= 0.25;
+      rawSizeScale *= 1.04;
     }
   }
+
   if (wouldFlagThinTape) {
-    rawDelta -= 0.05;
+    rawDelta -= 0.08;
+    rawSizeScale *= 0.88;
   }
+
   const shadowScoreDelta = Number(
     clamp(
       rawDelta,
-      -CZAR_SHADOW_THRESHOLDS.maxShadowScoreDelta,
-      CZAR_SHADOW_THRESHOLDS.maxShadowScoreDelta
+      CZAR_SHADOW_THRESHOLDS.maxNegativeScoreDelta,
+      CZAR_SHADOW_THRESHOLDS.maxPositiveScoreDelta
+    ).toFixed(3)
+  );
+  const sizeScale = Number(
+    clamp(
+      rawSizeScale,
+      CZAR_SHADOW_THRESHOLDS.minSizeScale,
+      CZAR_SHADOW_THRESHOLDS.maxSizeScale
     ).toFixed(3)
   );
 
   let stance: CzarAdvisoryAssessment['stance'] = 'neutral';
   const notes: string[] = [];
 
-  if (wouldFlagChasing) {
+  if (wouldFlagDipFracture) {
     stance = 'caution';
-    notes.push(`extended rally (${czarFactor >= 0 ? '+' : ''}${czarFactor.toFixed(2)})`);
+    notes.push(
+      `dip fracture (CF₂ ${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)}, ΔT ${czarTrendDelta.toFixed(2)})`
+    );
+  } else if (wouldFlagChasing) {
+    stance = 'caution';
+    notes.push(`elastic stall (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
+  } else if (isDipTension) {
+    stance = 'caution';
+    notes.push(`dip tension (CF₂ ${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
   } else if (pullbackInUptrend) {
     stance = 'supportive';
     notes.push(
-      `uptrend pullback (CF₂ ${czarFactor.toFixed(2)}, T +${ctx.czarTrend.toFixed(2)})`
+      `uptrend pullback (CF₂ ${czarFactor.toFixed(2)}, T +${ctx.czarTrend.toFixed(2)}, Y ${czarYield.toFixed(3)})`
     );
+  } else if (wouldFlagUpsideBreakout && useTrendBranch) {
+    stance = 'supportive';
+    notes.push(`upside breakout (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
+  } else if (isMildElasticStall) {
+    stance = 'caution';
+    notes.push(`mild stall (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
   } else if (wouldFlagFallingKnife) {
     stance = 'caution';
     notes.push(
@@ -213,9 +364,12 @@ export function evaluateCzarAdvisory(
     stance = 'supportive';
     notes.push(
       czarTrendDelta > 0
-        ? `dip curling up (CF₂ ${czarFactor.toFixed(2)}, ΔT +${czarTrendDelta.toFixed(2)})`
-        : `oversold dip (CF₂ ${czarFactor.toFixed(2)})`
+        ? `elastic dip curling (CF₂ ${czarFactor.toFixed(2)}, ΔT +${czarTrendDelta.toFixed(2)})`
+        : `elastic dip (CF₂ ${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`
     );
+  } else if (isQuietModerateDip) {
+    stance = 'supportive';
+    notes.push(`quiet dip pocket (Zp ${czarPriceZ.toFixed(2)}, logV ${czarVolZ.toFixed(2)})`);
   }
 
   if (wouldFlagThinTape) {
@@ -223,21 +377,28 @@ export function evaluateCzarAdvisory(
     notes.push(`thin tape (logV ${czarVolZ.toFixed(2)})`);
   }
 
+  const applied = mode === 'active';
+  const prefix = applied ? 'Czar 2.1' : 'Shadow';
   const summary =
     notes.length > 0
-      ? `Shadow ${stance}: ${notes.join(' · ')}`
-      : `Shadow neutral (CF₂ ${czarFactor >= 0 ? '+' : ''}${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta >= 0 ? '+' : ''}${czarTrendDelta.toFixed(2)})`;
+      ? `${prefix} ${stance}: ${notes.join(' · ')}`
+      : `${prefix} neutral (CF₂ ${czarFactor >= 0 ? '+' : ''}${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)}, ΔT ${czarTrendDelta >= 0 ? '+' : ''}${czarTrendDelta.toFixed(2)})`;
 
   return {
     mode,
-    applied: false,
+    applied,
     stance,
     wouldFavorDip,
     wouldFlagFallingKnife,
+    wouldFlagDipFracture,
     wouldFlagChasing,
+    wouldFlagUpsideBreakout,
     wouldFlagThinTape,
     wouldVetoBuy,
     shadowScoreDelta,
+    thresholdShift: Number(thresholdShift.toFixed(3)),
+    sizeScale,
+    vetoReason,
     summary,
     context: ctx,
   };
@@ -250,12 +411,10 @@ interface PairedRoundTrip {
 }
 
 function pairClosedTradesFifo(trades: ReadonlyArray<TradeFill>): PairedRoundTrip[] {
-  // Ledger stores newest-first in UI state; sort oldest-first safely by candleIndex preserving input order ties.
   const indexed = trades.map((t, i) => ({ t, i }));
   indexed.sort((a, b) => {
     if (a.t.candleIndex !== b.t.candleIndex) return a.t.candleIndex - b.t.candleIndex;
     if (a.t.timestamp !== b.t.timestamp) return a.t.timestamp.localeCompare(b.t.timestamp);
-    // In newest-first ledgers, reverse original index restores chronological execution order
     return b.i - a.i;
   });
 
@@ -279,19 +438,26 @@ function pairClosedTradesFifo(trades: ReadonlyArray<TradeFill>): PairedRoundTrip
 }
 
 /**
- * Aggregates recorded closed round-trip fills by their entry `CF₂` state so
- * accumulated paper-trading ledgers can evaluate candidate guardrails cleanly.
+ * Aggregates recorded closed round-trip fills by their entry `CF₂` / `Y_t` state so
+ * accumulated paper-trading ledgers can evaluate performance across regimes cleanly.
  */
 export function summarizeCzarEntryCounterfactuals(
   trades: ReadonlyArray<TradeFill>
 ): CzarCounterfactualBucket[] {
   const paired = pairClosedTradesFifo(trades);
+  const entryYield = (e: TradeFill) =>
+    typeof e.czarYield === 'number' && Number.isFinite(e.czarYield)
+      ? e.czarYield
+      : computeCzarYieldIndex(e.czarPriceZ ?? e.zScore20 ?? 0, e.czarTrendDelta ?? 0, 3);
+
   const defs: Array<{ id: string; label: string; match: (p: PairedRoundTrip) => boolean }> = [
     { id: 'all', label: 'All Tagged Round-Trips', match: () => true },
     {
       id: 'dip',
-      label: 'Dip Entries (CF₂ ≤ −1.0)',
-      match: ({ entry }) => (entry.czarFactor ?? 0) <= CZAR_SHADOW_THRESHOLDS.dip,
+      label: 'Elastic Dip (CF₂ ≤ −1.0, Y < 0.15)',
+      match: ({ entry }) =>
+        (entry.czarFactor ?? 0) <= CZAR_SHADOW_THRESHOLDS.dip &&
+        entryYield(entry) < CZAR_SHADOW_THRESHOLDS.dipTensionYield,
     },
     {
       id: 'dip-turning',
@@ -307,16 +473,33 @@ export function summarizeCzarEntryCounterfactuals(
         (entry.czarTrendDelta ?? 0) <= CZAR_SHADOW_THRESHOLDS.fallingKnifeDelta,
     },
     {
+      id: 'dip-fracture',
+      label: 'Plastic Dip Fracture (Zp < 0, Y ≥ 0.20)',
+      match: ({ entry }) =>
+        (entry.czarPriceZ ?? entry.zScore20 ?? 0) < 0 &&
+        entryYield(entry) >= CZAR_SHADOW_THRESHOLDS.dipFractureYield,
+    },
+    {
       id: 'pullback-uptrend',
-      label: 'Uptrend Pullback (T ≥ +0.5, CF₂ ≤ −0.75)',
+      label: 'Uptrend Pullback (T ≥ +0.4, CF₂ ≤ −0.6)',
       match: ({ entry }) =>
         (entry.czarTrend ?? 0) >= CZAR_SHADOW_THRESHOLDS.pullbackMinTrend &&
-        (entry.czarFactor ?? 0) <= CZAR_SHADOW_THRESHOLDS.pullbackMaxStretch,
+        (entry.czarFactor ?? 0) <= CZAR_SHADOW_THRESHOLDS.pullbackMaxStretch &&
+        entryYield(entry) < CZAR_SHADOW_THRESHOLDS.dipTensionYield,
+    },
+    {
+      id: 'upside-breakout',
+      label: 'Upside Breakout (CF₂ ≥ +1.25, Y ≥ 0.05)',
+      match: ({ entry }) =>
+        (entry.czarFactor ?? 0) >= CZAR_SHADOW_THRESHOLDS.mildStallRally &&
+        entryYield(entry) >= CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield,
     },
     {
       id: 'chasing',
-      label: 'Extended Rally (CF₂ ≥ +1.5)',
-      match: ({ entry }) => (entry.czarFactor ?? 0) >= CZAR_SHADOW_THRESHOLDS.extendedRally,
+      label: 'Elastic Rally Stall (CF₂ ≥ +1.5, Y < 0.05)',
+      match: ({ entry }) =>
+        (entry.czarFactor ?? 0) >= CZAR_SHADOW_THRESHOLDS.extendedRally &&
+        entryYield(entry) < CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield,
     },
     {
       id: 'thin-tape',
@@ -327,12 +510,16 @@ export function summarizeCzarEntryCounterfactuals(
     },
     {
       id: 'would-veto',
-      label: 'Shadow Veto (Chasing or Extreme Knife)',
+      label: 'Veto Zone (Elastic Stall or Fracture)',
       match: ({ entry }) => {
         const cf2 = entry.czarFactor ?? 0;
         const dt = entry.czarTrendDelta ?? 0;
+        const zp = entry.czarPriceZ ?? entry.zScore20 ?? 0;
+        const y = entryYield(entry);
         return (
-          cf2 >= CZAR_SHADOW_THRESHOLDS.extendedRally ||
+          (cf2 >= CZAR_SHADOW_THRESHOLDS.extendedRally &&
+            y < CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield) ||
+          (zp < 0 && y >= CZAR_SHADOW_THRESHOLDS.dipFractureYield) ||
           (cf2 <= CZAR_SHADOW_THRESHOLDS.deepDip &&
             dt <= CZAR_SHADOW_THRESHOLDS.extremeFallingKnifeDelta)
         );

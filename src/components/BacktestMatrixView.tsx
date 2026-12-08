@@ -41,6 +41,7 @@ interface BacktestMatrixViewProps {
       | 'useBetaResidualSpread'
       | 'useMetaLabeling'
       | 'useEvKellyGate'
+      | 'useCzarFactor'
   ) => void;
   onSelectStrategyAndSymbol: (strategyId: StrategyId, symbol: BacktestRow['symbol']) => void;
   onSaveExperiment: (row: BacktestRow) => void;
@@ -388,6 +389,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 { key: 'useBetaResidualSpread', label: 'Beta-Residual' },
                 { key: 'useMetaLabeling', label: 'Meta-Label' },
                 { key: 'useEvKellyGate', label: 'EV/Kelly' },
+                { key: 'useCzarFactor', label: 'Czar 2.1' },
               ] as const
             ).map((item) => {
               const allOn = Object.values(strategyConfigs).every((c) => c[item.key] !== false);

@@ -1003,24 +1003,30 @@ export function App() {
       | 'useBetaResidualSpread'
       | 'useMetaLabeling'
       | 'useEvKellyGate'
+      | 'useCzarFactor'
   ) => {
     const allOn = Object.values(strategyConfigs).every((c) => c[key] !== false);
     const nextVal = !allOn;
+    const extraPatch: Partial<StrategyConfig> =
+      key === 'useCzarFactor'
+        ? { czarIntegrationMode: nextVal ? 'active' : 'observational' }
+        : {};
     setStrategyConfigs((prev) => {
       const updated = { ...prev };
       for (const strat of STRATEGY_LIST) {
         updated[strat.id] = {
           ...prev[strat.id],
           [key]: nextVal,
+          ...extraPatch,
         };
       }
       return updated;
     });
     syncLiveConfig({
       strategyConfigs: {
-        'neural-perceptron': { [key]: nextVal },
-        'mean-reversion': { [key]: nextVal },
-        'regime-ensemble': { [key]: nextVal },
+        'neural-perceptron': { [key]: nextVal, ...extraPatch },
+        'mean-reversion': { [key]: nextVal, ...extraPatch },
+        'regime-ensemble': { [key]: nextVal, ...extraPatch },
       },
     });
   };

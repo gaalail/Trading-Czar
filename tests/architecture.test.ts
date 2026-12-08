@@ -23,17 +23,24 @@ import {
 } from '../src/engine/intelligence/discovery';
 import {
   buildCzarBarsCsv,
+  classifyCzarElasticState,
   computeCzarFactor,
   computeCzarFactorRaw,
   computeCzarLegacy,
+  computeCzarTailExcess,
   computeCzarVolumeMultiplier,
+  computeCzarYieldIndex,
   computeIndependentRegimeScale,
   computeRobustLogVolumeZ,
+  DEFAULT_BAR_DURATION_MS,
+  DEFAULT_BAR_FINALIZE_GRACE_MS,
   enrichMarketIntelligence,
   evaluateCzarAblation,
   getRegimeNormalizer,
   hydrateCandleSeries,
+  isRawCandleComplete,
   needsMarketIntelligenceHydration,
+  partitionCompletedRawCandles,
   softClipCzar,
   stripCandleToRaw,
 } from '../src/engine/intelligence/indicators';
@@ -1964,4 +1971,210 @@ describe('Layer Separation & Research Integrity', () => {
     );
     expect(res).toEqual(resNoAge);
   });
+
+  it('Partitions in-progress 15-minute live stub bars out until closed plus aggregation grace', () => {
+    const t0 = Date.UTC(2026, 11, 7, 17, 45, 0); // 12:45 ET
+    const t1 = t0 + DEFAULT_BAR_DURATION_MS; // 13:00 ET
+    const bars = [
+      {
+        index: 0,
+        timestamp: '12-07 12:45',
+        barEpochMs: t0,
+        isRegularHours: true,
+        open: 100,
+        high: 101,
+        low: 99.5,
+        close: 100.5,
+        volume: 14000,
+      },
+      {
+        index: 1,
+        timestamp: '12-07 13:00',
+        barEpochMs: t1,
+        isRegularHours: true,
+        open: 100.5,
+        high: 100.7,
+        low: 100.3,
+        close: 100.4,
+        volume: 570,
+      },
+    ];
+
+    // 30s into the 13:00 bucket: 12:45 is complete, 13:00 stub is held aside as inProgress
+    const midPoll = partitionCompletedRawCandles(bars, t1 + 30_000);
+    expect(midPoll.completed).toHaveLength(1);
+    expect(midPoll.completed[0].timestamp).toBe('12-07 12:45');
+    expect(midPoll.completed[0].index).toBe(0);
+    expect(midPoll.inProgress?.timestamp).toBe('12-07 13:00');
+    expect(midPoll.inProgress?.volume).toBe(570);
+
+    // 5s past 13:15 close (inside 10s aggregation grace): still held aside
+    const insideGrace = partitionCompletedRawCandles(
+      bars,
+      t1 + DEFAULT_BAR_DURATION_MS + DEFAULT_BAR_FINALIZE_GRACE_MS - 5_000
+    );
+    expect(insideGrace.completed).toHaveLength(1);
+    expect(insideGrace.inProgress?.timestamp).toBe('12-07 13:00');
+
+    // Exactly at 13:15 + grace: promoted to completed and sequentially indexed
+    const finalized = partitionCompletedRawCandles(
+      bars,
+      t1 + DEFAULT_BAR_DURATION_MS + DEFAULT_BAR_FINALIZE_GRACE_MS
+    );
+    expect(finalized.completed).toHaveLength(2);
+    expect(finalized.completed.map((b) => b.index)).toEqual([0, 1]);
+    expect(finalized.inProgress).toBeNull();
+
+    // Simulated / CSV bars without barEpochMs are always treated as complete
+    expect(isRawCandleComplete({ barEpochMs: undefined }, t0)).toBe(true);
+    const simBars = bars.map(({ barEpochMs: _omit, ...rest }) => rest);
+    const simPart = partitionCompletedRawCandles(simBars, t0);
+    expect(simPart.completed).toHaveLength(2);
+    expect(simPart.inProgress).toBeNull();
+  });
+
+  it('Computes Czar Factor 2.1 Yield/Fracture index Y_t, distinguishes elastic stalls from breakouts, and respects active vs observational toggle', () => {
+    // 1. Parameter-free Yield Index matches Elastic Liquidity Absorption math (CAT fracture vs AAPL/MSFT elastic vs IWM turning)
+    const catYield = computeCzarYieldIndex(-3.47, -0.31, 3);
+    const msftYield = computeCzarYieldIndex(-1.05, -0.06, 3);
+    const aaplYield = computeCzarYieldIndex(-0.46, -0.14, 3);
+    const iwmTurning = computeCzarYieldIndex(-1.13, 0.05, 3);
+    expect(computeCzarTailExcess(-3.47, 3)).toBeGreaterThan(0.95);
+    expect(catYield).toBeGreaterThan(0.3);
+    expect(msftYield).toBeLessThan(0.01);
+    expect(aaplYield).toBeLessThan(0.005);
+    expect(iwmTurning).toBe(0);
+
+    expect(classifyCzarElasticState(-1.93, -3.47, catYield)).toBe('dip-fracture');
+    expect(classifyCzarElasticState(-1.15, -1.05, msftYield)).toBe('elastic-dip');
+    expect(classifyCzarElasticState(1.65, 1.75, 0.01)).toBe('elastic-stall');
+    expect(classifyCzarElasticState(1.65, 2.8, 0.12)).toBe('upside-breakout');
+
+    // 2. Active Momentum Perceptron vetoes stalled elastic rally (Y < 0.05) but confirms genuine plastic breakout (Y >= 0.05)
+    const { rawCandles } = generateRawSeries('NVDA', 90, 4242);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const base = candles[candles.length - 1];
+    const strongBull: Candle = {
+      ...base,
+      isRegularHours: true,
+      timestamp: '12-07 11:00',
+      ema9: base.ema21 * 1.025,
+      macdHist: base.atr14 * 1.6,
+      rsi14: 66,
+      zScore20: 1.8,
+      volumeZ: 1.2,
+      er5: 0.72,
+      er20: 0.66,
+      adx14: 30,
+      volume: 140000,
+      vwapDistancePct: 0.9,
+      close: base.open * 1.012,
+    };
+    const momCfg = {
+      ...STRATEGIES['neural-perceptron'],
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+      useCzarFactor: true,
+      czarIntegrationMode: 'active' as const,
+    };
+    const stalledDecision = evaluateModel(
+      'NVDA',
+      [
+        ...candles.slice(0, -1),
+        {
+          ...strongBull,
+          czarFactor: 1.72,
+          czarPriceZ: 1.8,
+          czarTrendDelta: 0.02,
+          czarYield: 0.004,
+          czarElasticState: 'elastic-stall',
+          czarVolZ: 0.4,
+        },
+      ],
+      momCfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(stalledDecision.czarAdvisory?.applied).toBe(true);
+    expect(stalledDecision.czarVetoed).toBe(true);
+    expect(stalledDecision.action).toBe('HOLD');
+    expect(stalledDecision.rationale).toContain('elastic rally stall');
+
+    const breakoutDecision = evaluateModel(
+      'NVDA',
+      [
+        ...candles.slice(0, -1),
+        {
+          ...strongBull,
+          czarFactor: 1.72,
+          czarPriceZ: 2.85,
+          czarTrendDelta: 0.22,
+          czarYield: computeCzarYieldIndex(2.85, 0.22, 3),
+          czarElasticState: 'upside-breakout',
+          czarVolZ: 0.8,
+        },
+      ],
+      momCfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(breakoutDecision.czarVetoed).toBeUndefined();
+    expect(breakoutDecision.action).toBe('BUY');
+    expect(breakoutDecision.czarAdvisory?.wouldFlagUpsideBreakout).toBe(true);
+
+    // 3. Active Mean-Reversion vetoes plastic dip fracture (CAT-style Y >= 0.20)
+    const mrCfg = {
+      ...STRATEGIES['mean-reversion'],
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+      useCzarFactor: true,
+      czarIntegrationMode: 'active' as const,
+    };
+    const fractureBar: Candle = {
+      ...base,
+      isRegularHours: true,
+      timestamp: '12-07 11:00',
+      zScore20: -3.2,
+      rsi14: 24,
+      vwapDistancePct: -1.8,
+      clv: 0.4,
+      liquiditySweepReclaim: true,
+      ema9: base.ema21 * 0.998,
+      adx14: 19,
+      volume: 120000,
+      czarFactor: -1.93,
+      czarPriceZ: -3.47,
+      czarTrendDelta: -0.31,
+      czarYield: catYield,
+      czarElasticState: 'dip-fracture',
+      czarVolZ: 0.1,
+    };
+    const fractureDecision = evaluateModel(
+      'NVDA',
+      [...candles.slice(0, -1), fractureBar],
+      mrCfg,
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(fractureDecision.action).toBe('HOLD');
+    expect(fractureDecision.czarVetoed).toBe(true);
+
+    // 4. Setting useCzarFactor: false cleanly reverts to observational mode
+    const obsDecision = evaluateModel(
+      'NVDA',
+      [...candles.slice(0, -1), fractureBar],
+      { ...mrCfg, useCzarFactor: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(obsDecision.czarAdvisory?.applied).toBe(false);
+    expect(obsDecision.czarVetoed).toBeUndefined();
+    expect(obsDecision.action).toBe('BUY');
+  });
 });
+
+

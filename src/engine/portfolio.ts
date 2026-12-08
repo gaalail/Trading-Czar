@@ -9,9 +9,12 @@ import {
   stepMetaAllocator,
 } from './intelligence/allocator';
 import {
+  classifyCzarElasticState,
   computeCzarFactor,
   computeCzarFactorRaw,
   computeCzarLegacy,
+  computeCzarTailExcess,
+  computeCzarYieldIndex,
   enrichMarketIntelligence,
 } from './intelligence/indicators';
 import {
@@ -254,6 +257,9 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
   | 'czarVolNormTier'
   | 'czarAtrRatio'
   | 'czarRegimeScale'
+  | 'czarTailExcess'
+  | 'czarYield'
+  | 'czarElasticState'
   | 'er5'
   | 'er20'
   | 'adx14'
@@ -271,13 +277,25 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
   const safeAtr = Math.max(latest.atr14, latest.close * 0.001, 1e-4);
   const emaAtr = safeNum(latest.czarEmaAtr, (latest.ema9 - latest.ema21) / safeAtr, 3);
   const barImpulse = 0.65 * ((latest.close - latest.open) / safeAtr) + 0.35 * (latest.clv ?? 0);
+  const czarFactor =
+    typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
+      ? latest.czarFactor
+      : computeCzarFactor(priceZ, volZ, regimeScale);
+  const czarTrendDelta = safeNum(latest.czarTrendDelta, 0, 3);
+  const czarTailExcess =
+    typeof latest.czarTailExcess === 'number' && Number.isFinite(latest.czarTailExcess)
+      ? latest.czarTailExcess
+      : computeCzarTailExcess(priceZ, 3);
+  const czarYield =
+    typeof latest.czarYield === 'number' && Number.isFinite(latest.czarYield)
+      ? latest.czarYield
+      : computeCzarYieldIndex(priceZ, czarTrendDelta, 3);
+  const czarElasticState =
+    latest.czarElasticState ?? classifyCzarElasticState(czarFactor, priceZ, czarYield);
 
   return {
     rawVolume: Number.isFinite(latest.volume) ? Math.round(latest.volume) : 0,
-    czarFactor:
-      typeof latest.czarFactor === 'number' && Number.isFinite(latest.czarFactor)
-        ? latest.czarFactor
-        : computeCzarFactor(priceZ, volZ, regimeScale),
+    czarFactor,
     czarFactorRaw:
       typeof latest.czarFactorRaw === 'number' && Number.isFinite(latest.czarFactorRaw)
         ? latest.czarFactorRaw
@@ -287,7 +305,7 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
         ? latest.czarTrend
         : computeCzarFactor(emaAtr, volZ, regimeScale),
     czarTrendChange: safeNum(latest.czarTrendChange, 0, 3),
-    czarTrendDelta: safeNum(latest.czarTrendDelta, 0, 3),
+    czarTrendDelta,
     czarImpulse:
       typeof latest.czarImpulse === 'number' && Number.isFinite(latest.czarImpulse)
         ? latest.czarImpulse
@@ -302,6 +320,9 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
     czarVolNormTier: latest.czarVolNormTier,
     czarAtrRatio: safeNum(latest.czarAtrRatio, latest.atrPct20Norm ?? 1.0, 4),
     czarRegimeScale: regimeScale,
+    czarTailExcess,
+    czarYield,
+    czarElasticState,
     er5: safeNum(latest.er5, 0.5, 4),
     er20: safeNum(latest.er20, 0.5, 4),
     adx14: safeNum(latest.adx14, 20, 2),
@@ -328,6 +349,9 @@ export function executeOrder(
     deskSymbolStackRatio?: number;
     metaPassProb?: number;
     kellyScale?: number;
+    czarSizeScale?: number;
+    czarMode?: StrategyConfig['czarIntegrationMode'];
+    czarAppliedDelta?: number;
     allocatorSizeScale?: number;
   }
 ): PortfolioState {
@@ -347,13 +371,17 @@ export function executeOrder(
       origin === 'AI' && typeof extraContext?.kellyScale === 'number'
         ? Math.max(0.5, Math.min(1.15, extraContext.kellyScale))
         : 1;
+    const czarMult =
+      origin === 'AI' && typeof extraContext?.czarSizeScale === 'number'
+        ? Math.max(0.75, Math.min(1.12, extraContext.czarSizeScale))
+        : 1;
     const allocMult =
       origin === 'AI' && typeof extraContext?.allocatorSizeScale === 'number'
         ? Math.max(0.45, Math.min(1.25, extraContext.allocatorSizeScale))
         : 1;
     const budget = Math.min(
       portfolio.cash * 0.98,
-      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult * allocMult
+      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult * czarMult * allocMult
     );
     quantity = Math.floor(budget / (latest.close * (1 + feeRate)));
   } else {
@@ -475,6 +503,15 @@ export function executeOrder(
       confidence,
       reason,
       ...snapshotCzarFillTelemetry(latest),
+      czarMode:
+        extraContext?.czarMode ??
+        (config.useCzarFactor === false ? 'observational' : config.czarIntegrationMode),
+      ...(typeof extraContext?.czarAppliedDelta === 'number'
+        ? { czarAppliedDelta: extraContext.czarAppliedDelta }
+        : {}),
+      ...(typeof extraContext?.czarSizeScale === 'number'
+        ? { czarSizeScale: extraContext.czarSizeScale }
+        : {}),
     };
 
     return {
@@ -567,6 +604,9 @@ export function executeOrder(
     confidence,
     reason,
     ...snapshotCzarFillTelemetry(latest),
+    czarMode:
+      extraContext?.czarMode ??
+      (config.useCzarFactor === false ? 'observational' : config.czarIntegrationMode),
   };
 
   return {
@@ -1017,6 +1057,11 @@ export function stepAISignals(
           {
             metaPassProb: item.decision.metaPassProb,
             kellyScale: item.decision.kellyScale,
+            czarSizeScale: item.decision.czarSizeScale,
+            czarMode: item.decision.czarAdvisory?.mode,
+            czarAppliedDelta: item.decision.czarAdvisory?.applied
+              ? item.decision.czarAdvisory.shadowScoreDelta
+              : 0,
             allocatorSizeScale: options?.allocatorSizeScale,
             ...(options?.deskExposures
               ? {
@@ -1377,7 +1422,12 @@ function simulateSingleSymbolWalkForward(params: {
         typeof decision.kellyScale === 'number'
           ? Math.max(0.5, Math.min(1.15, decision.kellyScale))
           : 1;
-      const budget = cash * strategy.maxPositionPct * 2.5 * sizeScale * metaSizeScale * kellyMult;
+      const czarMult =
+        typeof decision.czarSizeScale === 'number'
+          ? Math.max(0.75, Math.min(1.12, decision.czarSizeScale))
+          : 1;
+      const budget =
+        cash * strategy.maxPositionPct * 2.5 * sizeScale * metaSizeScale * kellyMult * czarMult;
       const usable = Math.min(cash * 0.98, budget);
       const feeRate = strategy.feeBps / 10000;
       const qty = Math.floor(usable / (bar.close * (1 + feeRate)));
