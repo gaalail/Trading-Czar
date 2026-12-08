@@ -73,6 +73,19 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'ZScore20',
       'VolumeZ',
       'Regime',
+      'Obs_SectorBench',
+      'Obs_SectorBeta',
+      'Obs_SectorRes1_bps',
+      'Obs_SectorRes4_bps',
+      'Obs_SectorRes8_bps',
+      'Obs_SectorRes16_bps',
+      'Obs_DispersionMAD_bps',
+      'Obs_DispersionN',
+      'Obs_TrAtrRatio',
+      'Obs_BodyTrRatio',
+      'Obs_CLV',
+      'Obs_UpperWickPct',
+      'Obs_LowerWickPct',
       'Rationale',
     ];
     const fmt = (v: number | undefined, decimals = 3) =>
@@ -116,6 +129,21 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       fmt(t.zScore20, 3),
       fmt(t.volumeZ, 3),
       t.regime ?? '',
+      t.obsSectorBench ?? '',
+      fmt(t.obsSectorBeta, 3),
+      fmt(t.obsSectorRes1Bps, 2),
+      fmt(t.obsSectorRes4Bps, 2),
+      fmt(t.obsSectorRes8Bps, 2),
+      fmt(t.obsSectorRes16Bps, 2),
+      fmt(t.obsDispersionMadBps, 2),
+      typeof t.obsDispersionN === 'number' && Number.isFinite(t.obsDispersionN)
+        ? Math.round(t.obsDispersionN)
+        : '',
+      fmt(t.obsTrAtrRatio, 4),
+      fmt(t.obsBodyTrRatio, 4),
+      fmt(t.obsClv, 4),
+      fmt(t.obsUpperWickPct, 4),
+      fmt(t.obsLowerWickPct, 4),
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');

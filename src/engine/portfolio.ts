@@ -17,6 +17,7 @@ import {
   computeCzarYieldIndex,
   enrichMarketIntelligence,
 } from './intelligence/indicators';
+import { snapshotObservationalTelemetry } from './intelligence/observationalTelemetry';
 import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
@@ -353,6 +354,8 @@ export function executeOrder(
     czarMode?: StrategyConfig['czarIntegrationMode'];
     czarAppliedDelta?: number;
     allocatorSizeScale?: number;
+    /** Strictly passive read-only benchmark ETF bars (never alters sizing, risk, or fills). */
+    benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
 ): PortfolioState {
   const latest = candles[candles.length - 1];
@@ -512,6 +515,12 @@ export function executeOrder(
       ...(typeof extraContext?.czarSizeScale === 'number'
         ? { czarSizeScale: extraContext.czarSizeScale }
         : {}),
+      ...snapshotObservationalTelemetry(
+        symbol,
+        candles,
+        marketBySymbol,
+        extraContext?.benchmarkBarsBySymbol
+      ),
     };
 
     return {
@@ -607,6 +616,12 @@ export function executeOrder(
     czarMode:
       extraContext?.czarMode ??
       (config.useCzarFactor === false ? 'observational' : config.czarIntegrationMode),
+    ...snapshotObservationalTelemetry(
+      symbol,
+      candles,
+      marketBySymbol,
+      extraContext?.benchmarkBarsBySymbol
+    ),
   };
 
   return {
@@ -882,7 +897,8 @@ export function flattenPortfolioPositions(
   marketBySymbol: Record<SymbolId, Candle[]>,
   config: StrategyConfig,
   limits: RiskLimits = DEFAULT_RISK_LIMITS,
-  reason = 'Emergency position reduction: flattening all open long exposure.'
+  reason = 'Emergency position reduction: flattening all open long exposure.',
+  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>
 ): PortfolioState {
   let nextPortfolio = portfolio;
   for (const sym of Object.keys(nextPortfolio.positions)) {
@@ -900,7 +916,7 @@ export function flattenPortfolioPositions(
         0.99,
         reason,
         limits,
-        { forceExit: true }
+        { forceExit: true, benchmarkBarsBySymbol }
       );
     }
   }
@@ -920,6 +936,8 @@ export function stepAISignals(
       totalInvestedRatio: number;
       symbolStackRatio: Record<SymbolId, number>;
     };
+    /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
+    benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
 ): { portfolio: PortfolioState; decisions: Record<SymbolId, ModelDecision> } {
   const entriesEnabled = options?.entriesEnabled !== false;
@@ -1014,7 +1032,10 @@ export function stepAISignals(
           'AI',
           item.decision.confidence,
           item.decision.rationale,
-          limits
+          limits,
+          options?.benchmarkBarsBySymbol
+            ? { benchmarkBarsBySymbol: options.benchmarkBarsBySymbol }
+            : undefined
         );
         if (options?.deskExposures && nextPortfolio.trades.length > beforeTrades) {
           const fill = nextPortfolio.trades[0];
@@ -1063,6 +1084,7 @@ export function stepAISignals(
               ? item.decision.czarAdvisory.shadowScoreDelta
               : 0,
             allocatorSizeScale: options?.allocatorSizeScale,
+            benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
             ...(options?.deskExposures
               ? {
                   deskAggregateInvestedRatio: options.deskExposures.totalInvestedRatio,
@@ -1099,6 +1121,8 @@ export function stepDeskSleeves(
     entriesEnabled?: boolean;
     activeSymbol?: SymbolId;
     metaAllocator?: DeskMetaAllocatorState | null;
+    /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
+    benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
 ): {
   sleeves: Record<StrategyId, PortfolioState>;
@@ -1157,7 +1181,12 @@ export function stepDeskSleeves(
       strategyConfigs[sid],
       autoExecute,
       limits,
-      { entriesEnabled: options?.entriesEnabled, deskExposures, allocatorSizeScale }
+      {
+        entriesEnabled: options?.entriesEnabled,
+        deskExposures,
+        allocatorSizeScale,
+        benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
+      }
     );
     nextSleeves[sid] = markToMarketAndRecord(stepped.portfolio, marketBySymbol, activeSymbol);
     postEquities[sid] = computeTotalEquity(nextSleeves[sid], marketBySymbol);

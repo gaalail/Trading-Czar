@@ -377,6 +377,20 @@ export interface TradeFill {
   zScore20?: number;
   volumeZ?: number;
   regime?: MarketRegime;
+  /** Strictly passive Week 2 research telemetry (never alters signals, gates, weights, or sizing). */
+  obsSectorBench?: string;
+  obsSectorBeta?: number;
+  obsSectorRes1Bps?: number;
+  obsSectorRes4Bps?: number;
+  obsSectorRes8Bps?: number;
+  obsSectorRes16Bps?: number;
+  obsDispersionMadBps?: number;
+  obsDispersionN?: number;
+  obsTrAtrRatio?: number;
+  obsBodyTrRatio?: number;
+  obsClv?: number;
+  obsUpperWickPct?: number;
+  obsLowerWickPct?: number;
 }
 
 export interface RiskLimits {

@@ -45,6 +45,11 @@ import {
   softClipCzar,
   stripCandleToRaw,
 } from '../src/engine/intelligence/indicators';
+import {
+  computeAbsorptionPrimitivesAt,
+  computeCausalSectorResiduals,
+  computeCrossSectionalResidualDispersion,
+} from '../src/engine/intelligence/observationalTelemetry';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
 import {
   computePortfolioStats,
@@ -2284,6 +2289,210 @@ describe('Layer Separation & Research Integrity', () => {
     expect(classifyRegime(0.15, 0.008, 1.4, 34.0)).toBe('Trend Up');
     expect(classifyRegime(0.02, 0.008, -1.53, 40.0)).toBe('Consolidation');
     expect(classifyRegime(-0.08, 0.008, -1.4, 18.0)).toBe('Mean Reverting');
+  });
+
+  it('Logs causal passive sector residuals, MAD dispersion, and absorption primitives with zero acting decision or fill drift', () => {
+    // 1. Decomposed OHLCV absorption primitives on a classic bullish hammer bar
+    const prevBar = {
+      index: 0,
+      timestamp: '12-08 10:00',
+      isRegularHours: true,
+      open: 100,
+      high: 100.5,
+      low: 99.5,
+      close: 100,
+      volume: 10000,
+      atr14: 1.0,
+    };
+    const hammerBar = {
+      index: 1,
+      timestamp: '12-08 10:15',
+      isRegularHours: true,
+      open: 99.9,
+      high: 100.1,
+      low: 98.1,
+      close: 100.0,
+      volume: 30000,
+      atr14: 1.0,
+    };
+    const abs = computeAbsorptionPrimitivesAt([prevBar, hammerBar], 1);
+    expect(abs.obsTrAtrRatio).toBeCloseTo(2.0, 3);
+    expect(abs.obsBodyTrRatio).toBeCloseTo(0.05, 3);
+    expect(abs.obsLowerWickPct).toBeCloseTo(0.9, 3);
+    expect(abs.obsUpperWickPct).toBeCloseTo(0.05, 3);
+    expect(abs.obsClv).toBeCloseTo(0.9, 3);
+    expect((abs.obsBodyTrRatio ?? 0) + (abs.obsUpperWickPct ?? 0) + (abs.obsLowerWickPct ?? 0)).toBeLessThanOrEqual(
+      1.001
+    );
+
+    // 2. Causal sector-adjusted residuals: exact match gives ~0 residual, small sample shrinks beta toward 1.0,
+    //    and mutating the final bar does NOT leak into obsSectorBeta.
+    const { rawCandles: smhBars } = generateRawSeries('SMH', 40, 3131);
+    const exactMatchNvda = smhBars.map((b) => ({ ...b }));
+    const exactRes = computeCausalSectorResiduals('NVDA', exactMatchNvda, { NVDA: exactMatchNvda }, { SMH: smhBars });
+    expect(exactRes.obsSectorBench).toBe('SMH');
+    expect(exactRes.obsSectorBeta).toBeCloseTo(1.0, 3);
+    expect(Math.abs(exactRes.obsSectorRes1Bps ?? 99)).toBeLessThan(0.05);
+    expect(Math.abs(exactRes.obsSectorRes16Bps ?? 99)).toBeLessThan(0.1);
+
+    // Weak sample (6 aligned returns, 2x sector beta) shrinks strongly toward 1.0 (k = 20)
+    const shortBench = smhBars.slice(0, 7);
+    const shortStock = shortBench.map((b, i) => {
+      if (i === 0) return { ...b, close: 100 };
+      const benchRet = (b.close - shortBench[0].close) / shortBench[0].close;
+      return { ...b, close: 100 * (1 + 2.0 * benchRet) };
+    });
+    const shrunkRes = computeCausalSectorResiduals('NVDA', shortStock, { NVDA: shortStock }, { SMH: shortBench });
+    expect(shrunkRes.obsSectorBeta).toBeGreaterThan(1.0);
+    expect(shrunkRes.obsSectorBeta).toBeLessThan(1.4);
+
+    // Strict causality: huge shock on the final bar t must leave obsSectorBeta identical
+    const shockedNvda = exactMatchNvda.map((b, i) =>
+      i === exactMatchNvda.length - 1 ? { ...b, close: b.close * 1.08 } : b
+    );
+    const shockedRes = computeCausalSectorResiduals('NVDA', shockedNvda, { NVDA: shockedNvda }, { SMH: smhBars });
+    expect(shockedRes.obsSectorBeta).toBe(exactRes.obsSectorBeta);
+    expect((shockedRes.obsSectorRes1Bps ?? 0)).toBeGreaterThan(700);
+
+    // 3. Cross-sectional MAD dispersion excludes SPY and resists a single extreme outlier
+    const baseMarket: Record<SymbolId, typeof smhBars> = {
+      SPY: smhBars,
+      AAPL: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 1.001 } : b)),
+      MSFT: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 0.999 } : b)),
+      NVDA: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 1.002 } : b)),
+      META: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 0.998 } : b)),
+      JPM: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 1.000 } : b)),
+    };
+    const dispClean = computeCrossSectionalResidualDispersion(baseMarket);
+    expect(dispClean.obsDispersionN).toBe(5); // SPY excluded
+    expect(dispClean.obsDispersionMadBps).toBeGreaterThan(5);
+    expect(dispClean.obsDispersionMadBps).toBeLessThan(20);
+
+    const dispWithOutlier = computeCrossSectionalResidualDispersion({
+      ...baseMarket,
+      AMD: smhBars.map((b, i) => (i === smhBars.length - 1 ? { ...b, close: b.close * 1.25 } : b)),
+    });
+    expect(dispWithOutlier.obsDispersionN).toBe(6);
+    expect(dispWithOutlier.obsDispersionMadBps).toBeLessThan(30); // MAD stays robust to +2500 bps outlier
+
+    // 4. buildCzarBarsCsv includes decomposed absorption headers before trailing FwdRet columns
+    const nvdaEnriched = enrichMarketIntelligence(generateRawSeries('NVDA', 45, 8181).rawCandles);
+    const barCsvHeader = buildCzarBarsCsv('NVDA', nvdaEnriched).split('\n')[0];
+    expect(barCsvHeader).toContain('CLV,Obs_TrAtrRatio,Obs_BodyTrRatio,Obs_UpperWickPct,Obs_LowerWickPct');
+    expect(barCsvHeader.endsWith('FwdRet1_bps,FwdRet2_bps,FwdRet4_bps,FwdRet8_bps')).toBe(true);
+
+    // 5. Strict zero-drift invariance: stepDeskSleeves with read-only sector ETF benchmarks vs omitted
+    const market = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      market[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 65, 6262).rawCandles);
+    }
+    const bullTail = {
+      ...market.NVDA[market.NVDA.length - 1],
+      isRegularHours: true,
+      timestamp: '12-08 11:00',
+      ema9: market.NVDA[market.NVDA.length - 1].ema21 * 1.03,
+      macdHist: market.NVDA[market.NVDA.length - 1].atr14 * 2.0,
+      rsi14: 64,
+      zScore20: 0.9,
+      volumeZ: 1.4,
+      clv: 0.85,
+      rvol20: 1.6,
+      vwapDistancePct: 0.4,
+      vwapReclaim: true,
+      czarFactor: 1.1,
+      czarPriceZ: 1.1,
+      czarTrendDelta: 0.15,
+      czarYield: 0.08,
+      czarElasticState: 'neutral' as const,
+    };
+    const bullMarket = { ...market, NVDA: [...market.NVDA.slice(0, -1), bullTail] };
+    const configs = {
+      'neural-perceptron': {
+        ...STRATEGIES['neural-perceptron'],
+        confidenceThreshold: 0.52,
+        useMetaLabeling: false,
+        useEvKellyGate: false,
+      },
+      'mean-reversion': { ...STRATEGIES['mean-reversion'] },
+      'regime-ensemble': { ...STRATEGIES['regime-ensemble'] },
+    };
+    const makeSleeves = () => ({
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, bullMarket),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, bullMarket),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, bullMarket),
+    });
+    const relaxedLimits = {
+      ...DEFAULT_RISK_LIMITS,
+      enforceMarketHours: false,
+      flattenBeforeClose: false,
+      maxBarVolumePct: 0.5,
+    };
+    const readOnlyBench = {
+      SMH: market.NVDA.map((c, idx) => ({
+        index: idx,
+        timestamp: c.timestamp,
+        isRegularHours: c.isRegularHours,
+        open: c.open * 0.5,
+        high: c.high * 0.5,
+        low: c.low * 0.5,
+        close: c.close * 0.5,
+        volume: c.volume,
+      })),
+    };
+
+    const withoutBench = stepDeskSleeves(makeSleeves(), bullMarket, configs, true, relaxedLimits, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+    });
+    const withBench = stepDeskSleeves(makeSleeves(), bullMarket, configs, true, relaxedLimits, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+      benchmarkBarsBySymbol: readOnlyBench,
+    });
+
+    expect(withBench.decisionsByStrategy).toEqual(withoutBench.decisionsByStrategy);
+    expect(withBench.metaAllocator.currentWeights).toEqual(withoutBench.metaAllocator.currentWeights);
+
+    const stripObs = (t: TradeFill) => {
+      const {
+        obsSectorBench: _a,
+        obsSectorBeta: _b,
+        obsSectorRes1Bps: _c,
+        obsSectorRes4Bps: _d,
+        obsSectorRes8Bps: _e,
+        obsSectorRes16Bps: _f,
+        obsDispersionMadBps: _g,
+        obsDispersionN: _h,
+        obsTrAtrRatio: _i,
+        obsBodyTrRatio: _j,
+        obsClv: _k,
+        obsUpperWickPct: _l,
+        obsLowerWickPct: _m,
+        ...core
+      } = t;
+      return core;
+    };
+
+    let sawSmhFill = false;
+    for (const sid of ['neural-perceptron', 'mean-reversion', 'regime-ensemble'] as const) {
+      const a = withoutBench.sleeves[sid];
+      const b = withBench.sleeves[sid];
+      expect(b.cash).toBe(a.cash);
+      expect(b.realizedPnl).toBe(a.realizedPnl);
+      expect(b.totalFees).toBe(a.totalFees);
+      expect(b.positions).toEqual(a.positions);
+      expect(b.equityCurve).toEqual(a.equityCurve);
+      expect(b.trades.map(stripObs)).toEqual(a.trades.map(stripObs));
+      for (const fill of b.trades) {
+        if (fill.symbol === 'NVDA') {
+          expect(fill.obsSectorBench).toBe('SMH');
+          expect(typeof fill.obsSectorBeta).toBe('number');
+          expect(typeof fill.obsBodyTrRatio).toBe('number');
+          sawSmhFill = true;
+        }
+      }
+    }
+    expect(sawSmhFill).toBe(true);
   });
 });
 

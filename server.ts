@@ -19,6 +19,7 @@ import {
   partitionCompletedRawCandles,
   stripCandleToRaw,
 } from './src/engine/intelligence/indicators';
+import { READ_ONLY_SECTOR_ETFS } from './src/engine/intelligence/observationalTelemetry';
 import {
   computeBarsHeld,
   computeTotalEquity,
@@ -313,6 +314,34 @@ async function startServer() {
 
   let liveState: LiveDeskServerState = readLiveStateFromDisk();
   let liveSyncInFlight: Promise<LiveDeskServerState> | null = null;
+  // Isolated read-only sector benchmark ETFs for passive Week 2 residual telemetry.
+  // NEVER added to activeSymbols, candlesBySymbol, workspace.json, positions, or breadth.
+  const readOnlyBenchmarkBars: Record<SymbolId, RawCandle[]> = {};
+
+  async function refreshReadOnlySectorBenchmarks(
+    nextCandles: Record<SymbolId, Candle[]>,
+    cfg: ReturnType<typeof getAlpacaPaperConfig>,
+    forceRefresh: boolean
+  ): Promise<void> {
+    const missingFromUniverse = READ_ONLY_SECTOR_ETFS.filter(
+      (etf) => !(nextCandles[etf] && nextCandles[etf].length >= 6)
+    );
+    const toFetch = missingFromUniverse.filter(
+      (etf) => forceRefresh || !readOnlyBenchmarkBars[etf] || readOnlyBenchmarkBars[etf].length < 6
+    );
+    if (toFetch.length === 0) return;
+
+    await mapWithConcurrency(toFetch, 4, async (etf) => {
+      try {
+        const bars = await fetchSymbolBars(etf, 140, cfg);
+        if (bars.length > 0) {
+          readOnlyBenchmarkBars[etf] = bars;
+        }
+      } catch {
+        // Strictly non-fatal: passive telemetry must never interrupt live sync
+      }
+    });
+  }
 
   function getActiveSymbols(): SymbolId[] {
     return normalizeSymbolList(liveState.activeSymbols);
@@ -506,6 +535,7 @@ async function startServer() {
           nextCandles[canonicalSymbol]?.[nextCandles[canonicalSymbol].length - 1]?.timestamp ?? null;
 
         if (!liveState.sleeves || !liveState.candlesBySymbol || options?.resetSleeves) {
+          await refreshReadOnlySectorBenchmarks(nextCandles, cfg, false);
           const { sleeves, decisionsByStrategy, metaAllocator } = buildInitialSleevesAndDecisions(
             nextCandles,
             liveState.strategyConfigs
@@ -550,6 +580,9 @@ async function startServer() {
               prevLast.volume !== nextLast.volume
             );
           });
+
+        // Refresh missing read-only sector ETF benchmarks only on finalized bar closes or cache miss
+        await refreshReadOnlySectorBenchmarks(nextCandles, cfg, isNewBar);
 
         // Ensure all loaded symbols have initialized position slots in every sleeve
         let nextSleeves = { ...liveState.sleeves };
@@ -611,7 +644,8 @@ async function startServer() {
               flattenMarket,
               liveState.strategyConfigs[strat.id],
               liveState.riskLimits,
-              `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`
+              `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`,
+              readOnlyBenchmarkBars
             );
             flattened[strat.id] = markToMarketAndRecord(
               closedPortfolio,
@@ -643,6 +677,7 @@ async function startServer() {
               entriesEnabled: Boolean((options?.forceStep || isNewBar) && entriesAllowedByClock),
               activeSymbol: canonicalSymbol,
               metaAllocator: nextAllocator,
+              benchmarkBarsBySymbol: readOnlyBenchmarkBars,
             }
           );
           nextSleeves = stepped.sleeves;
@@ -703,7 +738,8 @@ async function startServer() {
                   'AI',
                   hitStop ? 0.96 : 0.92,
                   reason,
-                  liveState.riskLimits
+                  liveState.riskLimits,
+                  { benchmarkBarsBySymbol: readOnlyBenchmarkBars }
                 );
                 if ((pf.positions[sym]?.quantity ?? 0) < prevQty) {
                   sleeveExited = true;
@@ -1474,7 +1510,8 @@ async function startServer() {
           liveState.candlesBySymbol,
           liveState.strategyConfigs[strat.id],
           liveState.riskLimits,
-          `Manual emergency position reduction triggered at ${etClock.formatted}.`
+          `Manual emergency position reduction triggered at ${etClock.formatted}.`,
+          readOnlyBenchmarkBars
         );
         flattened[strat.id] = markToMarketAndRecord(closed, liveState.candlesBySymbol, 'NVDA');
       }
@@ -1526,7 +1563,7 @@ async function startServer() {
       null,
       `Manual ${side.toLowerCase()} order executed on ${cfg.name} sleeve.`,
       liveState.riskLimits,
-      { forceExit: side === 'SELL' }
+      { forceExit: side === 'SELL', benchmarkBarsBySymbol: readOnlyBenchmarkBars }
     );
     const marked = markToMarketAndRecord(executed, liveState.candlesBySymbol, symbol);
     const nextSleeves = {
