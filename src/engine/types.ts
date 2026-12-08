@@ -261,6 +261,8 @@ export interface ModelDecision {
   rationale: string;
   contributions: FeatureContribution[];
   buyProb?: number;
+  /** Actual shifted BUY probability gate after time-of-day, ADX, breadth, and Czar shifts. */
+  effectiveEntryThreshold?: number;
   metaPassProb?: number;
   metaVetoed?: boolean;
   kellyScale?: number;

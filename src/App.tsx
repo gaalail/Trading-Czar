@@ -2274,49 +2274,76 @@ export function App() {
                           {currentStrategyConfig.name} · v{currentStrategyConfig.version}
                         </div>
                       </div>
-                      <div
-                        className={`font-mono text-xs font-semibold tabular-nums ${
-                          displayedDecision.action === 'BUY'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : displayedDecision.action === 'SELL'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {displayedDecision.action} · {(displayedDecision.confidence * 100).toFixed(0)}%
-                      </div>
+                      {(() => {
+                        const isSell = displayedDecision.action === 'SELL';
+                        const headerProb = isSell
+                          ? displayedDecision.confidence
+                          : (displayedDecision.buyProb ?? displayedDecision.confidence);
+                        return (
+                          <div
+                            className={`font-mono text-xs font-semibold tabular-nums ${
+                              displayedDecision.action === 'BUY'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : isSell
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {displayedDecision.action} · {(headerProb * 100).toFixed(0)}%
+                            {displayedDecision.action === 'HOLD' &&
+                            displayedDecision.buyProb !== undefined
+                              ? ' buy'
+                              : ''}
+                          </div>
+                        );
+                      })()}
                     </SurfaceHeader>
 
                     <div className="p-5 space-y-4">
-                      <div>
-                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mb-1.5">
-                          <span>Conviction Gauge</span>
-                          <span>
-                            Gate {(currentStrategyConfig.confidenceThreshold * 100).toFixed(0)}%
-                          </span>
-                        </div>
-                        <div className="relative h-2 w-full rounded-full bg-slate-100 dark:bg-[#070B12] overflow-hidden border border-slate-200/70 dark:border-slate-800">
-                          <div
-                            className={`h-full transition-all duration-200 rounded-full ${
-                              displayedDecision.action === 'BUY'
-                                ? 'bg-emerald-500 dark:bg-emerald-400'
-                                : displayedDecision.action === 'SELL'
-                                  ? 'bg-rose-500 dark:bg-rose-400'
-                                  : 'bg-sky-500/75 dark:bg-sky-400/75'
-                            }`}
-                            style={{
-                              width: `${Math.max(4, Math.min(100, displayedDecision.confidence * 100))}%`,
-                            }}
-                          />
-                          <div
-                            aria-hidden="true"
-                            className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70 dark:bg-white/80"
-                            style={{
-                              left: `${Math.min(98, Math.max(2, currentStrategyConfig.confidenceThreshold * 100))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
+                      {(() => {
+                        const isSell = displayedDecision.action === 'SELL';
+                        const gaugeProb = isSell
+                          ? displayedDecision.confidence
+                          : (displayedDecision.buyProb ?? displayedDecision.confidence);
+                        const baseGate = currentStrategyConfig.confidenceThreshold;
+                        const effGate = displayedDecision.effectiveEntryThreshold ?? baseGate;
+                        const hasGateShift = !isSell && Math.abs(effGate - baseGate) >= 0.005;
+                        return (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mb-1.5">
+                              <span>
+                                {isSell ? 'Exit Conviction' : 'Buy Probability'}{' '}
+                                {(gaugeProb * 100).toFixed(0)}%
+                              </span>
+                              <span>
+                                Gate {(effGate * 100).toFixed(0)}%
+                                {hasGateShift ? ` (base ${(baseGate * 100).toFixed(0)}%)` : ''}
+                              </span>
+                            </div>
+                            <div className="relative h-2 w-full rounded-full bg-slate-100 dark:bg-[#070B12] overflow-hidden border border-slate-200/70 dark:border-slate-800">
+                              <div
+                                className={`h-full transition-all duration-200 rounded-full ${
+                                  displayedDecision.action === 'BUY'
+                                    ? 'bg-emerald-500 dark:bg-emerald-400'
+                                    : isSell
+                                      ? 'bg-rose-500 dark:bg-rose-400'
+                                      : 'bg-sky-500/75 dark:bg-sky-400/75'
+                                }`}
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, gaugeProb * 100))}%`,
+                                }}
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70 dark:bg-white/80"
+                                style={{
+                                  left: `${Math.min(98, Math.max(2, effGate * 100))}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {displayedDecision.metaPassProb !== undefined && (
                         <div className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded desk-surface-muted border border-slate-200/70 dark:border-slate-800/80">
@@ -2332,6 +2359,17 @@ export function App() {
                           >
                             {(displayedDecision.metaPassProb * 100).toFixed(0)}%{' '}
                             {displayedDecision.metaVetoed ? 'VETOED' : 'APPROVED'}
+                          </span>
+                        </div>
+                      )}
+
+                      {displayedDecision.czarVetoed && (
+                        <div className="flex items-center justify-between text-[11px] font-mono px-2.5 py-1.5 rounded desk-surface-muted border border-amber-500/30 dark:border-amber-400/30">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            Czar 2.1 Fracture/Stall Gate
+                          </span>
+                          <span className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                            VETOED
                           </span>
                         </div>
                       )}

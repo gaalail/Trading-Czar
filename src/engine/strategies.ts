@@ -803,7 +803,7 @@ export function evaluateModel(
   if (config.useBetaResidualSpread && breadth && symbol !== 'SPY' && !hasOpenPosition) {
     contributions.push({
       label: 'SPY Beta-Residual',
-      rawValue: `β=${betaToSpy.toFixed(2)} (${residualZ >= 0 ? '+' : ''}${residualZ.toFixed(2)}σ · r=${corrToSpy.toFixed(2)})`,
+      rawValue: `fade −resZ · β=${betaToSpy.toFixed(2)} (${residualZ >= 0 ? '+' : ''}${residualZ.toFixed(2)}σ · r=${corrToSpy.toFixed(2)})`,
       contribution: residualDelta,
     });
   }
@@ -865,7 +865,12 @@ export function evaluateModel(
 
   let action: SignalAction = 'HOLD';
   let confidence = Math.max(buyProb, sellProb);
-  let rationale = 'Signal conviction below execution threshold; holding current allocation.';
+  const baseGatePct = (config.confidenceThreshold * 100).toFixed(0);
+  const effGatePct = (effectiveEntryThreshold * 100).toFixed(0);
+  const gateShiftNote = effGatePct !== baseGatePct ? ` (base ${baseGatePct}% + regime shift)` : '';
+  let rationale = hasOpenPosition
+    ? `Holding open ${symbol} position (buy prob ${(buyProb * 100).toFixed(0)}%).`
+    : `Buy probability ${(buyProb * 100).toFixed(0)}% is below the ${effGatePct}% effective gate${gateShiftNote}; holding flat.`;
   let metaPassProb: number | undefined;
   let metaVetoed: boolean | undefined;
   let czarVetoed: boolean | undefined;
@@ -1029,6 +1034,7 @@ export function evaluateModel(
     rationale,
     contributions,
     buyProb,
+    effectiveEntryThreshold: Number(effectiveEntryThreshold.toFixed(4)),
     metaPassProb,
     metaVetoed,
     czarVetoed,
