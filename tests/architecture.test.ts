@@ -24,6 +24,7 @@ import {
 import {
   buildCzarBarsCsv,
   classifyCzarElasticState,
+  classifyRegime,
   computeCzarFactor,
   computeCzarFactorRaw,
   computeCzarLegacy,
@@ -58,7 +59,7 @@ import {
   stepDeskSleeves,
   updateBrierCusumState,
 } from '../src/engine/portfolio';
-import { DEFAULT_RISK_LIMITS } from '../src/engine/risk';
+import { DEFAULT_RISK_LIMITS, evaluateRiskGate } from '../src/engine/risk';
 import {
   buildCzarSignalContext,
   evaluateCzarAdvisory,
@@ -2175,6 +2176,116 @@ describe('Layer Separation & Research Integrity', () => {
     expect(obsDecision.czarVetoed).toBeUndefined();
     expect(obsDecision.action).toBe('BUY');
   });
+
+  it('Enforces bar-close pre-close cutoff, accurate late-day EV bars, bearish Meta-Labeler learning sign, and ADX regime labeling', () => {
+    const { rawCandles } = generateRawSeries('JPM', 64, 5151);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const tail = candles[candles.length - 1];
+    const pf = createInitialPortfolio('mean-reversion', 100000, { JPM: candles });
+    const nowMs = Date.UTC(2026, 11, 8, 20, 45, 10); // 15:45:10 ET
+
+    // 1. Live finalized 15:30 bar (closes at 15:45 ET) is blocked by PRE_CLOSE_ENTRY_CUTOFF
+    const bar1530: Candle = {
+      ...tail,
+      timestamp: '12-08 15:30',
+      barEpochMs: nowMs - 15 * 60 * 1000 - 10_000,
+      isRegularHours: true,
+      volume: 50000,
+    };
+    const gate1530 = evaluateRiskGate({
+      portfolio: pf,
+      symbol: 'JPM',
+      side: 'BUY',
+      quantity: 10,
+      price: bar1530.close,
+      fee: 0.5,
+      totalEquity: 100000,
+      limits: DEFAULT_RISK_LIMITS,
+      latestCandle: bar1530,
+      nowMs,
+    });
+    expect(gate1530.approved).toBe(false);
+    expect(gate1530.rule).toBe('PRE_CLOSE_ENTRY_CUTOFF');
+
+    // Finalized 15:15 bar (closes at 15:30 ET) is still allowed
+    const bar1515: Candle = {
+      ...bar1530,
+      timestamp: '12-08 15:15',
+      barEpochMs: nowMs - 15 * 60 * 1000 - 10_000,
+    };
+    const gate1515 = evaluateRiskGate({
+      portfolio: pf,
+      symbol: 'JPM',
+      side: 'BUY',
+      quantity: 10,
+      price: bar1515.close,
+      fee: 0.5,
+      totalEquity: 100000,
+      limits: DEFAULT_RISK_LIMITS,
+      latestCandle: bar1515,
+      nowMs,
+    });
+    expect(gate1515.approved).toBe(true);
+
+    // 2. Late-day EV remaining bars accounts for bar-start timestamp (+15m close)
+    const guards = computeAtrScaledRiskGuards(bar1515, STRATEGIES['mean-reversion']);
+    const ev1515 = computeSessionEvAndKelly({
+      candle: bar1515,
+      config: STRATEGIES['mean-reversion'],
+      guards,
+      winProb: 0.65,
+      effectiveMaxBars: 14,
+      flattenBeforeClose: true,
+    });
+    const ev1530 = computeSessionEvAndKelly({
+      candle: bar1530,
+      config: STRATEGIES['mean-reversion'],
+      guards,
+      winProb: 0.65,
+      effectiveMaxBars: 14,
+      flattenBeforeClose: true,
+    });
+    expect(ev1515.remainingSessionBars).toBe(1);
+    expect(ev1530.remainingSessionBars).toBe(0);
+
+    // 3. adaptMetaWeights matches extractMetaFeatures sign on bearish high-ADX trends
+    const baseSnap = {
+      emaSpread: -0.6,
+      rsiCentered: 0.5,
+      macdNorm: -0.4,
+      zScore20: -1.4,
+      volAligned: -0.2,
+      adx14: 38,
+      primaryConfidence: 0.68,
+      vwapDistPct: -0.8,
+      er5: 0.45,
+      er20: 0.42,
+      atrPct20Norm: 1.0,
+    };
+    const afterBullLoss = adaptMetaWeights(
+      DEFAULT_META_WEIGHTS,
+      { ...baseSnap, isBearishTrend: false },
+      0,
+      0.1,
+      -150
+    );
+    const afterBearLoss = adaptMetaWeights(
+      DEFAULT_META_WEIGHTS,
+      { ...baseSnap, isBearishTrend: true },
+      0,
+      0.1,
+      -150
+    );
+    expect(afterBullLoss.trendRegimeFit).toBeLessThan(DEFAULT_META_WEIGHTS.trendRegimeFit);
+    expect(afterBearLoss.trendRegimeFit).toBeGreaterThan(DEFAULT_META_WEIGHTS.trendRegimeFit);
+
+    // 4. High-ADX trend (like JPM ADX 40) is never mislabeled as Mean Reverting
+    expect(classifyRegime(-0.15, 0.008, -1.53, 40.0)).toBe('Trend Down');
+    expect(classifyRegime(0.15, 0.008, 1.4, 34.0)).toBe('Trend Up');
+    expect(classifyRegime(0.02, 0.008, -1.53, 40.0)).toBe('Consolidation');
+    expect(classifyRegime(-0.08, 0.008, -1.4, 18.0)).toBe('Mean Reverting');
+  });
 });
+
 
 

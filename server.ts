@@ -589,13 +589,15 @@ async function startServer() {
         let nextDecisions = liveState.decisionsByStrategy;
         let nextFlattenDate = liveState.lastFlattenDateEt;
 
-        // Independent wall-clock >= 15:45 ET flattener (catches late wakeups past 16:15 ET too)
+        // Independent wall-clock >= 15:45 ET flattener & >= 15:40 ET entry cutoff
+        // (protects against finalized 15:30 bar arriving at 15:45:10 ET opening an overnight trade)
+        const preCloseGuardActive =
+          liveState.riskLimits.flattenBeforeClose && liveState.riskLimits.enforceMarketHours;
         const inWallClockFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
+        const inWallClockEntryCutoff = etClock.isWeekday && etClock.mins >= 15 * 60 + 40;
         if (
-          liveState.riskLimits.flattenBeforeClose &&
-          liveState.riskLimits.enforceMarketHours &&
+          preCloseGuardActive &&
           inWallClockFlattenWindow &&
-          nextFlattenDate !== etClock.dateKey &&
           hasAnyOpenPositions(nextSleeves)
         ) {
           const flattenMarket = buildPriceMarkedCandles(nextCandles, inProgressBySymbol);
@@ -630,6 +632,7 @@ async function startServer() {
           );
           nextFlattenDate = etClock.dateKey;
         } else if (!options?.initializeOnly && (options?.forceStep || isNewBar || hasChanged)) {
+          const entriesAllowedByClock = !(preCloseGuardActive && inWallClockEntryCutoff);
           const stepped = stepDeskSleeves(
             nextSleeves,
             nextCandles,
@@ -637,7 +640,7 @@ async function startServer() {
             liveState.autoExecuteAI,
             liveState.riskLimits,
             {
-              entriesEnabled: Boolean(options?.forceStep || isNewBar),
+              entriesEnabled: Boolean((options?.forceStep || isNewBar) && entriesAllowedByClock),
               activeSymbol: canonicalSymbol,
               metaAllocator: nextAllocator,
             }

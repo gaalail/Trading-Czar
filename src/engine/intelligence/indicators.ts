@@ -38,7 +38,7 @@ function extractQuarterHourSlot(timestamp: string): number | null {
   return Math.floor((hh * 60 + mm) / 15) * 15;
 }
 
-function classifyRegime(
+export function classifyRegime(
   emaSpreadPct: number,
   atrPct: number,
   zScore20: number,
@@ -47,10 +47,17 @@ function classifyRegime(
   if (atrPct >= 0.018) {
     return 'High Volatility';
   }
-  if ((adx14 >= 24 && Math.abs(emaSpreadPct) >= 0.3) || Math.abs(emaSpreadPct) >= 0.45) {
+  if (
+    (adx14 >= 24 && Math.abs(emaSpreadPct) >= 0.3) ||
+    (adx14 >= 30 && Math.abs(emaSpreadPct) >= 0.1) ||
+    Math.abs(emaSpreadPct) >= 0.45
+  ) {
     return emaSpreadPct >= 0 ? 'Trend Up' : 'Trend Down';
   }
-  if ((adx14 < 20 && Math.abs(zScore20) >= 1.0) || Math.abs(zScore20) >= 1.1) {
+  if (
+    (adx14 < 20 && Math.abs(zScore20) >= 1.0) ||
+    (adx14 < 28 && Math.abs(zScore20) >= 1.1)
+  ) {
     return 'Mean Reverting';
   }
   return 'Consolidation';

@@ -266,6 +266,15 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
                         ? [
                             `Display=${t.czarFactor.toFixed(2)}`,
                             typeof t.czarFactorRaw === 'number' ? `Raw=${t.czarFactorRaw.toFixed(2)}` : null,
+                            typeof t.czarYield === 'number' ? `Y=${t.czarYield.toFixed(3)}` : null,
+                            t.czarElasticState ? `State=${t.czarElasticState}` : null,
+                            t.czarMode ? `Mode=${t.czarMode}` : null,
+                            typeof t.czarAppliedDelta === 'number' && t.czarAppliedDelta !== 0
+                              ? `ΔScore=${t.czarAppliedDelta >= 0 ? '+' : ''}${t.czarAppliedDelta.toFixed(2)}`
+                              : null,
+                            typeof t.czarSizeScale === 'number' && t.czarSizeScale !== 1
+                              ? `Size=${t.czarSizeScale.toFixed(2)}x`
+                              : null,
                             typeof t.czarTrend === 'number' ? `Trend=${t.czarTrend.toFixed(2)}` : null,
                             typeof t.czarTrendDelta === 'number' ? `ΔT=${t.czarTrendDelta.toFixed(2)}` : null,
                             typeof t.czarVolZ === 'number'

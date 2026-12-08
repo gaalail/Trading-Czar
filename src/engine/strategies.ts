@@ -161,6 +161,7 @@ export function extractModelFeatures(
     0.5;
 
   const atrPct = (current.atr14 / Math.max(0.01, current.close)) * 100;
+  const isBearishTrend = emaSpread < -0.25 && current.minusDi14 > current.plusDi14;
 
   return {
     emaSpread,
@@ -170,11 +171,13 @@ export function extractModelFeatures(
     volAligned,
     vwapDistPct: current.vwapDistancePct,
     adx14: current.adx14,
+    isBearishTrend,
     atrPct,
     atrPct20Norm: current.atrPct20Norm ?? 1,
     er5: current.er5 ?? 0.5,
     er20: current.er20 ?? 0.5,
     betaToSpy: breadth?.betaToSpy,
+    corrToSpy: breadth?.corrToSpy,
     residualZScore20: breadth?.residualZScore20,
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
     primaryConfidence,
@@ -263,10 +266,12 @@ export function computeSessionEvAndKelly(params: {
     assumedEquity = 100000,
   } = params;
 
+  // 15-minute bars are timestamped by bar start; add 15m so finalized bars measure time remaining from actual close
   const minsEt = getEtMinutesFromTimestamp(candle.timestamp);
+  const minsCloseEt = minsEt !== null ? minsEt + 15 : null;
   const remainingSessionBars =
-    flattenBeforeClose && candle.isRegularHours && minsEt !== null
-      ? Math.max(0, Math.floor((15 * 60 + 45 - minsEt) / 15))
+    flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null
+      ? Math.max(0, Math.floor((15 * 60 + 45 - minsCloseEt) / 15))
       : effectiveMaxBars;
 
   const horizonFactor = Math.min(
@@ -1108,12 +1113,20 @@ export function adaptMetaWeights(
     const er20 = s.er20 ?? 0.5;
     const atrNorm = s.atrPct20Norm ?? (typeof s.atrPct === 'number' ? clampValue(s.atrPct / 1.2, 0.4, 2.5) : 1);
     const volatilityPenalty = computeErAtrChopPenalty(er5, er20, atrNorm);
+    const adx = s.adx14 ?? 20;
+    const isBearish = s.isBearishTrend ?? false;
+    const corrConfidence =
+      typeof s.corrToSpy === 'number'
+        ? clampValue((Math.abs(s.corrToSpy) - 0.15) / 0.35, 0, 1)
+        : 1;
     metaFeatures = {
       primaryConviction: clampValue(((s.primaryConfidence ?? 0.65) - 0.5) * 2, 0, 1),
-      trendRegimeFit: clampValue(((s.adx14 ?? 20) - 20) / 15, -1, 1.5),
+      trendRegimeFit: isBearish
+        ? -clampValue((adx - 20) / 15, 0, 1.2)
+        : clampValue((adx - 20) / 15, -1, 1.5),
       vwapFairness: clampValue(-Math.abs(s.vwapDistPct ?? 0) / 2.5 + 0.4, -1, 0.6),
       breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
-      residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.5, 1.5),
+      residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.5, 1.5) * corrConfidence,
       volatilityPenalty,
     };
   }

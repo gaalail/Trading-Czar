@@ -162,11 +162,18 @@ export function evaluateRiskGate(params: {
 
   if (limits.flattenBeforeClose) {
     const mins = getEtMinutesFromTimestamp(latestCandle.timestamp);
-    if (mins !== null && mins >= 15 * 60 + 40 && mins < 16 * 60) {
+    const effectiveMins =
+      mins !== null && typeof latestCandle.barEpochMs === 'number' ? mins + 15 : mins;
+    if (
+      mins !== null &&
+      effectiveMins !== null &&
+      ((mins >= 15 * 60 + 40 && mins < 16 * 60) ||
+        (effectiveMins >= 15 * 60 + 40 && mins < 16 * 60))
+    ) {
       return {
         approved: false,
         rule: 'PRE_CLOSE_ENTRY_CUTOFF',
-        detail: `Order rejected at ${latestCandle.timestamp} ET: pre-close flatten guard blocks new entries from 15:40 ET onward.`,
+        detail: `Order rejected at ${latestCandle.timestamp} ET: pre-close flatten guard blocks new entries once bar close reaches 15:40 ET.`,
       };
     }
   }

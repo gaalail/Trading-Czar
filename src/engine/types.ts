@@ -279,11 +279,13 @@ export interface EntryFeatureSnapshot {
   volAligned: number;
   vwapDistPct?: number;
   adx14?: number;
+  isBearishTrend?: boolean;
   atrPct?: number;
   atrPct20Norm?: number;
   er5?: number;
   er20?: number;
   betaToSpy?: number;
+  corrToSpy?: number;
   residualZScore20?: number;
   breadthSupport?: number;
   primaryConfidence?: number;
