@@ -7,7 +7,10 @@ import type {
   RawCandle,
   SessionWindow,
 } from '../types';
-import { computeAbsorptionPrimitivesAt } from './observationalTelemetry';
+import {
+  computeAbsorptionPrimitivesAt,
+  computeCausalPriceImpactSeries,
+} from './observationalTelemetry';
 
 /**
  * Pure Market Intelligence Layer:
@@ -884,6 +887,12 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
     'Obs_BodyTrRatio',
     'Obs_UpperWickPct',
     'Obs_LowerWickPct',
+    'Obs_ClockAdjDollarVol',
+    'Obs_ReturnImpact_bps',
+    'Obs_RangeImpact_bps',
+    'Obs_ReturnImpactZ',
+    'Obs_RangeImpactZ',
+    'Obs_ImpactNormTier',
     'ZScore20',
     'VolumeZ',
     'FwdRet1_bps',
@@ -897,8 +906,10 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
     if (i + h >= candles.length || candles[i].close <= 0) return '';
     return (((candles[i + h].close - candles[i].close) / candles[i].close) * 10000).toFixed(2);
   };
+  const impactSeries = computeCausalPriceImpactSeries(candles);
   const rows = candles.map((c, i) => {
     const abs = computeAbsorptionPrimitivesAt(candles, i);
+    const imp = impactSeries[i] ?? {};
     return [
       symbol,
       c.index,
@@ -939,6 +950,12 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
       fmt(abs.obsBodyTrRatio, 4),
       fmt(abs.obsUpperWickPct, 4),
       fmt(abs.obsLowerWickPct, 4),
+      fmt(imp.obsClockAdjDollarVol, 3),
+      fmt(imp.obsReturnImpactBps, 3),
+      fmt(imp.obsRangeImpactBps, 3),
+      fmt(imp.obsReturnImpactZ, 3),
+      fmt(imp.obsRangeImpactZ, 3),
+      imp.obsImpactNormTier ?? '',
       fmt(c.zScore20, 3),
       fmt(c.volumeZ, 3),
       fwdBps(i, 1),

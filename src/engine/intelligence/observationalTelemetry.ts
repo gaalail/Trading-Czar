@@ -1,5 +1,5 @@
 import { resolveSymbolProfile } from '../data/marketData';
-import type { Candle, RawCandle, SymbolId, TradeFill } from '../types';
+import type { Candle, CzarVolNormTier, RawCandle, SymbolId, TradeFill } from '../types';
 
 /**
  * Strictly Passive / Observational Research Telemetry (Week 2 Data Collection)
@@ -153,6 +153,216 @@ export interface SectorResidualSnapshot {
   obsSectorRes4Bps?: number;
   obsSectorRes8Bps?: number;
   obsSectorRes16Bps?: number;
+}
+
+const SAFE_CLOCK_DV_EPS = 0.05;
+const IMPACT_LOOKBACK_BARS = 40;
+const MAD_TO_SIGMA = 1.4826;
+
+function extractQuarterHourSlotMin(timestamp: string): number | null {
+  const m = timestamp.match(/(\d{2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function classifyImpactSessionWindow(timestamp: string, isRegularHours: boolean): string {
+  if (!isRegularHours) return 'Extended';
+  const mins = extractQuarterHourSlotMin(timestamp);
+  if (mins === null) return 'Open Drive';
+  if (mins >= 9 * 60 + 30 && mins < 10 * 60 + 30) return 'Open Drive';
+  if (mins >= 14 * 60 + 30 && mins < 16 * 60) return 'Power Hour';
+  if (mins >= 10 * 60 + 30 && mins < 14 * 60 + 30) return 'Midday Chop';
+  return 'Extended';
+}
+
+function computeRobustLogImpactZ(rawImpactBps: number, priorLogImpacts: ReadonlyArray<number>): number {
+  if (priorLogImpacts.length < 4) return 0;
+  const x = Math.log1p(Math.max(0, rawImpactBps));
+  const med = computeMedian(priorLogImpacts);
+  const absDevs = priorLogImpacts.map((v) => Math.abs(v - med));
+  const mad = computeMedian(absDevs);
+  const scale = Math.max(mad * MAD_TO_SIGMA, 0.08);
+  const z = (x - med) / scale;
+  return Number(Math.max(-4, Math.min(4, z)).toFixed(3));
+}
+
+export interface PriceImpactSnapshot {
+  obsClockAdjDollarVol?: number;
+  obsReturnImpactBps?: number;
+  obsRangeImpactBps?: number;
+  obsReturnImpactZ?: number;
+  obsRangeImpactZ?: number;
+  obsImpactNormTier?: CzarVolNormTier;
+}
+
+/**
+ * Computes strictly causal realized price-impact metrics per unit of clock-adjusted dollar volume:
+ *   I_t^{ret} = (|r_t| in bps) / (ClockAdjDollarVol_t + 0.05)
+ *   I_t^{TR}  = (TR_t / close_t in bps) / (ClockAdjDollarVol_t + 0.05)
+ * Baselines for expected dollar volume (exact 15m slot -> +/-15m slot3 -> session window -> session -> rolling)
+ * and historical impact normalization (median/MAD over log1p(I)) strictly exclude bar `t` and never cross RTH/Ext.
+ * Same-session consecutive-bar gating avoids attributing overnight gaps as intraday liquidity fragility.
+ */
+export function computeCausalPriceImpactSeries(
+  candles: ReadonlyArray<RawCandle>
+): PriceImpactSnapshot[] {
+  const out: PriceImpactSnapshot[] = new Array(candles.length);
+  const allDv: number[] = [];
+  const rthDv: number[] = [];
+  const extDv: number[] = [];
+  const windowDv: Record<string, number[]> = {
+    'Open Drive': [],
+    'Midday Chop': [],
+    'Power Hour': [],
+    Extended: [],
+  };
+  const slotDv = new Map<string, Array<{ idx: number; dv: number }>>();
+
+  const rthRetImpactLogs: number[] = [];
+  const extRetImpactLogs: number[] = [];
+  const rthTrImpactLogs: number[] = [];
+  const extTrImpactLogs: number[] = [];
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (!c || !Number.isFinite(c.close) || c.close <= 0) {
+      out[i] = {};
+      continue;
+    }
+
+    const isRth = Boolean(c.isRegularHours);
+    const sessionPrefix = isRth ? 'R' : 'E';
+    const slotMin = extractQuarterHourSlotMin(c.timestamp ?? '');
+    const slotKey = slotMin !== null ? `${sessionPrefix}:${slotMin}` : null;
+    const winKey = classifyImpactSessionWindow(c.timestamp ?? '', isRth);
+
+    const exactPool = slotKey ? slotDv.get(slotKey) ?? [] : [];
+    const sameWinPool = windowDv[winKey] ?? [];
+    const sameSessPool = isRth ? rthDv : extDv;
+
+    let dvRef: number[] = [];
+    let obsImpactNormTier: CzarVolNormTier = 'warmup';
+    if (exactPool.length >= 6) {
+      dvRef = exactPool.slice(-20).map((e) => e.dv);
+      obsImpactNormTier = 'slot';
+    } else if (slotMin !== null) {
+      const nb = [
+        ...(slotDv.get(`${sessionPrefix}:${slotMin - 15}`) ?? []),
+        ...exactPool,
+        ...(slotDv.get(`${sessionPrefix}:${slotMin + 15}`) ?? []),
+      ];
+      if (nb.length >= 6) {
+        nb.sort((a, b) => a.idx - b.idx);
+        dvRef = nb.slice(-20).map((e) => e.dv);
+        obsImpactNormTier = 'slot3';
+      }
+    }
+    if (obsImpactNormTier === 'warmup') {
+      if (sameWinPool.length >= 6) {
+        dvRef = sameWinPool.slice(-20);
+        obsImpactNormTier = 'window';
+      } else if (sameSessPool.length >= 4) {
+        dvRef = sameSessPool.slice(-20);
+        obsImpactNormTier = 'session';
+      } else if (allDv.length >= 2) {
+        dvRef = allDv.slice(-20);
+        obsImpactNormTier = 'rolling';
+      }
+    }
+
+    const rawVol = Number.isFinite(c.volume) ? Math.max(0, c.volume) : 0;
+    const curDv = c.close * rawVol;
+    const refMedianDv = dvRef.length > 0 ? computeMedian(dvRef) : 0;
+    const obsClockAdjDollarVol =
+      obsImpactNormTier !== 'warmup' && refMedianDv > 0 && curDv > 0
+        ? Number((curDv / refMedianDv).toFixed(3))
+        : undefined;
+
+    const prev = i > 0 ? candles[i - 1] : null;
+    const prevValid = Boolean(prev && Number.isFinite(prev.close) && prev.close > 0);
+    const prevDay = prev ? extractSessionDayKey(prev.timestamp ?? '') : null;
+    const currDay = extractSessionDayKey(c.timestamp ?? '');
+    const sameDay = prevDay !== null && currDay !== null ? prevDay === currDay : true;
+    const epochOk =
+      prev &&
+      typeof prev.barEpochMs === 'number' &&
+      typeof c.barEpochMs === 'number' &&
+      Number.isFinite(prev.barEpochMs) &&
+      Number.isFinite(c.barEpochMs)
+        ? c.barEpochMs > prev.barEpochMs && c.barEpochMs - prev.barEpochMs <= MAX_CONSECUTIVE_BAR_GAP_MS
+        : true;
+    const sameSessionPrev = prevValid && sameDay && epochOk && Boolean(prev?.isRegularHours) === isRth;
+
+    const hl = Math.max(0, c.high - c.low);
+    const tr = sameSessionPrev && prev
+      ? Math.max(hl, Math.abs(c.high - prev.close), Math.abs(c.low - prev.close))
+      : hl;
+
+    const retPool = isRth ? rthRetImpactLogs : extRetImpactLogs;
+    const trPool = isRth ? rthTrImpactLogs : extTrImpactLogs;
+
+    let obsReturnImpactBps: number | undefined;
+    let obsReturnImpactZ: number | undefined;
+    let obsRangeImpactBps: number | undefined;
+    let obsRangeImpactZ: number | undefined;
+
+    if (obsClockAdjDollarVol !== undefined) {
+      const denom = obsClockAdjDollarVol + SAFE_CLOCK_DV_EPS;
+      if (sameSessionPrev && prev) {
+        const absRetBps = (Math.abs(c.close - prev.close) / prev.close) * 10000;
+        obsReturnImpactBps = Number((absRetBps / denom).toFixed(3));
+        if (retPool.length >= 4) {
+          obsReturnImpactZ = computeRobustLogImpactZ(obsReturnImpactBps, retPool);
+        }
+      }
+
+      const trBps = (tr / c.close) * 10000;
+      obsRangeImpactBps = Number((trBps / denom).toFixed(3));
+      if (trPool.length >= 4) {
+        obsRangeImpactZ = computeRobustLogImpactZ(obsRangeImpactBps, trPool);
+      }
+    }
+
+    out[i] = {
+      obsClockAdjDollarVol,
+      obsReturnImpactBps,
+      obsRangeImpactBps,
+      obsReturnImpactZ,
+      obsRangeImpactZ,
+      obsImpactNormTier,
+    };
+
+    // Push into causal pools AFTER computing bar `i`
+    if (curDv > 0) {
+      allDv.push(curDv);
+      sameSessPool.push(curDv);
+      sameWinPool.push(curDv);
+      if (slotKey) {
+        const list = slotDv.get(slotKey) ?? [];
+        list.push({ idx: i, dv: curDv });
+        slotDv.set(slotKey, list);
+      }
+    }
+    if (obsReturnImpactBps !== undefined) {
+      retPool.push(Math.log1p(obsReturnImpactBps));
+      if (retPool.length > IMPACT_LOOKBACK_BARS) retPool.shift();
+    }
+    if (obsRangeImpactBps !== undefined) {
+      trPool.push(Math.log1p(obsRangeImpactBps));
+      if (trPool.length > IMPACT_LOOKBACK_BARS) trPool.shift();
+    }
+  }
+
+  return out;
+}
+
+export function computeCausalPriceImpactAt(
+  candles: ReadonlyArray<RawCandle>,
+  idx: number
+): PriceImpactSnapshot {
+  if (idx < 0 || idx >= candles.length) return {};
+  const series = computeCausalPriceImpactSeries(candles.slice(0, idx + 1));
+  return series[idx] ?? {};
 }
 
 const MAX_CONSECUTIVE_BAR_GAP_MS = 30 * 60 * 1000;
@@ -355,6 +565,12 @@ export type ObservationalFillTelemetry = Pick<
   | 'obsClv'
   | 'obsUpperWickPct'
   | 'obsLowerWickPct'
+  | 'obsClockAdjDollarVol'
+  | 'obsReturnImpactBps'
+  | 'obsRangeImpactBps'
+  | 'obsReturnImpactZ'
+  | 'obsRangeImpactZ'
+  | 'obsImpactNormTier'
 >;
 
 export function snapshotObservationalTelemetry(
@@ -367,6 +583,7 @@ export function snapshotObservationalTelemetry(
   const lastIdx = candles.length - 1;
   const targetTs = candles[lastIdx]?.timestamp;
   const absorption = computeAbsorptionPrimitivesAt(candles, lastIdx);
+  const priceImpact = computeCausalPriceImpactAt(candles, lastIdx);
   const sector = computeCausalSectorResiduals(symbol, candles, marketBySymbol, benchmarkBarsBySymbol);
   const dispersion = computeCrossSectionalResidualDispersion(
     marketBySymbol,
@@ -377,5 +594,6 @@ export function snapshotObservationalTelemetry(
     ...sector,
     ...dispersion,
     ...absorption,
+    ...priceImpact,
   };
 }

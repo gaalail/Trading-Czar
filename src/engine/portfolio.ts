@@ -17,7 +17,11 @@ import {
   computeCzarYieldIndex,
   enrichMarketIntelligence,
 } from './intelligence/indicators';
-import { snapshotObservationalTelemetry } from './intelligence/observationalTelemetry';
+import {
+  computeCausalPriceImpactAt,
+  computeCausalSectorResiduals,
+  snapshotObservationalTelemetry,
+} from './intelligence/observationalTelemetry';
 import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
@@ -39,6 +43,8 @@ import {
 import type {
   BacktestRow,
   Candle,
+  CzarAdmissionEffect,
+  CzarAttributionRecord,
   DeskMetaAllocatorState,
   EntryFeatureSnapshot,
   ModelDecision,
@@ -163,6 +169,7 @@ export function createInitialPortfolio(
     shadowEvaluated: 0,
     shadowFalseNegatives: 0,
     shadowBrierSum: 0,
+    attributionLog: [],
   };
 }
 
@@ -357,6 +364,11 @@ export function executeOrder(
     metaPassProb?: number;
     buyProb?: number;
     effectiveEntryThreshold?: number;
+    preCzarBuyProb?: number;
+    czarBuyProbDelta?: number;
+    preCzarGate?: number;
+    czarAdmissionEffect?: CzarAdmissionEffect;
+    netEvBps?: number;
     kellyScale?: number;
     czarSizeScale?: number;
     czarMode?: StrategyConfig['czarIntegrationMode'];
@@ -523,6 +535,26 @@ export function executeOrder(
       ...(typeof extraContext?.effectiveEntryThreshold === 'number' &&
       Number.isFinite(extraContext.effectiveEntryThreshold)
         ? { effectiveEntryThreshold: Number(extraContext.effectiveEntryThreshold.toFixed(4)) }
+        : {}),
+      ...(typeof extraContext?.preCzarBuyProb === 'number' &&
+      Number.isFinite(extraContext.preCzarBuyProb)
+        ? { preCzarBuyProb: Number(extraContext.preCzarBuyProb.toFixed(4)) }
+        : {}),
+      ...(typeof extraContext?.czarBuyProbDelta === 'number' &&
+      Number.isFinite(extraContext.czarBuyProbDelta)
+        ? { czarBuyProbDelta: Number(extraContext.czarBuyProbDelta.toFixed(4)) }
+        : {}),
+      ...(typeof extraContext?.preCzarGate === 'number' && Number.isFinite(extraContext.preCzarGate)
+        ? { preCzarGate: Number(extraContext.preCzarGate.toFixed(4)) }
+        : {}),
+      ...(extraContext?.czarAdmissionEffect
+        ? { czarAdmissionEffect: extraContext.czarAdmissionEffect }
+        : {}),
+      ...(typeof extraContext?.netEvBps === 'number' && Number.isFinite(extraContext.netEvBps)
+        ? { netEvBps: Number(extraContext.netEvBps.toFixed(2)) }
+        : {}),
+      ...(typeof extraContext?.kellyScale === 'number' && Number.isFinite(extraContext.kellyScale)
+        ? { kellyScale: Number(extraContext.kellyScale.toFixed(3)) }
         : {}),
       reason,
       ...snapshotCzarFillTelemetry(latest),
@@ -922,6 +954,148 @@ function advanceAndRecordShadowTrades(
   };
 }
 
+/**
+ * Strictly passive intervention-attribution counterfactual tracker.
+ * Logs every entry candidate that clears either the pre-Czar or post-Czar threshold (plus any
+ * Czar/Meta/EV-vetoed candidate) and tracks virtual Triple-Barrier outcomes through exit without
+ * touching strategy weights, meta-weights, CUSUM, sizing, or fills.
+ */
+function advanceAndRecordCzarAttribution(
+  portfolio: PortfolioState,
+  marketBySymbol: Record<SymbolId, Candle[]>,
+  config: StrategyConfig,
+  evaluated: Array<{ symbol: SymbolId; candles: Candle[]; decision: ModelDecision }>,
+  limits: RiskLimits,
+  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>
+): CzarAttributionRecord[] {
+  const updated: CzarAttributionRecord[] = [];
+  const feeDrag = (2 * config.feeBps) / 10000;
+
+  for (const rec of portfolio.attributionLog ?? []) {
+    if (rec.status === 'RESOLVED') {
+      updated.push(rec);
+      continue;
+    }
+    const candles = marketBySymbol[rec.symbol];
+    if (!candles || candles.length === 0) {
+      updated.push(rec);
+      continue;
+    }
+    const latestBar = candles[candles.length - 1];
+    if (latestBar.timestamp === rec.openedAtTimestamp) {
+      updated.push(rec);
+      continue;
+    }
+
+    const nextHeld = rec.barsHeld + 1;
+    const exitFill = latestBar.close * (1 - 2.5 / 10000);
+    const virtualPnlPct = (exitFill - rec.entryPrice) / Math.max(0.01, rec.entryPrice) - feeDrag;
+
+    const hitSl = virtualPnlPct <= -rec.stopLossPct;
+    const hitTp = virtualPnlPct >= rec.takeProfitPct;
+    const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
+    const hitVertical = nextHeld >= Math.max(4, effectiveMaxBars);
+    const hitEod = limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar);
+
+    if (hitSl || hitTp || hitVertical || hitEod) {
+      const exitReason: CzarAttributionRecord['exitReason'] = hitSl
+        ? 'SL'
+        : hitTp
+          ? 'TP'
+          : hitEod
+            ? 'EOD'
+            : 'VERTICAL';
+      updated.push({
+        ...rec,
+        status: 'RESOLVED',
+        barsHeld: nextHeld,
+        exitTimestamp: latestBar.timestamp,
+        exitPrice: Number(exitFill.toFixed(4)),
+        exitReason,
+        virtualNetPnlPct: Number((virtualPnlPct * 100).toFixed(3)),
+        outcomeLabel: virtualPnlPct > 0 ? 1 : 0,
+      });
+    } else {
+      updated.push({ ...rec, barsHeld: nextHeld });
+    }
+  }
+
+  for (const item of evaluated) {
+    const pos = getOrInitPosition(portfolio, item.symbol, item.candles);
+    if (pos.quantity > 0) continue;
+    const latestBar = item.candles[item.candles.length - 1];
+    if (!latestBar.isRegularHours) continue;
+    if (limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar)) continue;
+
+    const attr = item.decision.czarAttribution;
+    if (!attr) continue;
+    const interesting =
+      item.decision.action === 'BUY' ||
+      attr.admissionEffect === 'admitted-by-czar' ||
+      attr.admissionEffect === 'rejected-by-czar-score' ||
+      attr.blockedStage === 'CZAR_HARD_VETO' ||
+      attr.blockedStage === 'META_LABELER' ||
+      attr.blockedStage === 'EV_GATE' ||
+      attr.preCzarBuyProb >= attr.preCzarGate;
+    if (!interesting) continue;
+
+    const alreadyLogged = updated.some(
+      (r) => r.symbol === item.symbol && r.openedAtTimestamp === latestBar.timestamp
+    );
+    if (alreadyLogged) continue;
+
+    const guards = computeAtrScaledRiskGuards(latestBar, config);
+    const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
+    const priceImpact = computeCausalPriceImpactAt(item.candles, item.candles.length - 1);
+    const sectorObs = computeCausalSectorResiduals(
+      item.symbol,
+      item.candles,
+      marketBySymbol,
+      benchmarkBarsBySymbol
+    );
+
+    updated.push({
+      id: `attr-${config.id}-${item.symbol}-${latestBar.timestamp}`,
+      strategyId: config.id,
+      symbol: item.symbol,
+      openedAtTimestamp: latestBar.timestamp,
+      openedAtIndex: latestBar.index,
+      status: 'OPEN',
+      finalAction: item.decision.action,
+      blockedStage: attr.blockedStage,
+      admissionEffect: attr.admissionEffect,
+      preCzarBuyProb: attr.preCzarBuyProb,
+      postCzarBuyProb: attr.postCzarBuyProb,
+      buyProbDelta: attr.buyProbDelta,
+      preCzarGate: attr.preCzarGate,
+      postCzarGate: attr.postCzarGate,
+      gateShift: attr.gateShift,
+      czarScoreDelta: attr.scoreDelta,
+      czarSizeScale: attr.sizeScale,
+      metaPassProb: item.decision.metaPassProb,
+      netEvBps: item.decision.netEvBps,
+      kellyScale: item.decision.kellyScale,
+      czarFactor: latestBar.czarFactor,
+      czarYield: latestBar.czarYield,
+      czarElasticState: latestBar.czarElasticState,
+      czarVolZ: latestBar.czarVolZ,
+      obsRangeImpactZ: priceImpact.obsRangeImpactZ,
+      obsReturnImpactZ: priceImpact.obsReturnImpactZ,
+      obsSectorBench: sectorObs.obsSectorBench,
+      obsSectorRes4Bps: sectorObs.obsSectorRes4Bps,
+      entryPrice: Number((latestBar.close * (1 + 2.5 / 10000)).toFixed(4)),
+      stopLossPct: guards.stopLossPct,
+      takeProfitPct: guards.takeProfitPct,
+      maxHoldingBars: Math.max(4, effectiveMaxBars),
+      barsHeld: 0,
+    });
+  }
+
+  const openRecs = updated.filter((r) => r.status === 'OPEN');
+  const resolvedRecs = updated.filter((r) => r.status === 'RESOLVED').slice(-240);
+  return [...resolvedRecs, ...openRecs];
+}
+
 export function flattenPortfolioPositions(
   portfolio: PortfolioState,
   marketBySymbol: Record<SymbolId, Candle[]>,
@@ -961,6 +1135,7 @@ export function stepAISignals(
   limits: RiskLimits = DEFAULT_RISK_LIMITS,
   options?: {
     entriesEnabled?: boolean;
+    recordAttributionLog?: boolean;
     allocatorSizeScale?: number;
     deskExposures?: {
       totalInvestedRatio: number;
@@ -1073,6 +1248,19 @@ export function stepAISignals(
       evaluated,
       limits
     );
+    if (options?.recordAttributionLog !== false) {
+      nextPortfolio = {
+        ...nextPortfolio,
+        attributionLog: advanceAndRecordCzarAttribution(
+          nextPortfolio,
+          marketBySymbol,
+          config,
+          evaluated,
+          limits,
+          options?.benchmarkBarsBySymbol
+        ),
+      };
+    }
   }
 
   if (autoExecute) {
@@ -1137,6 +1325,11 @@ export function stepAISignals(
             metaPassProb: item.decision.metaPassProb,
             buyProb: item.decision.buyProb,
             effectiveEntryThreshold: item.decision.effectiveEntryThreshold,
+            preCzarBuyProb: item.decision.czarAttribution?.preCzarBuyProb,
+            czarBuyProbDelta: item.decision.czarAttribution?.buyProbDelta,
+            preCzarGate: item.decision.czarAttribution?.preCzarGate,
+            czarAdmissionEffect: item.decision.czarAttribution?.admissionEffect,
+            netEvBps: item.decision.netEvBps,
             kellyScale: item.decision.kellyScale,
             czarSizeScale: item.decision.czarSizeScale,
             czarMode: item.decision.czarAdvisory?.mode,
@@ -1884,7 +2077,9 @@ export function runPortfolioWalkForward(
       // Disable live wall-clock bar-staleness checks during offline historical replay
       const replayLimits: RiskLimits =
         limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
-      const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits);
+      const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits, {
+        recordAttributionLog: false,
+      });
       portfolio = inOos
         ? {
             ...stepped.portfolio,

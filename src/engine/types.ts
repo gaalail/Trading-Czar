@@ -251,6 +251,74 @@ export interface FeatureContribution {
   contribution: number;
 }
 
+export type CzarBlockedStage =
+  | 'NONE'
+  | 'OPEN_STABILIZATION'
+  | 'CONFIDENCE_GATE'
+  | 'META_LABELER'
+  | 'CZAR_HARD_VETO'
+  | 'EV_GATE';
+
+export type CzarAdmissionEffect =
+  | 'admitted-by-czar'
+  | 'rejected-by-czar-score'
+  | 'pass-unchanged'
+  | 'fail-unchanged';
+
+export interface CzarAttributionSnapshot {
+  preCzarBuyProb: number;
+  postCzarBuyProb: number;
+  buyProbDelta: number;
+  preCzarGate: number;
+  postCzarGate: number;
+  gateShift: number;
+  scoreDelta: number;
+  sizeScale: number;
+  admissionEffect: CzarAdmissionEffect;
+  blockedStage: CzarBlockedStage;
+}
+
+export interface CzarAttributionRecord {
+  id: string;
+  strategyId: StrategyId;
+  symbol: SymbolId;
+  openedAtTimestamp: string;
+  openedAtIndex: number;
+  status: 'OPEN' | 'RESOLVED';
+  finalAction: SignalAction;
+  blockedStage: CzarBlockedStage;
+  admissionEffect: CzarAdmissionEffect;
+  preCzarBuyProb: number;
+  postCzarBuyProb: number;
+  buyProbDelta: number;
+  preCzarGate: number;
+  postCzarGate: number;
+  gateShift: number;
+  czarScoreDelta: number;
+  czarSizeScale: number;
+  metaPassProb?: number;
+  netEvBps?: number;
+  kellyScale?: number;
+  czarFactor?: number;
+  czarYield?: number;
+  czarElasticState?: CzarElasticState;
+  czarVolZ?: number;
+  obsRangeImpactZ?: number;
+  obsReturnImpactZ?: number;
+  obsSectorBench?: string;
+  obsSectorRes4Bps?: number;
+  entryPrice: number;
+  stopLossPct: number;
+  takeProfitPct: number;
+  maxHoldingBars: number;
+  barsHeld: number;
+  exitTimestamp?: string;
+  exitPrice?: number;
+  exitReason?: 'TP' | 'SL' | 'VERTICAL' | 'EOD';
+  virtualNetPnlPct?: number;
+  outcomeLabel?: 0 | 1;
+}
+
 export interface ModelDecision {
   symbol: string;
   candleIndex: number;
@@ -271,6 +339,8 @@ export interface ModelDecision {
   netEvBps?: number;
   /** Czar Factor 2.1 evaluation (active when strategy czarIntegrationMode === 'active', read-only otherwise). */
   czarAdvisory?: CzarAdvisoryAssessment;
+  /** Strictly passive intervention attribution snapshot comparing pre-Czar vs post-Czar/Meta/EV evaluation. */
+  czarAttribution?: CzarAttributionSnapshot;
 }
 
 export interface EntryFeatureSnapshot {
@@ -360,6 +430,12 @@ export interface TradeFill {
   buyProb?: number;
   metaPassProb?: number;
   effectiveEntryThreshold?: number;
+  preCzarBuyProb?: number;
+  czarBuyProbDelta?: number;
+  preCzarGate?: number;
+  czarAdmissionEffect?: CzarAdmissionEffect;
+  netEvBps?: number;
+  kellyScale?: number;
   reason: string;
   rawVolume?: number;
   czarFactor?: number;
@@ -404,6 +480,12 @@ export interface TradeFill {
   obsClv?: number;
   obsUpperWickPct?: number;
   obsLowerWickPct?: number;
+  obsClockAdjDollarVol?: number;
+  obsReturnImpactBps?: number;
+  obsRangeImpactBps?: number;
+  obsReturnImpactZ?: number;
+  obsRangeImpactZ?: number;
+  obsImpactNormTier?: CzarVolNormTier;
 }
 
 export interface RiskLimits {
@@ -471,6 +553,8 @@ export interface PortfolioState {
   shadowEvaluated?: number;
   shadowFalseNegatives?: number;
   shadowBrierSum?: number;
+  /** Strictly passive candidate & veto intervention attribution log (never adapts weights or alters signals). */
+  attributionLog?: CzarAttributionRecord[];
 }
 
 export interface LiveDeskServerState {

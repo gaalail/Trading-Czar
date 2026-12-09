@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
-import type { StrategyId, TradeFill } from '../engine/types';
+import type { CzarAttributionRecord, StrategyId, TradeFill } from '../engine/types';
 import { downloadTextFile } from '../lib/download';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
@@ -12,10 +12,17 @@ interface SleeveTradeBundle {
   trades: TradeFill[];
 }
 
+interface SleeveAttributionBundle {
+  strategyId: StrategyId;
+  strategyName: string;
+  records: CzarAttributionRecord[];
+}
+
 interface TradeLedgerViewProps {
   trades: TradeFill[];
   activeStrategyId?: StrategyId;
   allSleeveTrades?: SleeveTradeBundle[];
+  allSleeveAttribution?: SleeveAttributionBundle[];
   onStepMarket: () => void;
 }
 
@@ -23,6 +30,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
   trades,
   activeStrategyId,
   allSleeveTrades,
+  allSleeveAttribution,
   onStepMarket,
 }) => {
   const [query, setQuery] = useState('');
@@ -51,6 +59,14 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
     [allSleeveTrades]
   );
 
+  const totalAttributionRecords = useMemo(
+    () =>
+      allSleeveAttribution
+        ? allSleeveAttribution.reduce((acc, s) => acc + s.records.length, 0)
+        : 0,
+    [allSleeveAttribution]
+  );
+
   const buildLedgerCsv = (items: Array<{ sleeve: string; fill: TradeFill }>): string => {
     const header = [
       'Sleeve',
@@ -73,6 +89,12 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       'BuyProb',
       'MetaPassProb',
       'EntryGate',
+      'PreCzarBuyProb',
+      'CzarBuyProbDelta',
+      'PreCzarGate',
+      'CzarGateEffect',
+      'NetEvBps',
+      'KellyScale',
       'RawVolume',
       'VolNormTier',
       'CzarFactorDisplay',
@@ -115,6 +137,12 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       'Obs_CLV',
       'Obs_UpperWickPct',
       'Obs_LowerWickPct',
+      'Obs_ClockAdjDollarVol',
+      'Obs_ReturnImpact_bps',
+      'Obs_RangeImpact_bps',
+      'Obs_ReturnImpactZ',
+      'Obs_RangeImpactZ',
+      'Obs_ImpactNormTier',
       'Rationale',
     ];
     const fmt = (v: number | undefined, decimals = 3) =>
@@ -142,6 +170,12 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       fmtPct(t.buyProb, 1),
       fmtPct(t.metaPassProb, 1),
       fmtPct(t.effectiveEntryThreshold, 1),
+      fmtPct(t.preCzarBuyProb, 1),
+      fmtPct(t.czarBuyProbDelta, 2),
+      fmtPct(t.preCzarGate, 1),
+      t.czarAdmissionEffect ?? '',
+      fmt(t.netEvBps, 2),
+      fmt(t.kellyScale, 3),
       typeof t.rawVolume === 'number' && Number.isFinite(t.rawVolume) ? Math.round(t.rawVolume) : '',
       t.czarVolNormTier ?? '',
       fmt(t.czarFactor, 3),
@@ -186,6 +220,12 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       fmt(t.obsClv, 4),
       fmt(t.obsUpperWickPct, 4),
       fmt(t.obsLowerWickPct, 4),
+      fmt(t.obsClockAdjDollarVol, 3),
+      fmt(t.obsReturnImpactBps, 3),
+      fmt(t.obsRangeImpactBps, 3),
+      fmt(t.obsReturnImpactZ, 3),
+      fmt(t.obsRangeImpactZ, 3),
+      t.obsImpactNormTier ?? '',
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
     return [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -208,6 +248,97 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       .sort((a, b) => b.fill.timestamp.localeCompare(a.fill.timestamp));
     const csv = buildLedgerCsv(combined);
     downloadTextFile('trading-czar-all-sleeves-ledger.csv', csv, 'text/csv;charset=utf-8;');
+  };
+
+  const handleExportAttributionCsv = () => {
+    if (!allSleeveAttribution) return;
+    const header = [
+      'Sleeve',
+      'ID',
+      'OpenedAt',
+      'Symbol',
+      'Status',
+      'FinalAction',
+      'BlockedStage',
+      'CzarGateEffect',
+      'PreCzarBuyProb',
+      'PostCzarBuyProb',
+      'BuyProbDelta',
+      'PreCzarGate',
+      'PostCzarGate',
+      'GateShift',
+      'CzarScoreDelta',
+      'CzarSizeScale',
+      'MetaPassProb',
+      'NetEvBps',
+      'KellyScale',
+      'CzarFactor',
+      'CzarYield_Y',
+      'CzarElasticState',
+      'CzarVolZ',
+      'Obs_RangeImpactZ',
+      'Obs_ReturnImpactZ',
+      'Obs_SectorBench',
+      'Obs_SectorRes4_bps',
+      'EntryPrice',
+      'StopLossPct',
+      'TakeProfitPct',
+      'MaxHoldingBars',
+      'BarsHeld',
+      'ExitTimestamp',
+      'ExitPrice',
+      'ExitReason',
+      'VirtualNetPnlPct',
+      'OutcomeLabel',
+    ];
+    const fmt = (v: number | undefined, d = 3) =>
+      typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
+    const fmtPct = (v: number | undefined, d = 1) =>
+      typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(d)}%` : '';
+    const combined = allSleeveAttribution
+      .flatMap((bundle) => bundle.records)
+      .sort((a, b) => b.openedAtTimestamp.localeCompare(a.openedAtTimestamp));
+    const rows = combined.map((r) => [
+      r.strategyId,
+      r.id,
+      r.openedAtTimestamp,
+      r.symbol,
+      r.status,
+      r.finalAction,
+      r.blockedStage,
+      r.admissionEffect,
+      fmtPct(r.preCzarBuyProb, 1),
+      fmtPct(r.postCzarBuyProb, 1),
+      fmtPct(r.buyProbDelta, 2),
+      fmtPct(r.preCzarGate, 1),
+      fmtPct(r.postCzarGate, 1),
+      fmtPct(r.gateShift, 2),
+      fmt(r.czarScoreDelta, 3),
+      fmt(r.czarSizeScale, 3),
+      fmtPct(r.metaPassProb, 1),
+      fmt(r.netEvBps, 2),
+      fmt(r.kellyScale, 3),
+      fmt(r.czarFactor, 3),
+      fmt(r.czarYield, 4),
+      r.czarElasticState ?? '',
+      fmt(r.czarVolZ, 3),
+      fmt(r.obsRangeImpactZ, 3),
+      fmt(r.obsReturnImpactZ, 3),
+      r.obsSectorBench ?? '',
+      fmt(r.obsSectorRes4Bps, 2),
+      r.entryPrice.toFixed(4),
+      fmtPct(r.stopLossPct, 2),
+      fmtPct(r.takeProfitPct, 2),
+      r.maxHoldingBars,
+      r.barsHeld,
+      r.exitTimestamp ?? '',
+      fmt(r.exitPrice, 4),
+      r.exitReason ?? '',
+      fmt(r.virtualNetPnlPct, 3),
+      r.outcomeLabel !== undefined ? r.outcomeLabel : '',
+    ]);
+    const csv = [header.join(','), ...rows.map((row) => row.join(','))].join('\n');
+    downloadTextFile('trading-czar-gate-attribution.csv', csv, 'text/csv;charset=utf-8;');
   };
 
   return (
@@ -273,6 +404,17 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
             >
               <Download className="w-3.5 h-3.5" />
               All Sleeves ({totalAllSleeveFills})
+            </Button>
+          )}
+          {allSleeveAttribution && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportAttributionCsv}
+              disabled={totalAttributionRecords === 0}
+            >
+              <Download className="w-3.5 h-3.5" />
+              Gate Attribution ({totalAttributionRecords})
             </Button>
           )}
         </div>

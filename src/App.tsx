@@ -2778,6 +2778,11 @@ export function App() {
                 strategyName: s.name,
                 trades: workspace.sleeves[s.id]?.trades ?? [],
               }))}
+              allSleeveAttribution={STRATEGY_LIST.map((s) => ({
+                strategyId: s.id,
+                strategyName: s.name,
+                records: workspace.sleeves[s.id]?.attributionLog ?? [],
+              }))}
               onStepMarket={advanceMarketBar}
             />
           )}

@@ -3,6 +3,9 @@ import type { MarketBreadthSnapshot } from './intelligence/breadth';
 import { evaluateCzarAdvisory } from './intelligence/czarHook';
 import type {
   Candle,
+  CzarAdmissionEffect,
+  CzarAttributionSnapshot,
+  CzarBlockedStage,
   EntryFeatureSnapshot,
   FeatureContribution,
   MetaLabelWeights,
@@ -842,6 +845,14 @@ export function evaluateModel(
     isTrendingEnsemble,
   });
 
+  // Snapshot pre-Czar probability & entry gate strictly for passive attribution logging
+  const preCzarScore = rawScore;
+  const preCzarGate = Math.max(
+    0.52,
+    Math.min(0.85, config.confidenceThreshold + entryThresholdShift)
+  );
+  const preCzarBuyProb = sigmoid(preCzarScore * 0.78);
+
   // Apply bounded Czar Factor 2.1 elastic-strain / yield-fracture scoring on entries only
   if (czarPreEval.applied && !hasOpenPosition) {
     rawScore += czarPreEval.shadowScoreDelta;
@@ -862,6 +873,18 @@ export function evaluateModel(
   // Dampen collinear momentum/reversion feature overlap before sigmoid calibration
   const buyProb = sigmoid(rawScore * 0.78);
   const sellProb = 1 - buyProb;
+
+  const prePassedGate = preCzarBuyProb >= preCzarGate;
+  const postPassedGate = buyProb >= effectiveEntryThreshold;
+  const czarAdmissionEffect: CzarAdmissionEffect =
+    !prePassedGate && postPassedGate
+      ? 'admitted-by-czar'
+      : prePassedGate && !postPassedGate
+        ? 'rejected-by-czar-score'
+        : prePassedGate && postPassedGate
+          ? 'pass-unchanged'
+          : 'fail-unchanged';
+  let blockedStage: CzarBlockedStage = postPassedGate ? 'NONE' : 'CONFIDENCE_GATE';
 
   let action: SignalAction = 'HOLD';
   let confidence = Math.max(buyProb, sellProb);
@@ -894,6 +917,7 @@ export function evaluateModel(
   if (buyProb >= effectiveEntryThreshold && !hasOpenPosition) {
     if (isOpeningGapBar) {
       action = 'HOLD';
+      blockedStage = 'OPEN_STABILIZATION';
       confidence = 0.5;
       contributions.push({
         label: 'Open Stabilization',
@@ -923,6 +947,7 @@ export function evaluateModel(
         if (metaPassProb < effMetaThreshold) {
           action = 'HOLD';
           metaVetoed = true;
+          blockedStage = 'META_LABELER';
           confidence = metaPassProb;
           contributions.push({
             label: 'Triple-Barrier Meta',
@@ -944,6 +969,7 @@ export function evaluateModel(
       if (action === 'BUY' && czarPreEval.applied && czarPreEval.vetoReason) {
         action = 'HOLD';
         czarVetoed = true;
+        blockedStage = 'CZAR_HARD_VETO';
         confidence = clampValue(buyProb * 0.78, 0.5, 0.6);
         contributions.push({
           label: 'Czar Fracture/Stall Gate',
@@ -975,6 +1001,7 @@ export function evaluateModel(
 
         if (evKelly.netEvBps < evKelly.evFloorBps) {
           action = 'HOLD';
+          blockedStage = 'EV_GATE';
           confidence = clampValue(buyProb * 0.82, 0.5, 0.61);
           rationale = `Session-Horizon EV Gate blocked BUY (Net EV ${evKelly.netEvBps >= 0 ? '+' : ''}${evKelly.netEvBps.toFixed(1)} bps < +${evKelly.evFloorBps.toFixed(1)} bps cost floor; ${evKelly.remainingSessionBars}b to EOD).`;
         }
@@ -1024,6 +1051,21 @@ export function evaluateModel(
     { isTrendingEnsemble }
   );
 
+  const czarAttribution: CzarAttributionSnapshot | undefined = !hasOpenPosition
+    ? {
+        preCzarBuyProb: Number(preCzarBuyProb.toFixed(4)),
+        postCzarBuyProb: Number(buyProb.toFixed(4)),
+        buyProbDelta: Number((buyProb - preCzarBuyProb).toFixed(4)),
+        preCzarGate: Number(preCzarGate.toFixed(4)),
+        postCzarGate: Number(effectiveEntryThreshold.toFixed(4)),
+        gateShift: Number((effectiveEntryThreshold - preCzarGate).toFixed(4)),
+        scoreDelta: czarPreEval.applied ? czarPreEval.shadowScoreDelta : 0,
+        sizeScale: czarSizeScale ?? 1,
+        admissionEffect: czarAdmissionEffect,
+        blockedStage,
+      }
+    : undefined;
+
   return {
     symbol,
     candleIndex: current.index,
@@ -1042,6 +1084,7 @@ export function evaluateModel(
     czarSizeScale,
     netEvBps,
     czarAdvisory,
+    czarAttribution,
   };
 }
 

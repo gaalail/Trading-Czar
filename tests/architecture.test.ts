@@ -47,6 +47,8 @@ import {
 } from '../src/engine/intelligence/indicators';
 import {
   computeAbsorptionPrimitivesAt,
+  computeCausalPriceImpactAt,
+  computeCausalPriceImpactSeries,
   computeCausalSectorResiduals,
   computeCrossSectionalResidualDispersion,
 } from '../src/engine/intelligence/observationalTelemetry';
@@ -2611,6 +2613,225 @@ describe('Layer Separation & Research Integrity', () => {
     expect(Math.abs(midDay.obsSectorRes1Bps ?? 99)).toBeLessThan(0.1);
     expect(Math.abs(midDay.obsSectorRes4Bps ?? 99)).toBeLessThan(0.2);
     expect(Math.abs(midDay.obsSectorRes16Bps ?? 99)).toBeLessThan(0.5);
+  });
+
+  it('Computes causal realized price impact per clock-adjusted dollar volume (distinguishing Stock A absorption vs Stock B fragility)', () => {
+    const times = ['09:30', '09:45', '10:00', '10:15', '10:30', '10:45', '11:00', '11:15'];
+    const baseEpoch = Date.UTC(2026, 11, 7, 14, 30, 0);
+    const baseBars: Array<{
+      index: number;
+      timestamp: string;
+      barEpochMs: number;
+      isRegularHours: boolean;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }> = [];
+
+    for (let i = 0; i < 16; i++) {
+      const tm = times[i % times.length];
+      const dayOffset = Math.floor(i / times.length);
+      const dayLabel = dayOffset === 0 ? '12-07' : '12-08';
+      const epoch = baseEpoch + dayOffset * 24 * 60 * 60_000 + (i % times.length) * 15 * 60_000;
+      const prevClose = i > 0 ? baseBars[i - 1].close : 100;
+      const move = (i % 2 === 0 ? 1 : -1) * 0.0025;
+      const open = prevClose;
+      const close = Number((prevClose * (1 + move)).toFixed(4));
+      const high = Number((Math.max(open, close) * 1.002).toFixed(4));
+      const low = Number((Math.min(open, close) * 0.998).toFixed(4));
+      baseBars.push({
+        index: i,
+        timestamp: `${dayLabel} ${tm}`,
+        barEpochMs: epoch,
+        isRegularHours: true,
+        open,
+        high,
+        low,
+        close,
+        volume: 10_000,
+      });
+    }
+
+    const lastBase = baseBars[baseBars.length - 1];
+    const nextEpoch = baseEpoch + 24 * 60 * 60_000 + times.length * 15 * 60_000;
+    // Stock A: 2.5x clock-adjusted dollar volume, tiny displacement (quiet absorption)
+    const stockABars = [
+      ...baseBars,
+      {
+        index: baseBars.length,
+        timestamp: '12-08 11:30',
+        barEpochMs: nextEpoch,
+        isRegularHours: true,
+        open: lastBase.close,
+        high: Number((lastBase.close * 1.0005).toFixed(4)),
+        low: Number((lastBase.close * 0.9996).toFixed(4)),
+        close: Number((lastBase.close * 1.0002).toFixed(4)),
+        volume: 25_000,
+      },
+    ];
+    // Stock B: identical 2.5x clock-adjusted dollar volume, wide expansion & displacement (fragility)
+    const stockBBars = [
+      ...baseBars,
+      {
+        index: baseBars.length,
+        timestamp: '12-08 11:30',
+        barEpochMs: nextEpoch,
+        isRegularHours: true,
+        open: lastBase.close,
+        high: Number((lastBase.close * 1.011).toFixed(4)),
+        low: Number((lastBase.close * 0.999).toFixed(4)),
+        close: Number((lastBase.close * 1.009).toFixed(4)),
+        volume: 25_000,
+      },
+    ];
+
+    const seriesA = computeCausalPriceImpactSeries(stockABars);
+    const seriesB = computeCausalPriceImpactSeries(stockBBars);
+    const snapA = seriesA[stockABars.length - 1];
+    const snapB = seriesB[stockBBars.length - 1];
+
+    expect(snapA.obsClockAdjDollarVol).toBeCloseTo(2.5, 1);
+    expect(snapB.obsClockAdjDollarVol).toBeCloseTo(2.5, 1);
+    expect(snapA.obsRangeImpactBps!).toBeLessThan(snapB.obsRangeImpactBps!);
+    expect(snapA.obsReturnImpactBps!).toBeLessThan(snapB.obsReturnImpactBps!);
+    expect(snapA.obsRangeImpactZ!).toBeLessThan(0);
+    expect(snapB.obsRangeImpactZ!).toBeGreaterThan(snapA.obsRangeImpactZ!);
+    expect(snapB.obsReturnImpactZ!).toBeGreaterThan(snapA.obsReturnImpactZ!);
+
+    // Strict causality: prefix slicing matches full-series bar-for-bar
+    for (let k = 0; k < stockABars.length; k++) {
+      expect(computeCausalPriceImpactAt(stockABars.slice(0, k + 1), k)).toEqual(seriesA[k]);
+    }
+    // Opening bar of day 2 excludes overnight return from obsReturnImpactBps
+    const day2OpenIdx = stockABars.findIndex((b) => b.timestamp === '12-08 09:30');
+    expect(seriesA[day2OpenIdx].obsReturnImpactBps).toBeUndefined();
+    expect(seriesA[day2OpenIdx].obsRangeImpactBps).toBeTypeOf('number');
+
+    // Zero-volume safety: produces defined empty telemetry with zero NaNs
+    const zeroVolBars = [
+      ...baseBars,
+      {
+        index: baseBars.length,
+        timestamp: '12-08 11:30',
+        barEpochMs: nextEpoch,
+        isRegularHours: true,
+        open: lastBase.close,
+        high: lastBase.close,
+        low: lastBase.close,
+        close: lastBase.close,
+        volume: 0,
+      },
+    ];
+    const snapZero = computeCausalPriceImpactAt(zeroVolBars, zeroVolBars.length - 1);
+    expect(snapZero.obsClockAdjDollarVol).toBeUndefined();
+    expect(snapZero.obsRangeImpactZ).toBeUndefined();
+
+    // CSV header check: new Obs_*Impact* columns included and trailing FwdRet preserved
+    const enriched = enrichMarketIntelligence(stockABars);
+    const csvLines = buildCzarBarsCsv('AAPL', enriched).split('\n');
+    expect(csvLines[0]).toContain(
+      'Obs_ClockAdjDollarVol,Obs_ReturnImpact_bps,Obs_RangeImpact_bps,Obs_ReturnImpactZ,Obs_RangeImpactZ,Obs_ImpactNormTier'
+    );
+    expect(csvLines[0].endsWith('FwdRet1_bps,FwdRet2_bps,FwdRet4_bps,FwdRet8_bps')).toBe(true);
+  });
+
+  it('Records strictly passive Czar intervention attribution & blocked counterfactual outcomes without changing trading state', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 60, 8181);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const baseTail = enriched[enriched.length - 1];
+
+    // Construct a dip-fracture candidate that scores high on mean-reversion primary perceptron but gets CZAR_HARD_VETO
+    const fractureTail: Candle = {
+      ...baseTail,
+      isRegularHours: true,
+      timestamp: '12-08 13:15',
+      regime: 'Mean Reverting',
+      sessionWindow: 'Midday Chop',
+      zScore20: -2.2,
+      rsi14: 24,
+      macdHist: 0.05,
+      ema9: baseTail.close * 0.999,
+      ema21: baseTail.close * 0.998,
+      adx14: 18,
+      er5: 0.72,
+      er20: 0.65,
+      atrPct20Norm: 0.95,
+      czarFactor: -2.1,
+      czarPriceZ: -3.2,
+      czarYield: 0.35,
+      czarElasticState: 'dip-fracture',
+      czarVolZ: 1.4,
+      volume: 80_000,
+    };
+    const series = [...enriched.slice(0, -1), fractureTail];
+    const cfg = {
+      ...STRATEGIES['mean-reversion'],
+      czarIntegrationMode: 'active' as const,
+      useCzarFactor: true,
+      useTimeOfDayFilter: false,
+      useBreadthFilter: false,
+    };
+
+    const decision = evaluateModel('NVDA', series, cfg, DEFAULT_WEIGHTS, false, 0, undefined, undefined, {
+      metaWeights: DEFAULT_META_WEIGHTS,
+      flattenBeforeClose: false,
+    });
+    expect(decision.czarAttribution).toBeDefined();
+    expect(decision.czarAttribution!.scoreDelta).toBeLessThan(0);
+    expect(decision.czarAttribution!.buyProbDelta).toBeLessThanOrEqual(0);
+    expect(['CZAR_HARD_VETO', 'CONFIDENCE_GATE', 'META_LABELER', 'EV_GATE']).toContain(
+      decision.czarAttribution!.blockedStage
+    );
+
+    const pfBefore = createInitialPortfolio(cfg.id, 100_000, { NVDA: series });
+    const weightsBefore = { ...pfBefore.weights };
+    const metaWeightsBefore = { ...pfBefore.metaWeights };
+
+    // Disable meta-labeling and raise confidence floor low enough that Czar hard veto explicitly catches it
+    const vetoCfg = { ...cfg, useMetaLabeling: false, confidenceThreshold: 0.52 };
+    const stepped1 = stepAISignals(
+      pfBefore,
+      { NVDA: series },
+      vetoCfg,
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false },
+      { entriesEnabled: true }
+    );
+    expect(stepped1.decisions.NVDA.action).toBe('HOLD');
+    expect(stepped1.decisions.NVDA.czarAttribution?.blockedStage).toBe('CZAR_HARD_VETO');
+    expect(stepped1.portfolio.attributionLog?.length).toBe(1);
+    const openRec = stepped1.portfolio.attributionLog![0];
+    expect(openRec.status).toBe('OPEN');
+    expect(openRec.blockedStage).toBe('CZAR_HARD_VETO');
+    expect(openRec.finalAction).toBe('HOLD');
+
+    // Step forward enough to hit virtual TP without altering live cash, positions, or online weights
+    const tpClose = Number((openRec.entryPrice * (1 + openRec.takeProfitPct + 0.01)).toFixed(4));
+    const nextBar: Candle = {
+      ...fractureTail,
+      index: fractureTail.index + 1,
+      timestamp: '12-08 13:30',
+      close: tpClose,
+      high: tpClose,
+      low: fractureTail.close,
+    };
+    const stepped2 = stepAISignals(
+      stepped1.portfolio,
+      { NVDA: [...series, nextBar] },
+      vetoCfg,
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false },
+      { entriesEnabled: true }
+    );
+    const resolved = stepped2.portfolio.attributionLog!.find((r) => r.id === openRec.id);
+    expect(resolved?.status).toBe('RESOLVED');
+    expect(resolved?.exitReason).toBe('TP');
+    expect(resolved?.outcomeLabel).toBe(1);
+    expect(stepped2.portfolio.cash).toBe(pfBefore.cash);
+    expect(stepped2.portfolio.weights).toEqual(weightsBefore);
+    expect(stepped2.portfolio.metaWeights).toEqual(metaWeightsBefore);
   });
 });
 
