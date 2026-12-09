@@ -2772,6 +2772,12 @@ export function App() {
           {activeTab === 'ledger' && (
             <TradeLedgerView
               trades={activePortfolio.trades}
+              activeStrategyId={activeStrategyId}
+              allSleeveTrades={STRATEGY_LIST.map((s) => ({
+                strategyId: s.id,
+                strategyName: s.name,
+                trades: workspace.sleeves[s.id]?.trades ?? [],
+              }))}
               onStepMarket={advanceMarketBar}
             />
           )}

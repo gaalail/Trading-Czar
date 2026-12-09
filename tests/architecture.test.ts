@@ -537,7 +537,8 @@ describe('Layer Separation & Research Integrity', () => {
     portfolio.positions.NVDA = {
       ...portfolio.positions.NVDA,
       quantity: 15,
-      avgEntryPrice: openedBar.close,
+      // Flat entry price so the vertical time barrier fires instead of hard stop-loss/take-profit
+      avgEntryPrice: slidingWindow[slidingWindow.length - 1].close,
       marketPrice: slidingWindow[slidingWindow.length - 1].close,
       openedAtIndex: 39, // Same as latestBar.index in sliding window
       openedAtTimestamp: openedBar.timestamp, // 29 bars ago inside slidingWindow
@@ -2493,6 +2494,123 @@ describe('Layer Separation & Research Integrity', () => {
       }
     }
     expect(sawSmhFill).toBe(true);
+  });
+
+  it('Refreshes live mark-to-market before exit evaluation, excludes overnight gaps from Obs_SectorBeta, and matches round-trip RealizedPnL to net cash', () => {
+    // 1. Live stepAISignals refreshes stale pos.unrealizedPnlPct before evaluating exit guards (MSFT +1.22% vs +1.63% parity fix)
+    const { rawCandles } = generateRawSeries('MSFT', 60, 7272);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const tail = enriched[enriched.length - 1];
+    const entryPx = 468.0;
+    const surgedClose = Number((entryPx * 1.0165).toFixed(2)); // +1.65% on current bar
+    const surgedTail: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-08 14:15',
+      close: surgedClose,
+      high: surgedClose * 1.002,
+      low: surgedClose * 0.994,
+      zScore20: 1.95,
+      rsi14: 75,
+      atr14: entryPx * 0.006, // takeProfitPct ~1.8%, midpoint 55% ~0.99%
+      volume: 40000,
+    };
+    const msftSeries = [...enriched.slice(0, -1), surgedTail];
+    const pf = createInitialPortfolio('neural-perceptron', 100000, { MSFT: msftSeries });
+    const openedBar = enriched[enriched.length - 4];
+    pf.positions.MSFT = {
+      symbol: 'MSFT',
+      quantity: 50,
+      avgEntryPrice: entryPx,
+      marketPrice: entryPx * 1.012, // stale 14:00 close (+1.20%)
+      openedAtIndex: openedBar.index,
+      openedAtTimestamp: openedBar.timestamp, // 3 bars held (well under vertical horizon)
+      highWaterPrice: entryPx * 1.012,
+      unrealizedPnl: (entryPx * 1.012 - entryPx) * 50,
+      unrealizedPnlPct: 0.012, // stale!
+      entryFeesPaid: 2.34,
+    };
+    pf.cash = Number((100000 - entryPx * 50 - 2.34).toFixed(2));
+
+    const stepped = stepAISignals(
+      pf,
+      { MSFT: msftSeries },
+      STRATEGIES['neural-perceptron'],
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false, maxBarVolumePct: 0.5 },
+      { entriesEnabled: false }
+    );
+    expect(stepped.decisions.MSFT.action).toBe('SELL');
+    expect(stepped.decisions.MSFT.rationale).toContain('+1.65%');
+    expect(stepped.decisions.MSFT.rationale).not.toContain('+1.20%');
+
+    // 2. Round-trip RealizedPnL includes both entry fee and exit fee without double-charging cash
+    const exitFill = stepped.portfolio.trades[0];
+    expect(exitFill.side).toBe('SELL');
+    expect(exitFill.strategyId).toBe('neural-perceptron');
+    expect(exitFill.entryFee).toBe(2.34);
+    expect(exitFill.entryPrice).toBe(entryPx);
+    expect(exitFill.entryTimestamp).toBe(openedBar.timestamp);
+    expect(exitFill.barsHeld).toBe(3);
+    expect(stepped.portfolio.realizedPnl).toBeCloseTo(stepped.portfolio.cash - 100000, 2);
+
+    // 3. Obs_SectorBeta ignores opposite-direction overnight gaps and sparse after-hours bars,
+    //    and 09:30 opening bar does not reuse yesterday's 15:45 1-bar residual.
+    const day1Times = [
+      '09:30', '09:45', '10:00', '10:15', '10:30', '10:45',
+      '11:00', '11:15', '11:30', '11:45', '12:00', '12:15',
+    ];
+    const day2Times = [
+      '09:30', '09:45', '10:00', '10:15', '10:30', '10:45',
+    ];
+    const xlkBars: Array<{
+      index: number; timestamp: string; barEpochMs: number; isRegularHours: boolean;
+      open: number; high: number; low: number; close: number; volume: number;
+    }> = [];
+    const aaplBars: typeof xlkBars = [];
+    let xlkPx = 200;
+    let aaplPx = 250;
+    const moves1 = [0.002, -0.0015, 0.003, -0.002, 0.0025, -0.001, 0.0018, -0.0022, 0.0032, -0.0014, 0.0021];
+    const d1Start = Date.UTC(2026, 11, 7, 14, 30, 0);
+    day1Times.forEach((tm, i) => {
+      if (i > 0) {
+        xlkPx *= 1 + moves1[i - 1];
+        aaplPx *= 1 + moves1[i - 1]; // exact beta = 1.0 intraday!
+      }
+      xlkBars.push({ index: i, timestamp: `12-07 ${tm}`, barEpochMs: d1Start + i * 15 * 60_000, isRegularHours: true, open: xlkPx, high: xlkPx, low: xlkPx, close: xlkPx, volume: 10000 });
+      aaplBars.push({ index: i, timestamp: `12-07 ${tm}`, barEpochMs: d1Start + i * 15 * 60_000, isRegularHours: true, open: aaplPx, high: aaplPx, low: aaplPx, close: aaplPx, volume: 10000 });
+    });
+    // Inject wild opposite-direction after-hours bar + huge opposite overnight gap
+    const ahEpoch = Date.UTC(2026, 11, 7, 22, 0, 0);
+    xlkBars.push({ index: xlkBars.length, timestamp: '12-07 17:00', barEpochMs: ahEpoch, isRegularHours: false, open: xlkPx, high: xlkPx, low: xlkPx, close: xlkPx * 0.96, volume: 200 });
+    aaplBars.push({ index: aaplBars.length, timestamp: '12-07 17:00', barEpochMs: ahEpoch, isRegularHours: false, open: aaplPx, high: aaplPx, low: aaplPx, close: aaplPx * 1.05, volume: 200 });
+
+    xlkPx *= 0.965; // -3.5% overnight gap on XLK
+    aaplPx *= 1.045; // +4.5% opposite overnight gap on AAPL
+    const d2Start = Date.UTC(2026, 11, 8, 14, 30, 0);
+    const moves2 = [0.0022, -0.0018, 0.0028, -0.0012, 0.0019];
+    day2Times.forEach((tm, i) => {
+      if (i > 0) {
+        xlkPx *= 1 + moves2[i - 1];
+        aaplPx *= 1 + moves2[i - 1]; // still exact beta = 1.0 intraday!
+      }
+      xlkBars.push({ index: xlkBars.length, timestamp: `12-08 ${tm}`, barEpochMs: d2Start + i * 15 * 60_000, isRegularHours: true, open: xlkPx, high: xlkPx, low: xlkPx, close: xlkPx, volume: 10000 });
+      aaplBars.push({ index: aaplBars.length, timestamp: `12-08 ${tm}`, barEpochMs: d2Start + i * 15 * 60_000, isRegularHours: true, open: aaplPx, high: aaplPx, low: aaplPx, close: aaplPx, volume: 10000 });
+    });
+
+    // At 12-08 09:30 open bar: beta remains ~1.0 (not pulled negative by gap!), Res1 is undefined (not stale day-1 close)
+    const openIdx = aaplBars.findIndex((b) => b.timestamp === '12-08 09:30');
+    const atOpen = computeCausalSectorResiduals('AAPL', aaplBars.slice(0, openIdx + 1), { AAPL: aaplBars }, { XLK: xlkBars });
+    expect(atOpen.obsSectorBench).toBe('XLK');
+    expect(atOpen.obsSectorBeta).toBeCloseTo(1.0, 2);
+    expect(atOpen.obsSectorRes1Bps).toBeUndefined();
+
+    // Later in day 2 (10:45): beta is STILL ~1.0 and intraday Res1/Res4/Res16 are ~0 bps (zero overnight gap bleed)
+    const midDay = computeCausalSectorResiduals('AAPL', aaplBars, { AAPL: aaplBars }, { XLK: xlkBars });
+    expect(midDay.obsSectorBeta).toBeCloseTo(1.0, 2);
+    expect(Math.abs(midDay.obsSectorRes1Bps ?? 99)).toBeLessThan(0.1);
+    expect(Math.abs(midDay.obsSectorRes4Bps ?? 99)).toBeLessThan(0.2);
+    expect(Math.abs(midDay.obsSectorRes16Bps ?? 99)).toBeLessThan(0.5);
   });
 });
 

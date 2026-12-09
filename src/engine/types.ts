@@ -332,12 +332,15 @@ export interface Position {
   highWaterPrice?: number;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
+  /** Cumulative entry commission already paid on open shares so SELL realizedPnl reflects true round-trip net P&L. */
+  entryFeesPaid?: number;
   entryFeatures?: EntryFeatureSnapshot;
 }
 
 export interface TradeFill {
   id: string;
   clientOrderId: string;
+  strategyId?: StrategyId;
   timestamp: string;
   candleIndex: number;
   symbol: SymbolId;
@@ -346,10 +349,17 @@ export interface TradeFill {
   quantity: number;
   price: number;
   fee: number;
+  entryFee?: number;
+  entryPrice?: number;
+  entryTimestamp?: string;
+  barsHeld?: number;
   impactBps: number;
   iexParticipationPct?: number;
   realizedPnl: number | null;
   confidence: number | null;
+  buyProb?: number;
+  metaPassProb?: number;
+  effectiveEntryThreshold?: number;
   reason: string;
   rawVolume?: number;
   czarFactor?: number;
@@ -374,6 +384,9 @@ export interface TradeFill {
   er5?: number;
   er20?: number;
   adx14?: number;
+  rsi14?: number;
+  vwapDistancePct?: number;
+  rvol20?: number;
   zScore20?: number;
   volumeZ?: number;
   regime?: MarketRegime;

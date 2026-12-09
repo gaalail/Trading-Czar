@@ -155,11 +155,23 @@ export interface SectorResidualSnapshot {
   obsSectorRes16Bps?: number;
 }
 
+const MAX_CONSECUTIVE_BAR_GAP_MS = 30 * 60 * 1000;
+
+function extractSessionDayKey(timestamp: string): string | null {
+  const iso = timestamp.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const md = timestamp.match(/^(\d{2}-\d{2})/);
+  if (md) return md[1];
+  return null;
+}
+
 /**
  * Computes timestamp-aligned, strictly causal sector-adjusted residual returns:
  *   R_{i,sector} = R_i - beta_{i,s} * R_s
- * Beta is estimated ONLY from prior aligned returns (excluding the latest bar `t`)
- * and shrunk conservatively toward 1.0 using weight k = 20.
+ * Restricts alignment to regular trading hours (RTH) and computes returns strictly
+ * across same-session consecutive bars (excluding overnight gaps and sparse multi-bar
+ * after-hours IEX skips that otherwise dominate OLS variance). Beta is estimated ONLY
+ * from prior aligned returns (excluding bar `t`) and shrunk conservatively toward 1.0 (k = 20).
  */
 export function computeCausalSectorResiduals(
   symbol: SymbolId,
@@ -172,40 +184,72 @@ export function computeCausalSectorResiduals(
   if (!resolved) return {};
 
   const { benchSymbol, benchBars } = resolved;
-  const benchCloseByTs = new Map<string, number>();
+  const bothHaveRth =
+    symbolBars.some((b) => b && b.isRegularHours) &&
+    benchBars.some((b) => b && b.isRegularHours);
+
+  const benchByTs = new Map<string, RawCandle>();
   for (const b of benchBars) {
-    if (b && typeof b.timestamp === 'string' && Number.isFinite(b.close) && b.close > 0) {
-      benchCloseByTs.set(b.timestamp, b.close);
+    if (!b || typeof b.timestamp !== 'string' || !Number.isFinite(b.close) || b.close <= 0) {
+      continue;
     }
+    if (bothHaveRth && !b.isRegularHours) continue;
+    benchByTs.set(b.timestamp, b);
   }
 
   // Keep aligned (symbolClose, benchClose) pairs in chronological order
-  const aligned: Array<{ s: number; b: number }> = [];
+  const aligned: Array<{ ts: string; day: string | null; epoch?: number; s: number; b: number }> = [];
   for (const bar of symbolBars) {
     if (!bar || !Number.isFinite(bar.close) || bar.close <= 0) continue;
-    const bc = benchCloseByTs.get(bar.timestamp);
-    if (bc !== undefined && bc > 0) {
-      aligned.push({ s: bar.close, b: bc });
+    if (bothHaveRth && !bar.isRegularHours) continue;
+    const bench = benchByTs.get(bar.timestamp);
+    if (bench && bench.close > 0) {
+      aligned.push({
+        ts: bar.timestamp,
+        day: extractSessionDayKey(bar.timestamp),
+        epoch:
+          typeof bar.barEpochMs === 'number' && Number.isFinite(bar.barEpochMs)
+            ? bar.barEpochMs
+            : undefined,
+        s: bar.close,
+        b: bench.close,
+      });
     }
   }
   if (aligned.length < 2) {
     return { obsSectorBench: benchSymbol };
   }
 
-  const rets: Array<{ ri: number; rs: number }> = [];
+  const allRets: Array<{ ts: string; ri: number; rs: number; sameSession: boolean }> = [];
   for (let i = 1; i < aligned.length; i++) {
-    rets.push({
-      ri: (aligned[i].s - aligned[i - 1].s) / aligned[i - 1].s,
-      rs: (aligned[i].b - aligned[i - 1].b) / aligned[i - 1].b,
+    const prev = aligned[i - 1];
+    const curr = aligned[i];
+    const sameDay = prev.day !== null && curr.day !== null ? prev.day === curr.day : true;
+    const gapOk =
+      prev.epoch !== undefined && curr.epoch !== undefined
+        ? curr.epoch > prev.epoch && curr.epoch - prev.epoch <= MAX_CONSECUTIVE_BAR_GAP_MS
+        : true;
+    allRets.push({
+      ts: curr.ts,
+      ri: (curr.s - prev.s) / prev.s,
+      rs: (curr.b - prev.b) / prev.b,
+      sameSession: sameDay && gapOk,
     });
   }
+
+  const intradayRets = allRets.filter((r) => r.sameSession);
+  const useIntradayOnly = intradayRets.length >= 2;
+  const rets = useIntradayOnly ? intradayRets : allRets;
   if (rets.length === 0) {
     return { obsSectorBench: benchSymbol };
   }
 
-  // Strictly causal prior beta window (excludes latest bar return rets[rets.length - 1])
-  const priorStart = Math.max(0, rets.length - 1 - BETA_LOOKBACK_BARS);
-  const priorEnd = Math.max(0, rets.length - 1);
+  const latestSymbolTs = symbolBars[symbolBars.length - 1]?.timestamp;
+  const latestRetMatchesBar = rets[rets.length - 1]?.ts === latestSymbolTs;
+
+  // Strictly causal prior beta window: excludes bar `t` return whenever `t` is present in `rets`
+  const priorEnd = latestRetMatchesBar ? Math.max(0, rets.length - 1) : rets.length;
+  const priorStart = Math.max(0, priorEnd - BETA_LOOKBACK_BARS);
   const prior = rets.slice(priorStart, priorEnd);
 
   let shrunkBeta = BETA_PRIOR_MEAN;
@@ -240,7 +284,8 @@ export function computeCausalSectorResiduals(
   return {
     obsSectorBench: benchSymbol,
     obsSectorBeta,
-    obsSectorRes1Bps: sumTail(1),
+    // On the opening bar of a session (no same-session 1-bar return yet), avoid carrying over yesterday's close return
+    obsSectorRes1Bps: latestRetMatchesBar ? sumTail(1) : undefined,
     obsSectorRes4Bps: sumTail(4),
     obsSectorRes8Bps: sumTail(8),
     obsSectorRes16Bps: sumTail(16),

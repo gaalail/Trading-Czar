@@ -426,27 +426,42 @@ async function startServer() {
       const eq = computeTotalEquity(pf, candlesBySymbol);
       for (const sym of symbols) {
         const candles = candlesBySymbol[sym];
+        const latestClose =
+          candles[candles.length - 1]?.close ?? resolveSymbolProfile(sym).initialPrice;
         const pos = pf.positions[sym] ?? {
           symbol: sym,
           quantity: 0,
           avgEntryPrice: 0,
-          marketPrice: candles[candles.length - 1]?.close ?? resolveSymbolProfile(sym).initialPrice,
+          marketPrice: latestClose,
           openedAtIndex: 0,
           unrealizedPnl: 0,
           unrealizedPnlPct: 0,
         };
+        const liveUnrealizedPct =
+          pos.quantity > 0 && pos.avgEntryPrice > 0
+            ? (latestClose - pos.avgEntryPrice) / pos.avgEntryPrice
+            : 0;
+        const liveHighWater =
+          pos.quantity > 0 && pos.avgEntryPrice > 0
+            ? Math.max(
+                pos.highWaterPrice && pos.highWaterPrice > 0
+                  ? pos.highWaterPrice
+                  : pos.avgEntryPrice,
+                latestClose
+              )
+            : pos.avgEntryPrice;
         decisionsByStrategy[strat.id][sym] = evaluateModel(
           sym,
           candles,
           cfg,
           pf.weights,
           pos.quantity > 0,
-          pos.unrealizedPnlPct,
+          liveUnrealizedPct,
           computeMarketBreadth(candlesBySymbol, sym),
           {
             metaWeights: pf.metaWeights,
             barsHeld: computeBarsHeld(candles, pos),
-            highWaterPrice: pos.highWaterPrice ?? pos.avgEntryPrice,
+            highWaterPrice: liveHighWater,
             avgEntryPrice: pos.avgEntryPrice,
             cusumLocked: pf.cusumLocked,
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,

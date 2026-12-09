@@ -1,17 +1,30 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
-import type { TradeFill } from '../engine/types';
+import type { StrategyId, TradeFill } from '../engine/types';
 import { downloadTextFile } from '../lib/download';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
 
+interface SleeveTradeBundle {
+  strategyId: StrategyId;
+  strategyName: string;
+  trades: TradeFill[];
+}
+
 interface TradeLedgerViewProps {
   trades: TradeFill[];
+  activeStrategyId?: StrategyId;
+  allSleeveTrades?: SleeveTradeBundle[];
   onStepMarket: () => void;
 }
 
-export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStepMarket }) => {
+export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
+  trades,
+  activeStrategyId,
+  allSleeveTrades,
+  onStepMarket,
+}) => {
   const [query, setQuery] = useState('');
   const [sideFilter, setSideFilter] = useState<'ALL' | 'BUY' | 'SELL'>('ALL');
   const [originFilter, setOriginFilter] = useState<'ALL' | 'AI' | 'MANUAL'>('ALL');
@@ -33,8 +46,14 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
     });
   }, [trades, query, sideFilter, originFilter]);
 
-  const handleExportCsv = () => {
+  const totalAllSleeveFills = useMemo(
+    () => (allSleeveTrades ? allSleeveTrades.reduce((acc, s) => acc + s.trades.length, 0) : 0),
+    [allSleeveTrades]
+  );
+
+  const buildLedgerCsv = (items: Array<{ sleeve: string; fill: TradeFill }>): string => {
     const header = [
+      'Sleeve',
       'ID',
       'Timestamp',
       'Symbol',
@@ -42,11 +61,18 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'Origin',
       'Quantity',
       'FillPrice',
+      'EntryTimestamp',
+      'EntryPrice',
+      'BarsHeld',
       'Fee',
+      'EntryFee',
       'ImpactBps',
       'IEXParticipationPct',
-      'RealizedPnL',
+      'RealizedPnL_NetRoundTrip',
       'Confidence',
+      'BuyProb',
+      'MetaPassProb',
+      'EntryGate',
       'RawVolume',
       'VolNormTier',
       'CzarFactorDisplay',
@@ -70,6 +96,9 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       'ER5',
       'ER20',
       'ADX14',
+      'RSI14',
+      'VWAPDistPct',
+      'RVOL20',
       'ZScore20',
       'VolumeZ',
       'Regime',
@@ -90,7 +119,10 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
     ];
     const fmt = (v: number | undefined, decimals = 3) =>
       typeof v === 'number' && Number.isFinite(v) ? v.toFixed(decimals) : '';
-    const rows = filtered.map((t) => [
+    const fmtPct = (v: number | undefined, decimals = 1) =>
+      typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(decimals)}%` : '';
+    const rows = items.map(({ sleeve, fill: t }) => [
+      sleeve || t.strategyId || '',
       t.id,
       t.timestamp,
       t.symbol,
@@ -98,11 +130,18 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       t.origin,
       t.quantity,
       t.price.toFixed(4),
+      t.entryTimestamp ?? '',
+      fmt(t.entryPrice, 4),
+      typeof t.barsHeld === 'number' && Number.isFinite(t.barsHeld) ? Math.round(t.barsHeld) : '',
       t.fee.toFixed(2),
+      fmt(t.entryFee, 2),
       t.impactBps.toFixed(2),
       t.iexParticipationPct !== undefined ? `${t.iexParticipationPct.toFixed(2)}%` : '',
       t.realizedPnl !== null ? t.realizedPnl.toFixed(2) : '',
       t.confidence !== null ? `${(t.confidence * 100).toFixed(1)}%` : '',
+      fmtPct(t.buyProb, 1),
+      fmtPct(t.metaPassProb, 1),
+      fmtPct(t.effectiveEntryThreshold, 1),
       typeof t.rawVolume === 'number' && Number.isFinite(t.rawVolume) ? Math.round(t.rawVolume) : '',
       t.czarVolNormTier ?? '',
       fmt(t.czarFactor, 3),
@@ -126,6 +165,9 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       fmt(t.er5, 4),
       fmt(t.er20, 4),
       fmt(t.adx14, 2),
+      fmt(t.rsi14, 2),
+      fmt(t.vwapDistancePct, 3),
+      fmt(t.rvol20, 3),
       fmt(t.zScore20, 3),
       fmt(t.volumeZ, 3),
       t.regime ?? '',
@@ -146,8 +188,26 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
       fmt(t.obsLowerWickPct, 4),
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadTextFile('trading-czar-ledger.csv', csv, 'text/csv;charset=utf-8;');
+    return [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  };
+
+  const handleExportCsv = () => {
+    const csv = buildLedgerCsv(
+      filtered.map((fill) => ({ sleeve: fill.strategyId ?? activeStrategyId ?? '', fill }))
+    );
+    const suffix = activeStrategyId ? `-${activeStrategyId}` : '';
+    downloadTextFile(`trading-czar-ledger${suffix}.csv`, csv, 'text/csv;charset=utf-8;');
+  };
+
+  const handleExportAllSleevesCsv = () => {
+    if (!allSleeveTrades) return;
+    const combined = allSleeveTrades
+      .flatMap((bundle) =>
+        bundle.trades.map((fill) => ({ sleeve: bundle.strategyId, fill }))
+      )
+      .sort((a, b) => b.fill.timestamp.localeCompare(a.fill.timestamp));
+    const csv = buildLedgerCsv(combined);
+    downloadTextFile('trading-czar-all-sleeves-ledger.csv', csv, 'text/csv;charset=utf-8;');
   };
 
   return (
@@ -204,6 +264,17 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({ trades, onStep
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </Button>
+          {allSleeveTrades && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportAllSleevesCsv}
+              disabled={totalAllSleeveFills === 0}
+            >
+              <Download className="w-3.5 h-3.5" />
+              All Sleeves ({totalAllSleeveFills})
+            </Button>
+          )}
         </div>
       </SurfaceHeader>
 

@@ -264,6 +264,9 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
   | 'er5'
   | 'er20'
   | 'adx14'
+  | 'rsi14'
+  | 'vwapDistancePct'
+  | 'rvol20'
   | 'zScore20'
   | 'volumeZ'
   | 'regime'
@@ -327,6 +330,9 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
     er5: safeNum(latest.er5, 0.5, 4),
     er20: safeNum(latest.er20, 0.5, 4),
     adx14: safeNum(latest.adx14, 20, 2),
+    rsi14: safeNum(latest.rsi14, 50, 2),
+    vwapDistancePct: safeNum(latest.vwapDistancePct, 0, 3),
+    rvol20: safeNum(latest.rvol20, 1, 3),
     zScore20: zRaw,
     volumeZ: volRaw,
     regime: latest.regime,
@@ -349,6 +355,8 @@ export function executeOrder(
     deskAggregateInvestedRatio?: number;
     deskSymbolStackRatio?: number;
     metaPassProb?: number;
+    buyProb?: number;
+    effectiveEntryThreshold?: number;
     kellyScale?: number;
     czarSizeScale?: number;
     czarMode?: StrategyConfig['czarIntegrationMode'];
@@ -478,6 +486,7 @@ export function executeOrder(
             ),
       unrealizedPnl: (latest.close - newAvg) * newQty,
       unrealizedPnlPct: (latest.close - newAvg) / newAvg,
+      entryFeesPaid: Number(((currentPos.entryFeesPaid ?? 0) + fee).toFixed(2)),
       entryFeatures:
         currentPos.quantity === 0
           ? extractModelFeatures(
@@ -492,6 +501,7 @@ export function executeOrder(
     const fill: TradeFill = {
       id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
       clientOrderId,
+      strategyId: config.id,
       timestamp: latest.timestamp,
       candleIndex: latest.index,
       symbol,
@@ -504,6 +514,16 @@ export function executeOrder(
       iexParticipationPct,
       realizedPnl: null,
       confidence,
+      ...(typeof extraContext?.buyProb === 'number' && Number.isFinite(extraContext.buyProb)
+        ? { buyProb: Number(extraContext.buyProb.toFixed(4)) }
+        : {}),
+      ...(typeof extraContext?.metaPassProb === 'number' && Number.isFinite(extraContext.metaPassProb)
+        ? { metaPassProb: Number(extraContext.metaPassProb.toFixed(4)) }
+        : {}),
+      ...(typeof extraContext?.effectiveEntryThreshold === 'number' &&
+      Number.isFinite(extraContext.effectiveEntryThreshold)
+        ? { effectiveEntryThreshold: Number(extraContext.effectiveEntryThreshold.toFixed(4)) }
+        : {}),
       reason,
       ...snapshotCzarFillTelemetry(latest),
       czarMode:
@@ -536,7 +556,11 @@ export function executeOrder(
     };
   }
 
-  const realized = Number(((fillPrice - currentPos.avgEntryPrice) * quantity - fee).toFixed(2));
+  const entryFee = Number((currentPos.entryFeesPaid ?? 0).toFixed(2));
+  const heldBars = computeBarsHeld(candles, currentPos);
+  const realized = Number(
+    ((fillPrice - currentPos.avgEntryPrice) * quantity - fee - entryFee).toFixed(2)
+  );
 
   const updatedPos: Position = {
     symbol,
@@ -548,6 +572,7 @@ export function executeOrder(
     highWaterPrice: 0,
     unrealizedPnl: 0,
     unrealizedPnlPct: 0,
+    entryFeesPaid: 0,
     entryFeatures: undefined,
   };
 
@@ -599,6 +624,7 @@ export function executeOrder(
   const fill: TradeFill = {
     id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
     clientOrderId,
+    strategyId: config.id,
     timestamp: latest.timestamp,
     candleIndex: latest.index,
     symbol,
@@ -607,6 +633,10 @@ export function executeOrder(
     quantity,
     price: fillPrice,
     fee,
+    entryFee,
+    entryPrice: Number(currentPos.avgEntryPrice.toFixed(4)),
+    ...(currentPos.openedAtTimestamp ? { entryTimestamp: currentPos.openedAtTimestamp } : {}),
+    barsHeld: heldBars,
     impactBps,
     iexParticipationPct,
     realizedPnl: realized,
@@ -948,13 +978,41 @@ export function stepAISignals(
     (sym) => (marketBySymbol[sym]?.length ?? 0) > 0
   );
 
-  // Ensure new universe additions have initialized position slots
+  // Ensure new universe additions have initialized position slots AND causally refresh
+  // open positions to the current bar's close before evaluating exits (matches WFO parity).
   let positionsChanged = false;
   const syncedPositions = { ...nextPortfolio.positions };
   for (const sym of activeSymbols) {
-    if (!syncedPositions[sym]) {
-      syncedPositions[sym] = getOrInitPosition(nextPortfolio, sym, marketBySymbol[sym]);
+    const series = marketBySymbol[sym];
+    const latestPx = series[series.length - 1].close;
+    const existing = syncedPositions[sym];
+    if (!existing) {
+      syncedPositions[sym] = getOrInitPosition(nextPortfolio, sym, series);
       positionsChanged = true;
+    } else if (existing.quantity > 0 && existing.avgEntryPrice > 0) {
+      const nextHigh = Math.max(
+        existing.highWaterPrice && existing.highWaterPrice > 0
+          ? existing.highWaterPrice
+          : existing.avgEntryPrice,
+        latestPx
+      );
+      const nextUnrealized = (latestPx - existing.avgEntryPrice) * existing.quantity;
+      const nextUnrealizedPct = (latestPx - existing.avgEntryPrice) / existing.avgEntryPrice;
+      if (
+        existing.marketPrice !== latestPx ||
+        existing.highWaterPrice !== nextHigh ||
+        existing.unrealizedPnl !== nextUnrealized ||
+        existing.unrealizedPnlPct !== nextUnrealizedPct
+      ) {
+        syncedPositions[sym] = {
+          ...existing,
+          marketPrice: latestPx,
+          highWaterPrice: nextHigh,
+          unrealizedPnl: nextUnrealized,
+          unrealizedPnlPct: nextUnrealizedPct,
+        };
+        positionsChanged = true;
+      }
     }
   }
   if (positionsChanged) {
@@ -1077,6 +1135,8 @@ export function stepAISignals(
           limits,
           {
             metaPassProb: item.decision.metaPassProb,
+            buyProb: item.decision.buyProb,
+            effectiveEntryThreshold: item.decision.effectiveEntryThreshold,
             kellyScale: item.decision.kellyScale,
             czarSizeScale: item.decision.czarSizeScale,
             czarMode: item.decision.czarAdvisory?.mode,
