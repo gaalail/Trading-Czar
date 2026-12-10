@@ -7,6 +7,14 @@ import {
   resolveSymbolProfile,
   SYMBOL_LIST,
 } from '../src/engine/data/marketData';
+import {
+  buildAllowedFredUrl,
+  buildAllowedYahooChartUrl,
+  computeMacroRegimeContext,
+  mergeConsolidatedVolumeBars,
+  parseFredCsvLatest,
+  parseYahooChartBars,
+} from '../src/engine/data/publicFeeds';
 import { computeMarketBreadth } from '../src/engine/intelligence/breadth';
 import {
   computeAllocatorStats,
@@ -70,6 +78,7 @@ import { DEFAULT_RISK_LIMITS, evaluateRiskGate } from '../src/engine/risk';
 import {
   buildCzarSignalContext,
   evaluateCzarAdvisory,
+  summarizeCzarAttributionLog,
   summarizeCzarEntryCounterfactuals,
 } from '../src/engine/intelligence/czarHook';
 import {
@@ -80,12 +89,16 @@ import {
   computeErAtrChopPenalty,
   computeSessionEvAndKelly,
   DEFAULT_META_WEIGHTS,
+  DEFAULT_STRATEGY_META_WEIGHTS,
+  DEFAULT_STRATEGY_WEIGHTS,
   DEFAULT_WEIGHTS,
+  evaluateMetaProbability,
   evaluateModel,
+  extractMetaFeatures,
   extractModelFeatures,
   STRATEGIES,
 } from '../src/engine/strategies';
-import type { Candle, SymbolId, TradeFill } from '../src/engine/types';
+import type { Candle, CzarAttributionRecord, RawCandle, SymbolId, TradeFill } from '../src/engine/types';
 
 describe('Layer Separation & Research Integrity', () => {
   it('Data layer outputs pure OHLCV bars without indicator or regime leakage', () => {
@@ -2832,6 +2845,699 @@ describe('Layer Separation & Research Integrity', () => {
     expect(stepped2.portfolio.cash).toBe(pfBefore.cash);
     expect(stepped2.portfolio.weights).toEqual(weightsBefore);
     expect(stepped2.portfolio.metaWeights).toEqual(metaWeightsBefore);
+  });
+
+  it('Enforces non-Czar structural fixes: volAligned sign, 09:45 stabilization, MR target asymmetry & knife reject, Momentum chop/vol guard, and bounded thin-bar sizing', () => {
+    const { rawCandles } = generateRawSeries('MSFT', 60, 9595);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const tail = enriched[enriched.length - 1];
+
+    // 1. Red bar + negative volumeZ never flips into a positive bullish volAligned score
+    const redDeadVol = [
+      ...enriched.slice(0, -1),
+      { ...tail, open: tail.close * 1.01, close: tail.close, volumeZ: -1.5 },
+    ];
+    expect(extractModelFeatures(redDeadVol).volAligned).toBe(0);
+
+    // 2. 09:45 opening bar triggers OPEN_STABILIZATION HOLD (blocked until 10:00 ET)
+    const open0945 = [
+      ...enriched.slice(0, -1),
+      {
+        ...tail,
+        timestamp: '12-09 09:45',
+        isRegularHours: true,
+        ema9: tail.ema21 * 1.03,
+        macdHist: tail.atr14 * 2.2,
+        rsi14: 64,
+        zScore20: -1.1,
+        volumeZ: 1.5,
+        rvol20: 1.4,
+        clv: 0.75,
+      },
+    ];
+    const open0945Dec = evaluateModel(
+      'MSFT',
+      open0945,
+      { ...STRATEGIES['neural-perceptron'], useMetaLabeling: false, useTimeOfDayFilter: true },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(open0945Dec.action).toBe('HOLD');
+    expect(open0945Dec.rationale).toContain('Opening-bell stabilization');
+
+    // 3. Momentum blocks dead-volume (rvol20 < 0.5) and overbought weak-close chases (RSI >= 66, CLV <= -0.25)
+    const deadVolMomentum = [
+      ...enriched.slice(0, -1),
+      {
+        ...tail,
+        timestamp: '12-09 13:30',
+        isRegularHours: true,
+        ema9: tail.ema21 * 1.03,
+        macdHist: tail.atr14 * 2.0,
+        rsi14: 70.5,
+        zScore20: -0.5,
+        volumeZ: -0.6,
+        rvol20: 0.43,
+        clv: -0.95,
+        er5: 0.12,
+        er20: 0.42,
+      },
+    ];
+    const momBlocked = evaluateModel(
+      'MSFT',
+      deadVolMomentum,
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_META_WEIGHTS }
+    );
+    expect(momBlocked.action).toBe('HOLD');
+    expect(momBlocked.czarAttribution?.blockedStage).toBe('CONFIDENCE_GATE');
+    expect(momBlocked.rationale).toContain('Momentum quality guard');
+
+    // 4. Mean-Reversion holds past +0.25% bounce (no early scalp clip) and does not dump losing trade at z=0.95
+    const mrSmallBounce = [
+      ...enriched.slice(0, -1),
+      { ...tail, timestamp: '12-09 11:00', isRegularHours: true, zScore20: 0.48, rsi14: 58 },
+    ];
+    const holdSmallBounce = evaluateModel(
+      'MSFT',
+      mrSmallBounce,
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: false },
+      DEFAULT_WEIGHTS,
+      true,
+      0.0028 // +0.28% would previously have triggered early exit against -0.95% stop
+    );
+    expect(holdSmallBounce.action).toBe('HOLD');
+
+    const mrLosingReversion = [
+      ...enriched.slice(0, -1),
+      { ...tail, timestamp: '12-09 11:30', isRegularHours: true, zScore20: 1.15, rsi14: 60 },
+    ];
+    const holdLoss = evaluateModel(
+      'MSFT',
+      mrLosingReversion,
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: false },
+      DEFAULT_WEIGHTS,
+      true,
+      -0.001 // negative PnL must NOT exit just because rolling mean slid down
+    );
+    expect(holdLoss.action).toBe('HOLD');
+
+    // Mean-Reversion rejects red-candle falling knives in Trend Down
+    const mrTrendDownKnife = [
+      ...enriched.slice(0, -1),
+      {
+        ...tail,
+        timestamp: '12-09 11:30',
+        isRegularHours: true,
+        regime: 'Trend Down' as const,
+        ema9: tail.ema21 * 0.992,
+        plusDi14: 14,
+        minusDi14: 28,
+        adx14: 23.5,
+        zScore20: -2.1,
+        rsi14: 30,
+        clv: -0.78,
+        vwapReclaim: false,
+        liquiditySweepReclaim: false,
+      },
+    ];
+    const knifeDecision = evaluateModel(
+      'MSFT',
+      mrTrendDownKnife,
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(knifeDecision.action).toBe('HOLD');
+    expect(knifeDecision.contributions.some((c) => c.label === 'Downtrend Knife Reject')).toBe(true);
+
+    // 5. executeOrder soft-caps thin-bar AI participation <= 2.5% and bounds combined multiplier <= 1.08x
+    const thinBar = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 12:15',
+      close: 500,
+      atr14: 2.0,
+      volume: 1200, // 2.5% = 30 shares
+    };
+    const thinMarket = { MSFT: [...enriched.slice(0, -1), thinBar] } as Record<SymbolId, Candle[]>;
+    const pf = createInitialPortfolio('neural-perceptron', 100_000, thinMarket);
+    const bought = executeOrder(
+      pf,
+      'MSFT',
+      'BUY',
+      thinMarket.MSFT,
+      thinMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.85,
+      'Thin bar test',
+      DEFAULT_RISK_LIMITS,
+      { kellyScale: 1.15, czarSizeScale: 1.12, allocatorSizeScale: 1.25 }
+    );
+    expect(bought.trades.length).toBe(1);
+    expect(bought.trades[0].quantity).toBeLessThanOrEqual(30);
+    expect(bought.trades[0].iexParticipationPct!).toBeLessThanOrEqual(2.5);
+  });
+
+  it('Validates all four deep structural upgrades: calibrated probabilities, true cost-adjusted Kelly, strategy-specific Meta-Labeler/Ensemble separation, and symmetric exits with overlap risk-parity sizing', () => {
+    const { rawCandles } = generateRawSeries('MSFT', 64, 9898);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const tail = enriched[enriched.length - 1];
+
+    // 1. Stacked MR dip produces temperature-calibrated buyProb (< 0.86 instead of 0.95+ saturation) while firing BUY cleanly
+    const stackedMrDip: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 11:30',
+      regime: 'Mean Reverting',
+      zScore20: -2.4,
+      rsi14: 26,
+      vwapDistancePct: -1.7,
+      ema9: tail.ema21 * 0.997,
+      adx14: 18,
+      clv: 0.55,
+      liquiditySweepReclaim: true,
+      volumeZ: 1.2,
+      rvol20: 1.35,
+      er5: 0.62,
+      er20: 0.52,
+    };
+    const mrDecision = evaluateModel(
+      'MSFT',
+      [...enriched.slice(0, -1), stackedMrDip],
+      {
+        ...STRATEGIES['mean-reversion'],
+        useCzarFactor: false,
+        useBreadthFilter: false,
+      },
+      DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_STRATEGY_META_WEIGHTS['mean-reversion'] }
+    );
+    expect(mrDecision.action).toBe('BUY');
+    expect(mrDecision.buyProb!).toBeLessThan(0.86);
+    expect(mrDecision.buyProb!).toBeGreaterThanOrEqual(0.64);
+
+    // 2. Strategy-specific Meta-Labeler rejects high-ADX Trend Down falling-dip pattern for Mean-Reversion
+    const costStyleTrendDown: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 12:15',
+      regime: 'Trend Down',
+      adx14: 46.5,
+      plusDi14: 11,
+      minusDi14: 34,
+      ema9: tail.ema21 * 0.985,
+      zScore20: -1.9,
+      rsi14: 28,
+      vwapDistancePct: -1.2,
+      clv: -0.32,
+      er5: 0.7,
+      er20: 0.62,
+      rvol20: 1.1,
+    };
+    const mrMetaVec = extractMetaFeatures(costStyleTrendDown, 0.72, undefined, 'mean-reversion');
+    const mrMetaProb = evaluateMetaProbability(DEFAULT_STRATEGY_META_WEIGHTS['mean-reversion'], mrMetaVec);
+    expect(mrMetaProb).toBeLessThan(STRATEGIES['mean-reversion'].metaThreshold);
+
+    // Regime-Ensemble differentiates Uptrend Pullback over extended Z > +1.8 breakout chasing
+    const uptrendPullback: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 13:00',
+      regime: 'Trend Up',
+      adx14: 28,
+      plusDi14: 30,
+      minusDi14: 14,
+      ema9: tail.ema21 * 1.009,
+      macdHist: tail.atr14 * 0.8,
+      zScore20: -0.75,
+      rsi14: 46,
+      vwapDistancePct: -0.15,
+      clv: 0.55,
+      rvol20: 1.25,
+      er5: 0.55,
+      er20: 0.5,
+    };
+    const extendedBreakout: Candle = {
+      ...uptrendPullback,
+      zScore20: 2.05,
+      rsi14: 74,
+      vwapDistancePct: 1.85,
+    };
+    const ensPullbackDec = evaluateModel(
+      'MSFT',
+      [...enriched.slice(0, -1), uptrendPullback],
+      { ...STRATEGIES['regime-ensemble'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    const ensExtendedDec = evaluateModel(
+      'MSFT',
+      [...enriched.slice(0, -1), extendedBreakout],
+      { ...STRATEGIES['regime-ensemble'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    expect(ensPullbackDec.score).toBeGreaterThan(ensExtendedDec.score);
+
+    // 3. Cost-adjusted Half-Kelly is not pegged to 1.150 on marginal EV setups & responds to Bayesian empirical shrinkage
+    const evBar: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 11:00',
+      close: 250,
+      atr14: 1.2,
+      volume: 80000,
+      er5: 0.5,
+    };
+    const guards = computeAtrScaledRiskGuards(evBar, STRATEGIES['mean-reversion']);
+    const marginalEv = computeSessionEvAndKelly({
+      candle: evBar,
+      config: STRATEGIES['mean-reversion'],
+      guards,
+      winProb: 0.54,
+      effectiveMaxBars: 12,
+      smoothedVolume: 80000,
+    });
+    const strongEv = computeSessionEvAndKelly({
+      candle: evBar,
+      config: STRATEGIES['mean-reversion'],
+      guards,
+      winProb: 0.72,
+      effectiveMaxBars: 12,
+      smoothedVolume: 80000,
+    });
+    expect(marginalEv.kellyScale).toBeLessThan(0.95);
+    expect(strongEv.kellyScale).toBeGreaterThan(marginalEv.kellyScale);
+
+    const coldEmpEv = computeSessionEvAndKelly({
+      candle: evBar,
+      config: STRATEGIES['mean-reversion'],
+      guards,
+      winProb: 0.66,
+      effectiveMaxBars: 12,
+      smoothedVolume: 80000,
+      calibration: { winRate: 0.25, avgWinPct: 0.008, avgLossPct: 0.015, sampleCount: 12 },
+    });
+    expect(coldEmpEv.netEvBps).toBeLessThan(strongEv.netEvBps);
+
+    // 4. Exits & portfolio mechanics: MR Peak Lock + Momentum Early Thesis Invalidation + Overlap Dampening + All-Sleeve Adaptation
+    const mrPeakLock = evaluateModel(
+      'MSFT',
+      [...enriched.slice(0, -1), { ...tail, close: 100.2, atr14: 0.55 }],
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: false },
+      DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
+      true,
+      0.002,
+      undefined,
+      { barsHeld: 3, avgEntryPrice: 100, highWaterPrice: 101.3 }
+    );
+    expect(mrPeakLock.action).toBe('SELL');
+    expect(mrPeakLock.contributions.some((c) => c.label === 'MR Peak Lock')).toBe(true);
+
+    const momStaleLoss = evaluateModel(
+      'MSFT',
+      [
+        ...enriched.slice(0, -2),
+        { ...enriched[enriched.length - 2], macdHist: 0.05 },
+        {
+          ...tail,
+          close: 99.1,
+          open: 99.8,
+          high: 100.0,
+          low: 99.0,
+          ema9: 99.6,
+          vwap: 99.5,
+          atr14: 0.55,
+          macdHist: -0.08,
+          clv: -0.7,
+        },
+      ],
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false },
+      DEFAULT_STRATEGY_WEIGHTS['neural-perceptron'],
+      true,
+      -0.009,
+      undefined,
+      { barsHeld: 3, avgEntryPrice: 100, highWaterPrice: 100.2 }
+    );
+    expect(momStaleLoss.action).toBe('SELL');
+    expect(momStaleLoss.rationale).toContain('Early thesis invalidation');
+
+    // Cross-sleeve overlap dampening & all-sleeve AI weight adaptation + Bayesian counter update
+    const liqBar: Candle = { ...tail, isRegularHours: true, timestamp: '12-09 12:00', close: 200, atr14: 1.0, volume: 250000 };
+    const mkt = { MSFT: [...enriched.slice(0, -1), liqBar] } as Record<SymbolId, Candle[]>;
+    const mrPf0 = createInitialPortfolio('mean-reversion', 100_000, mkt);
+    const soloBuy = executeOrder(mrPf0, 'MSFT', 'BUY', mkt.MSFT, mkt, STRATEGIES['mean-reversion'], 'AI', 0.7, 'Solo', DEFAULT_RISK_LIMITS, {
+      deskSymbolStackRatio: 0,
+    });
+    const stackedBuy = executeOrder(mrPf0, 'MSFT', 'BUY', mkt.MSFT, mkt, STRATEGIES['mean-reversion'], 'AI', 0.7, 'Stacked', DEFAULT_RISK_LIMITS, {
+      deskSymbolStackRatio: 0.28,
+    });
+    expect(stackedBuy.trades[0].quantity).toBeLessThan(soloBuy.trades[0].quantity);
+
+    const exitBar: Candle = { ...liqBar, index: liqBar.index + 1, timestamp: '12-09 12:15', close: 204 };
+    const soloSold = executeOrder(soloBuy, 'MSFT', 'SELL', [liqBar, exitBar], { MSFT: [liqBar, exitBar] }, STRATEGIES['mean-reversion'], 'AI', 0.9, 'Exit', DEFAULT_RISK_LIMITS);
+    expect(soloSold.weightUpdates).toBe(1);
+    expect(soloSold.resolvedOutcomeCount).toBe(1);
+  });
+
+  it('Public macro feeds, host allowlists, and consolidated 15m volume overlay behave safely and deterministically', () => {
+    // Allowlist guards reject non-allowlisted FRED/Yahoo requests
+    expect(() => buildAllowedFredUrl('VIXCLS')).not.toThrow();
+    expect(() => buildAllowedFredUrl('EVIL_SERIES' as never)).toThrow();
+    expect(() => buildAllowedYahooChartUrl('NVDA')).not.toThrow();
+    expect(() => buildAllowedYahooChartUrl('../evil')).toThrow();
+
+    // FRED CSV parsing skips "." missing placeholders and picks latest numeric observation
+    const fredParsed = parseFredCsvLatest(
+      'observation_date,VIXCLS\n2026-12-05,16.40\n2026-12-08,18.25\n2026-12-09,.\n',
+      'VIXCLS'
+    );
+    expect(fredParsed).toEqual({
+      seriesId: 'VIXCLS',
+      value: 18.25,
+      prevValue: 16.4,
+      date: '2026-12-08',
+    });
+
+    // Yahoo chart parsing drops 16:00 ET zero-volume stubs and marks consolidated RTH volume
+    const t0945Sec = Math.floor(Date.UTC(2026, 11, 8, 14, 45) / 1000);
+    const t1600Sec = Math.floor(Date.UTC(2026, 11, 8, 21, 0) / 1000);
+    const yahooParsed = parseYahooChartBars({
+      chart: {
+        result: [
+          {
+            timestamp: [t0945Sec, t1600Sec],
+            indicators: {
+              quote: [
+                {
+                  open: [120.0, 121.0],
+                  high: [121.2, 121.0],
+                  low: [119.8, 121.0],
+                  close: [120.8, 121.0],
+                  volume: [1_450_000, 0],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(yahooParsed.bars).toHaveLength(1);
+    expect(yahooParsed.bars[0].volume).toBe(1_450_000);
+    expect(yahooParsed.bars[0].volumeSource).toBe('yahoo-consolidated');
+
+    // Merge consolidated volume onto IEX bars without altering OHLC prices
+    const alpacaIex: RawCandle[] = [
+      {
+        index: 0,
+        timestamp: '12-08 09:45',
+        barEpochMs: t0945Sec * 1000,
+        open: 120.1,
+        high: 121.3,
+        low: 119.7,
+        close: 120.85,
+        volume: 18_500,
+        isRegularHours: true,
+        volumeSource: 'alpaca-iex',
+      },
+    ];
+    const merged = mergeConsolidatedVolumeBars(alpacaIex, yahooParsed.bars);
+    expect(merged.overlaidCount).toBe(1);
+    expect(merged.bars[0].close).toBe(120.85);
+    expect(merged.bars[0].volume).toBe(1_450_000);
+    expect(merged.bars[0].volumeSource).toBe('yahoo-consolidated');
+
+    // Macro stance regimes
+    const calm = computeMacroRegimeContext({
+      vixLevel: 14.8,
+      vixChangePct: -1.2,
+      yield10yPct: 4.15,
+      yieldCurve10y2yPct: 0.25,
+      hyCreditSpreadPct: 3.1,
+      dxyLevel: 103.5,
+      hygTltRatioDeltaPct: 0.2,
+      sources: ['FRED'],
+    });
+    expect(calm.macroStance).toBe('Calm');
+    expect(calm.exposureScale).toBe(1.05);
+
+    const elevated = computeMacroRegimeContext({
+      vixLevel: 24.5,
+      vixChangePct: 3.0,
+      yield10yPct: 4.4,
+      yieldCurve10y2yPct: 0.05,
+      hyCreditSpreadPct: 3.9,
+      dxyLevel: 105.0,
+      hygTltRatioDeltaPct: -0.4,
+      sources: ['FRED'],
+    });
+    expect(elevated.macroStance).toBe('Elevated');
+    expect(elevated.exposureScale).toBe(0.85);
+
+    const stress = computeMacroRegimeContext({
+      vixLevel: 32.1,
+      vixChangePct: 9.5,
+      yield10yPct: 4.6,
+      yieldCurve10y2yPct: -0.35,
+      hyCreditSpreadPct: 5.4,
+      dxyLevel: 107.2,
+      hygTltRatioDeltaPct: -1.1,
+      sources: ['FRED', 'Yahoo Finance'],
+    });
+    expect(stress.macroStance).toBe('Stress');
+    expect(stress.exposureScale).toBe(0.62);
+  });
+
+  it('Session-isolated rolling windows prevent thin extended-hours volume & overnight gaps from distorting RTH indicators', () => {
+    const raw: RawCandle[] = [];
+    for (let i = 0; i < 10; i++) {
+      // Alternating RTH bars (high liquidity) and thin overnight bars (1/50th volume)
+      raw.push({
+        index: i * 2,
+        timestamp: `12-0${1 + Math.floor(i / 4)} 10:${String((i % 4) * 15).padStart(2, '0')}`,
+        open: 100 + i * 0.2,
+        high: 100.5 + i * 0.2,
+        low: 99.6 + i * 0.2,
+        close: 100.3 + i * 0.2,
+        volume: 100_000,
+        isRegularHours: true,
+      });
+      raw.push({
+        index: i * 2 + 1,
+        timestamp: `12-0${1 + Math.floor(i / 4)} 19:${String((i % 4) * 15).padStart(2, '0')}`,
+        open: 100.3 + i * 0.2,
+        high: 100.4 + i * 0.2,
+        low: 100.2 + i * 0.2,
+        close: 100.35 + i * 0.2,
+        volume: 1_500,
+        isRegularHours: false,
+      });
+    }
+    // Cross-session overnight open gap bar with normal intrabar range (1.0) but +6.0 gap jump
+    raw.push({
+      index: raw.length,
+      timestamp: '12-05 09:30',
+      open: 107.0,
+      high: 107.5,
+      low: 106.5,
+      close: 107.2,
+      volume: 105_000,
+      isRegularHours: true,
+    });
+
+    const enriched = enrichMarketIntelligence(raw);
+    const openGapBar = enriched[enriched.length - 1];
+    // RVOL on RTH bar should compare against prior RTH ~100k pool (~1.05x), not inflated 50x from overnight thin bars
+    expect(openGapBar.rvol20).toBeLessThan(1.4);
+    expect(openGapBar.rvol20).toBeGreaterThan(0.8);
+    // Overnight TR damping keeps ATR14 near realistic intrabar scale rather than spiking from +6.0 overnight gap
+    expect(openGapBar.atr14).toBeLessThan(1.5);
+  });
+
+  it('Sector concentration cap, daily drawdown breaker, 3-bar post-stop cooldown, and attribution summary work cleanly', () => {
+    const { rawCandles } = generateRawSeries('AMD', 60, 42);
+    const amdSeries = enrichMarketIntelligence(rawCandles);
+    const spySeries = enrichMarketIntelligence(generateRawSeries('SPY', 60, 77).rawCandles);
+    const nvdaSeries = enrichMarketIntelligence(generateRawSeries('NVDA', 60, 88).rawCandles);
+    const lastIdx = amdSeries.length - 1;
+    const rthAmd: Candle = {
+      ...amdSeries[lastIdx],
+      isRegularHours: true,
+      timestamp: '12-09 11:30',
+      close: 150,
+      volume: 500_000,
+    };
+    const rthSpy: Candle = { ...spySeries[lastIdx], isRegularHours: true, timestamp: '12-09 11:30', volume: 500_000 };
+    const rthNvda: Candle = { ...nvdaSeries[lastIdx], isRegularHours: true, timestamp: '12-09 11:30', volume: 500_000 };
+    const market = {
+      AMD: [...amdSeries.slice(0, -1), rthAmd],
+      SPY: [...spySeries.slice(0, -1), rthSpy],
+      NVDA: [...nvdaSeries.slice(0, -1), rthNvda],
+    } as Record<SymbolId, Candle[]>;
+
+    const pf = createInitialPortfolio('neural-perceptron', 100_000, market);
+
+    // 1. Sector cap blocks additional Semiconductors BUY when sectorOpenValue + notional > maxSectorExposurePct
+    const sectorBlocked = evaluateRiskGate({
+      portfolio: pf,
+      symbol: 'AMD',
+      side: 'BUY',
+      quantity: 100,
+      price: 150,
+      fee: 1.5,
+      totalEquity: 100_000,
+      limits: { ...DEFAULT_RISK_LIMITS, maxSectorExposurePct: 0.45 },
+      latestCandle: rthAmd,
+      sectorOpenValue: 35_000,
+    });
+    expect(sectorBlocked.approved).toBe(false);
+    expect(sectorBlocked.rule).toBe('SECTOR_CONCENTRATION_CAP');
+
+    // 2. Daily drawdown circuit breaker blocks BUYs once intraday loss exceeds threshold, but allows SELL exits
+    const ddPortfolio = {
+      ...pf,
+      sessionDateKey: '12-09',
+      sessionStartEquity: 100_000,
+    };
+    const ddBuy = evaluateRiskGate({
+      portfolio: ddPortfolio,
+      symbol: 'SPY',
+      side: 'BUY',
+      quantity: 50,
+      price: 500,
+      fee: 2,
+      totalEquity: 97_000, // -3.0% intraday > 2.5% cap
+      limits: { ...DEFAULT_RISK_LIMITS, maxDailyLossPct: 0.025 },
+      latestCandle: rthSpy,
+    });
+    expect(ddBuy.approved).toBe(false);
+    expect(ddBuy.rule).toBe('DAILY_DRAWDOWN_THROTTLE');
+
+    const ddSell = evaluateRiskGate({
+      portfolio: {
+        ...ddPortfolio,
+        positions: {
+          ...ddPortfolio.positions,
+          SPY: {
+            ...ddPortfolio.positions.SPY,
+            quantity: 50,
+            avgEntryPrice: 510,
+          },
+        },
+      },
+      symbol: 'SPY',
+      side: 'SELL',
+      quantity: 50,
+      price: 500,
+      fee: 2,
+      totalEquity: 97_000,
+      limits: { ...DEFAULT_RISK_LIMITS, maxDailyLossPct: 0.025 },
+      latestCandle: rthSpy,
+    });
+    expect(ddSell.approved).toBe(true);
+
+    // 3. Losing AI exit arms 3-bar post-stop cooldown on that symbol
+    const bought = executeOrder(pf, 'NVDA', 'BUY', market.NVDA, market, STRATEGIES['neural-perceptron'], 'AI', 0.8, 'Entry', DEFAULT_RISK_LIMITS);
+    const stopBar: Candle = {
+      ...rthNvda,
+      index: rthNvda.index + 1,
+      timestamp: '12-09 11:45',
+      close: rthNvda.close * 0.97,
+    };
+    const stopped = executeOrder(
+      bought,
+      'NVDA',
+      'SELL',
+      [...market.NVDA, stopBar],
+      { ...market, NVDA: [...market.NVDA, stopBar] },
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.95,
+      'Stop-loss hit',
+      DEFAULT_RISK_LIMITS
+    );
+    expect(stopped.cooldownUntilIndexBySymbol?.NVDA).toBe(stopBar.index + 3);
+
+    // 4. Passive Czar attribution summary counts stages & outcomes accurately
+    const mockAttr: CzarAttributionRecord[] = [
+      {
+        id: 'a1',
+        strategyId: 'neural-perceptron',
+        symbol: 'NVDA',
+        openedAtTimestamp: '12-09 10:00',
+        openedAtIndex: 10,
+        finalAction: 'BUY',
+        blockedStage: 'NONE',
+        admissionEffect: 'admitted-by-czar',
+        preCzarBuyProb: 0.56,
+        postCzarBuyProb: 0.61,
+        buyProbDelta: 0.05,
+        preCzarGate: 0.58,
+        postCzarGate: 0.58,
+        gateShift: 0,
+        czarScoreDelta: 0.12,
+        czarSizeScale: 1.04,
+        obsRangeImpactZ: 1.4,
+        entryPrice: 120,
+        stopLossPct: 0.015,
+        takeProfitPct: 0.025,
+        maxHoldingBars: 16,
+        barsHeld: 4,
+        status: 'RESOLVED',
+        virtualNetPnlPct: 1.85,
+        outcomeLabel: 1,
+      },
+      {
+        id: 'a2',
+        strategyId: 'neural-perceptron',
+        symbol: 'AMD',
+        openedAtTimestamp: '12-09 10:15',
+        openedAtIndex: 11,
+        finalAction: 'HOLD',
+        blockedStage: 'CZAR_HARD_VETO',
+        admissionEffect: 'fail-unchanged',
+        preCzarBuyProb: 0.62,
+        postCzarBuyProb: 0.44,
+        buyProbDelta: -0.18,
+        preCzarGate: 0.58,
+        postCzarGate: 0.62,
+        gateShift: 0.04,
+        czarScoreDelta: -0.45,
+        czarSizeScale: 0.85,
+        obsRangeImpactZ: 0.3,
+        entryPrice: 145,
+        stopLossPct: 0.015,
+        takeProfitPct: 0.025,
+        maxHoldingBars: 16,
+        barsHeld: 5,
+        status: 'RESOLVED',
+        virtualNetPnlPct: -1.1,
+        outcomeLabel: 0,
+      },
+    ];
+    const summary = summarizeCzarAttributionLog(mockAttr);
+    expect(summary.totalCandidates).toBe(2);
+    expect(summary.executedBuys).toBe(1);
+    expect(summary.admittedByCzarCount).toBe(1);
+    expect(summary.admittedByCzarWinRatePct).toBe(100);
+    expect(summary.rejectedByCzarCount).toBe(1);
+    expect(summary.rejectedByCzarAvgPnlPct).toBe(-1.1);
+    expect(summary.highImpactCount).toBe(1);
+    expect(summary.highImpactWinRatePct).toBe(100);
+    expect(summary.lowImpactWinRatePct).toBe(0);
   });
 });
 

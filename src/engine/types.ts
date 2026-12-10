@@ -30,6 +30,7 @@ export interface RawCandle {
   low: number;
   close: number;
   volume: number;
+  volumeSource?: 'alpaca-iex' | 'alpaca-sip' | 'yahoo-consolidated' | 'sim';
 }
 
 export type SessionWindow = 'Open Drive' | 'Midday Chop' | 'Power Hour' | 'Extended';
@@ -243,6 +244,46 @@ export interface CzarCounterfactualBucket {
   avgNetPnl: number | null;
 }
 
+export interface CzarAttributionStageStats {
+  stage: string;
+  count: number;
+  resolvedCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+}
+
+export interface CzarAttributionSummary {
+  totalCandidates: number;
+  resolvedCandidates: number;
+  executedBuys: number;
+  admittedByCzarCount: number;
+  admittedByCzarWinRatePct: number | null;
+  admittedByCzarAvgPnlPct: number | null;
+  rejectedByCzarCount: number;
+  rejectedByCzarWinRatePct: number | null;
+  rejectedByCzarAvgPnlPct: number | null;
+  byBlockedStage: CzarAttributionStageStats[];
+  highImpactCount: number;
+  highImpactWinRatePct: number | null;
+  lowImpactWinRatePct: number | null;
+}
+
+export type MacroStance = 'Calm' | 'Elevated' | 'Stress';
+
+export interface MacroRegimeContext {
+  fetchedAtIso: string;
+  vixLevel: number | null;
+  vixChangePct: number | null;
+  yield10yPct: number | null;
+  yieldCurve10y2yPct: number | null;
+  hyCreditSpreadPct: number | null;
+  dxyLevel: number | null;
+  hygTltRatioDeltaPct: number | null;
+  macroStance: MacroStance;
+  exposureScale: number;
+  sources: string[];
+}
+
 export type SignalAction = 'BUY' | 'SELL' | 'HOLD';
 
 export interface FeatureContribution {
@@ -360,6 +401,8 @@ export interface EntryFeatureSnapshot {
   corrToSpy?: number;
   residualZScore20?: number;
   breadthSupport?: number;
+  clv?: number;
+  rvol20?: number;
   primaryConfidence?: number;
   metaPassProb?: number;
   /** Read-only Czar Factor 2.0 telemetry captured on entry & vetoed shadow trades for future credit assignment. */
@@ -493,6 +536,9 @@ export interface RiskLimits {
   maxPortfolioExposurePct: number;
   maxSinglePositionPct: number;
   maxCorrelatedExposurePct: number;
+  maxSectorExposurePct?: number;
+  maxDailyLossPct?: number;
+  enableMacroRegimeThrottle?: boolean;
   maxDeskAggregateExposurePct?: number;
   maxDeskSymbolStackPct?: number;
   maxOrderNotional: number;
@@ -553,8 +599,18 @@ export interface PortfolioState {
   shadowEvaluated?: number;
   shadowFalseNegatives?: number;
   shadowBrierSum?: number;
+  /** Bayesian online outcome calibration (win rate & average win/loss magnitudes) per sleeve. */
+  emaWinRate?: number;
+  emaAvgWinPct?: number;
+  emaAvgLossPct?: number;
+  resolvedOutcomeCount?: number;
   /** Strictly passive candidate & veto intervention attribution log (never adapts weights or alters signals). */
   attributionLog?: CzarAttributionRecord[];
+  /** Per-symbol bar index until which autonomous AI re-entry is paused after a losing exit. */
+  cooldownUntilIndexBySymbol?: Record<SymbolId, number>;
+  /** Current session date key & equity snapshot for intraday daily drawdown circuit-breaker. */
+  sessionDateKey?: string;
+  sessionStartEquity?: number;
 }
 
 export interface LiveDeskServerState {
@@ -573,6 +629,8 @@ export interface LiveDeskServerState {
   lastFlattenDateEt: string | null;
   serverTimeEt: string;
   heartbeatAlert: string | null;
+  macroContext?: MacroRegimeContext | null;
+  volumeFeedMode?: 'alpaca-iex+yahoo' | 'alpaca-sip' | 'alpaca-iex' | 'public-yahoo' | 'simulated';
 }
 
 export interface BacktestRow {

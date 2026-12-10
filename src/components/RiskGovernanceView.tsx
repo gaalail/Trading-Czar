@@ -1,6 +1,11 @@
 import React from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { RiskEvent, RiskLimits } from '../engine/types';
+import type {
+  LiveDeskServerState,
+  MacroRegimeContext,
+  RiskEvent,
+  RiskLimits,
+} from '../engine/types';
 import { Button } from './ui/Button';
 import {
   Surface,
@@ -35,6 +40,8 @@ interface RiskGovernanceViewProps {
   riskEvents: RiskEvent[];
   alpacaStatus: AlpacaBridgeStatus;
   serverMeta?: LiveServerMeta;
+  macroContext?: MacroRegimeContext | null;
+  volumeFeedMode?: LiveDeskServerState['volumeFeedMode'];
   hasAnyOpenPositions?: boolean;
   onEmergencyFlatten?: () => void;
   onUpdateLimits: (patch: Partial<RiskLimits>) => void;
@@ -45,6 +52,8 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
   riskEvents,
   alpacaStatus,
   serverMeta,
+  macroContext,
+  volumeFeedMode,
   hasAnyOpenPositions = false,
   onEmergencyFlatten,
   onUpdateLimits,
@@ -163,6 +172,68 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                   </div>
                 )}
               </div>
+
+              <div className="col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Public Macro &amp; Consolidated Volume Feeds
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      macroContext?.macroStance === 'Stress'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : macroContext?.macroStance === 'Elevated'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {macroContext
+                      ? `${macroContext.macroStance} (${Math.round(macroContext.exposureScale * 100)}% Sizing)`
+                      : 'Awaiting Public Macro Feed'}
+                  </span>
+                </div>
+                {macroContext && (
+                  <div className="mt-1.5 grid grid-cols-5 gap-2 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
+                    <div>
+                      <span className="text-slate-400 block">VIX</span>
+                      {macroContext.vixLevel !== null ? macroContext.vixLevel.toFixed(2) : '--'}
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">10Y</span>
+                      {macroContext.yield10yPct !== null
+                        ? `${macroContext.yield10yPct.toFixed(2)}%`
+                        : '--'}
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">2s10s</span>
+                      {macroContext.yieldCurve10y2yPct !== null
+                        ? `${macroContext.yieldCurve10y2yPct >= 0 ? '+' : ''}${macroContext.yieldCurve10y2yPct.toFixed(2)}%`
+                        : '--'}
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">HY OAS</span>
+                      {macroContext.hyCreditSpreadPct !== null
+                        ? `${macroContext.hyCreditSpreadPct.toFixed(2)}%`
+                        : '--'}
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">DXY</span>
+                      {macroContext.dxyLevel !== null ? macroContext.dxyLevel.toFixed(1) : '--'}
+                    </div>
+                  </div>
+                )}
+                <div className="mt-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  Volume Source:{' '}
+                  {volumeFeedMode === 'alpaca-iex+yahoo'
+                    ? 'Alpaca IEX Prices + Yahoo 15m Consolidated Volume'
+                    : volumeFeedMode === 'alpaca-sip'
+                      ? 'Alpaca SIP Consolidated'
+                      : 'Alpaca IEX Single-Venue'}
+                  {macroContext && macroContext.sources.length > 0
+                    ? ` · Macro: ${macroContext.sources.join(' + ')}`
+                    : ''}
+                </div>
+              </div>
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -197,6 +268,25 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                   checked={limits.flattenBeforeClose}
                   onCheckedChange={(checked) => onUpdateLimits({ flattenBeforeClose: checked })}
                   statusLabel={limits.flattenBeforeClose ? 'Enabled' : 'Off'}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Macro VIX &amp; Credit Exposure Throttle
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Automatically trims new BUY position sizing under Elevated (85%) or Stress (62%) public macro regimes
+                  </div>
+                </div>
+                <Switch
+                  ariaLabel="Toggle Macro VIX and Credit Exposure Throttle"
+                  checked={limits.enableMacroRegimeThrottle !== false}
+                  onCheckedChange={(checked) =>
+                    onUpdateLimits({ enableMacroRegimeThrottle: checked })
+                  }
+                  statusLabel={limits.enableMacroRegimeThrottle !== false ? 'Active' : 'Off'}
                 />
               </div>
             </div>
@@ -395,6 +485,58 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                 />
                 <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                   Caps combined weight of the same symbol summed across Momentum, Z-Score &amp; Ensemble sleeves
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="sector-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Max Single-Sector Concentration
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {((limits.maxSectorExposurePct ?? 0.45) * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  id="sector-cap"
+                  type="range"
+                  min={25}
+                  max={75}
+                  step={5}
+                  value={Math.round((limits.maxSectorExposurePct ?? 0.45) * 100)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxSectorExposurePct: Number(e.target.value) / 100 })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Prevents sleeve crowding in a single equity sector (e.g. Semiconductors)
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <label htmlFor="daily-dd-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                    Intraday Daily Drawdown Breaker
+                  </label>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {((limits.maxDailyLossPct ?? 0.025) * 100).toFixed(1)}%
+                  </span>
+                </div>
+                <input
+                  id="daily-dd-cap"
+                  type="range"
+                  min={10}
+                  max={60}
+                  step={5}
+                  value={Math.round((limits.maxDailyLossPct ?? 0.025) * 1000)}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxDailyLossPct: Number(e.target.value) / 1000 })
+                  }
+                  className="tc-range"
+                />
+                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Locks new AI BUY entries for the rest of the session if sleeve equity drops past this daily threshold
                 </div>
               </div>
             </div>

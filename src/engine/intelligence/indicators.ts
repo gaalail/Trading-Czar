@@ -97,6 +97,10 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   let atr14 = 0;
   const atrPctHistory: number[] = [];
 
+  // Same-session rolling bar pools prevent sparse Extended-Hours bars from distorting RTH stats
+  const rthCandlesWindow: RawCandle[] = [];
+  const extCandlesWindow: RawCandle[] = [];
+
   // Strictly causal prior-bar log-volume pools for intraday time-slot & session MAD normalization
   const allLogVolHistory: number[] = [];
   const rthLogVolHistory: number[] = [];
@@ -197,11 +201,16 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
         avgLoss = (avgLoss * 13 + loss) / 14;
       }
 
-      const tr = Math.max(
+      const rawTr = Math.max(
         c.high - c.low,
         Math.abs(c.high - prevClose),
         Math.abs(c.low - prevClose)
       );
+      const barRange = Math.max(0.0001, c.high - c.low);
+      // Bound overnight cross-session gap expansion in Wilder ATR/TR at the 09:30 ET open
+      const tr = crossedIntoRegularOpen
+        ? Math.max(barRange, Math.min(rawTr, barRange * 1.35))
+        : rawTr;
       atr14 = i <= 14 ? (atr14 * i + tr) / (i + 1) : (atr14 * 13 + tr) / 14;
 
       const upMove = c.high - prev.high;
@@ -235,8 +244,12 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
     const rsi14 = i === 0 ? 50 : avgLoss === 0 ? 100 : 100 - 100 / (1 + rs);
 
+    const sessionPoolRef = c.isRegularHours ? rthCandlesWindow : extCandlesWindow;
+    sessionPoolRef.push(c);
+
     const winStart = Math.max(0, i - 19);
-    const windowSlice = rawCandles.slice(winStart, i + 1);
+    const windowSlice =
+      sessionPoolRef.length >= 4 ? sessionPoolRef.slice(-20) : rawCandles.slice(winStart, i + 1);
     const meanClose = windowSlice.reduce((s, x) => s + x.close, 0) / windowSlice.length;
     const variance =
       windowSlice.reduce((s, x) => s + (x.close - meanClose) ** 2, 0) / windowSlice.length;
@@ -251,16 +264,22 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const rvol20 =
       meanVol > 0 ? Number(Math.max(0.1, Math.min(8, c.volume / meanVol)).toFixed(3)) : 1;
 
-    // Causal Failed-Breakdown Liquidity Sweep Reclaim & VWAP Reclaim
+    // Causal Failed-Breakdown Liquidity Sweep Reclaim & VWAP Reclaim (same-session levels preferred)
     let priorLow = Infinity;
-    if (i >= 6) {
+    const priorSessionBarsCount = sessionPoolRef.length - 1;
+    if (priorSessionBarsCount >= 6) {
+      const sweepPool = sessionPoolRef.slice(Math.max(0, priorSessionBarsCount - 16), priorSessionBarsCount);
+      for (const b of sweepPool) {
+        if (b.low < priorLow) priorLow = b.low;
+      }
+    } else if (i >= 6) {
       const lookStart = Math.max(0, i - 16);
       for (let k = lookStart; k < i; k++) {
         if (rawCandles[k].low < priorLow) priorLow = rawCandles[k].low;
       }
     }
     const liquiditySweepReclaim =
-      i >= 6 &&
+      (priorSessionBarsCount >= 6 || i >= 6) &&
       Number.isFinite(priorLow) &&
       c.low < priorLow &&
       c.close > priorLow &&
@@ -984,6 +1003,9 @@ export function stripCandleToRaw(c: RawCandle): RawCandle {
   };
   if (typeof c.barEpochMs === 'number' && Number.isFinite(c.barEpochMs)) {
     raw.barEpochMs = c.barEpochMs;
+  }
+  if (c.volumeSource) {
+    raw.volumeSource = c.volumeSource;
   }
   return raw;
 }

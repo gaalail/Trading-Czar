@@ -1,3 +1,4 @@
+import { resolveSymbolProfile } from './data/marketData';
 import type { Candle, PortfolioState, RiskEvent, RiskLimits, SymbolId } from './types';
 
 export const DEFAULT_RISK_LIMITS: RiskLimits = {
@@ -5,6 +6,9 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   maxPortfolioExposurePct: 0.85,
   maxSinglePositionPct: 0.35,
   maxCorrelatedExposurePct: 0.55,
+  maxSectorExposurePct: 0.45,
+  maxDailyLossPct: 0.025,
+  enableMacroRegimeThrottle: true,
   maxDeskAggregateExposurePct: 2.1,
   maxDeskSymbolStackPct: 0.75,
   maxOrderNotional: 35000,
@@ -47,6 +51,7 @@ export function evaluateRiskGate(params: {
   latestCandle: Candle;
   symbolCorrToSpy?: number;
   correlatedOpenValue?: number;
+  sectorOpenValue?: number;
   deskAggregateInvestedRatio?: number;
   deskSymbolStackRatio?: number;
   forceExit?: boolean;
@@ -64,6 +69,7 @@ export function evaluateRiskGate(params: {
     latestCandle,
     symbolCorrToSpy = 0,
     correlatedOpenValue = 0,
+    sectorOpenValue = 0,
     deskAggregateInvestedRatio,
     deskSymbolStackRatio,
     forceExit = false,
@@ -139,6 +145,23 @@ export function evaluateRiskGate(params: {
       rule: 'EMERGENCY_CIRCUIT_BREAKER',
       detail: 'Order rejected: Risk Gateway emergency halt is active.',
     };
+  }
+
+  if (
+    typeof limits.maxDailyLossPct === 'number' &&
+    limits.maxDailyLossPct > 0 &&
+    typeof portfolio.sessionStartEquity === 'number' &&
+    portfolio.sessionStartEquity > 0
+  ) {
+    const dailyReturnPct =
+      (totalEquity - portfolio.sessionStartEquity) / portfolio.sessionStartEquity;
+    if (dailyReturnPct <= -limits.maxDailyLossPct) {
+      return {
+        approved: false,
+        rule: 'DAILY_DRAWDOWN_THROTTLE',
+        detail: `Order rejected: sleeve intraday return ${(dailyReturnPct * 100).toFixed(2)}% breached -${(limits.maxDailyLossPct * 100).toFixed(2)}% daily drawdown limit (exits remain open).`,
+      };
+    }
   }
 
   if (limits.maxBarAgeMinutes > 0 && typeof latestCandle.barEpochMs === 'number') {
@@ -229,6 +252,23 @@ export function evaluateRiskGate(params: {
         approved: false,
         rule: 'CORRELATION_CONCENTRATION_CAP',
         detail: `High-SPY-beta cluster (${symbol} corr +${symbolCorrToSpy.toFixed(2)}) would reach ${(projectedCorrelatedPct * 100).toFixed(1)}% of equity (limit ${(limits.maxCorrelatedExposurePct * 100).toFixed(0)}%).`,
+      };
+    }
+  }
+
+  const targetSector = resolveSymbolProfile(symbol).sector;
+  if (
+    targetSector !== 'Custom / Discovery' &&
+    typeof limits.maxSectorExposurePct === 'number' &&
+    limits.maxSectorExposurePct > 0 &&
+    totalEquity > 0
+  ) {
+    const projectedSectorPct = (sectorOpenValue + notional) / totalEquity;
+    if (projectedSectorPct > limits.maxSectorExposurePct) {
+      return {
+        approved: false,
+        rule: 'SECTOR_CONCENTRATION_CAP',
+        detail: `${targetSector} sector exposure would reach ${(projectedSectorPct * 100).toFixed(1)}% of equity (limit ${(limits.maxSectorExposurePct * 100).toFixed(0)}%).`,
       };
     }
   }

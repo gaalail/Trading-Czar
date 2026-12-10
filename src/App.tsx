@@ -83,6 +83,7 @@ import type {
   DeskMetaAllocatorState,
   ExperimentRecord,
   LiveDeskServerState,
+  MacroRegimeContext,
   ModelDecision,
   PortfolioBacktestSummary,
   PortfolioState,
@@ -237,6 +238,9 @@ export function App() {
     serverTimeEt: null,
     heartbeatAlert: null,
   });
+  const [macroContext, setMacroContext] = useState<MacroRegimeContext | null>(null);
+  const [volumeFeedMode, setVolumeFeedMode] =
+    useState<LiveDeskServerState['volumeFeedMode']>('alpaca-iex');
   const [discoveryMovers, setDiscoveryMovers] = useState<RankedDiscoveryMover[]>(() =>
     rankDiscoveryMovers(buildSimulatedDiscoverySnapshots(101, CORE_SYMBOL_IDS))
   );
@@ -374,11 +378,17 @@ export function App() {
     });
     setIsRunning(Boolean(data.active));
     setAutoExecuteAI(Boolean(data.autoExecuteAI));
+    if (data.macroContext !== undefined) {
+      setMacroContext(data.macroContext);
+    }
+    if (data.volumeFeedMode) {
+      setVolumeFeedMode(data.volumeFeedMode);
+    }
     if (data.strategyConfigs) {
       setStrategyConfigs(data.strategyConfigs);
     }
     if (data.riskLimits) {
-      setRiskLimits(data.riskLimits);
+      setRiskLimits({ ...DEFAULT_RISK_LIMITS, ...data.riskLimits });
     }
     if (data.candlesBySymbol && data.sleeves && data.decisionsByStrategy) {
       const candles = data.candlesBySymbol;
@@ -544,6 +554,30 @@ export function App() {
     }
   }, [experiments]);
 
+  useEffect(() => {
+    let active = true;
+    const pullPublicMacro = () => {
+      fetch('/api/public/macro')
+        .then((res) =>
+          res.ok ? parseJsonResponse<MacroRegimeContext>(res, 'Public Macro API') : null
+        )
+        .then((data) => {
+          if (active && data) {
+            setMacroContext(data);
+          }
+        })
+        .catch(() => {
+          // Non-fatal fallback when public feeds are unreachable
+        });
+    };
+    pullPublicMacro();
+    const timer = window.setInterval(pullPublicMacro, 5 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const currentStrategyConfig = strategyConfigs[activeStrategyId];
   const activePortfolio = workspace.sleeves[activeStrategyId];
 
@@ -552,6 +586,8 @@ export function App() {
       void syncAlpacaLiveWorkspace(false, true);
       return;
     }
+    const macroExposureScale =
+      riskLimits.enableMacroRegimeThrottle !== false ? (macroContext?.exposureScale ?? 1) : 1;
     setWorkspace((prev) => {
       const nextCandles = { ...prev.candlesBySymbol };
       const nextSeeds = { ...prev.seedsBySymbol };
@@ -572,7 +608,12 @@ export function App() {
         strategyConfigs,
         autoExecuteAI,
         riskLimits,
-        { entriesEnabled: true, activeSymbol, metaAllocator: prev.metaAllocator }
+        {
+          entriesEnabled: true,
+          activeSymbol,
+          metaAllocator: prev.metaAllocator,
+          macroExposureScale,
+        }
       );
 
       return {
@@ -583,7 +624,15 @@ export function App() {
         metaAllocator: stepped.metaAllocator,
       };
     });
-  }, [feedMode, syncAlpacaLiveWorkspace, strategyConfigs, autoExecuteAI, activeSymbol, riskLimits]);
+  }, [
+    feedMode,
+    syncAlpacaLiveWorkspace,
+    strategyConfigs,
+    autoExecuteAI,
+    activeSymbol,
+    riskLimits,
+    macroContext,
+  ]);
 
   useEffect(() => {
     if (feedMode === 'alpaca') {
@@ -1919,6 +1968,55 @@ export function App() {
                 />
               </div>
             </div>
+
+            {macroContext && (
+              <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span>
+                    Macro Regime:{' '}
+                    <strong
+                      className={
+                        macroContext.macroStance === 'Stress'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : macroContext.macroStance === 'Elevated'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                      }
+                    >
+                      {macroContext.macroStance}
+                    </strong>{' '}
+                    ({Math.round(macroContext.exposureScale * 100)}% Cap)
+                  </span>
+                  {macroContext.vixLevel !== null && (
+                    <span>VIX {macroContext.vixLevel.toFixed(2)}</span>
+                  )}
+                  {macroContext.yield10yPct !== null && (
+                    <span>10Y {macroContext.yield10yPct.toFixed(2)}%</span>
+                  )}
+                  {macroContext.yieldCurve10y2yPct !== null && (
+                    <span>
+                      2s10s {macroContext.yieldCurve10y2yPct >= 0 ? '+' : ''}
+                      {macroContext.yieldCurve10y2yPct.toFixed(2)}%
+                    </span>
+                  )}
+                  {macroContext.hyCreditSpreadPct !== null && (
+                    <span>HY OAS {macroContext.hyCreditSpreadPct.toFixed(2)}%</span>
+                  )}
+                  {macroContext.dxyLevel !== null && (
+                    <span>DXY {macroContext.dxyLevel.toFixed(1)}</span>
+                  )}
+                </div>
+                <div>
+                  {feedMode === 'alpaca'
+                    ? volumeFeedMode === 'alpaca-iex+yahoo'
+                      ? 'Bars: Alpaca IEX + Yahoo Consol. Vol'
+                      : volumeFeedMode === 'alpaca-sip'
+                        ? 'Bars: Alpaca SIP Consol.'
+                        : 'Bars: Alpaca IEX'
+                    : 'Bars: Simulated + Public Macro'}
+                </div>
+              </div>
+            )}
           </Surface>
 
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -2793,6 +2891,8 @@ export function App() {
               riskEvents={activePortfolio.riskEvents}
               alpacaStatus={alpacaStatus}
               serverMeta={feedMode === 'alpaca' ? liveServerMeta : undefined}
+              macroContext={macroContext}
+              volumeFeedMode={volumeFeedMode}
               hasAnyOpenPositions={hasAnyOpenPositions}
               onEmergencyFlatten={handleEmergencyFlatten}
               onUpdateLimits={(patch) => {

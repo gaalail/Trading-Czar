@@ -33,10 +33,10 @@ import {
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
   computeDynamicVerticalBarrier,
-  DEFAULT_META_WEIGHTS,
-  DEFAULT_WEIGHTS,
   evaluateModel,
   extractModelFeatures,
+  getDefaultMetaWeightsForStrategy,
+  getDefaultWeightsForStrategy,
   STRATEGIES,
   STRATEGY_LIST,
 } from './strategies';
@@ -66,6 +66,12 @@ function resolveActiveMarketSymbols(marketBySymbol: Record<SymbolId, Candle[]>):
   const rawKeys = Object.keys(marketBySymbol);
   if (rawKeys.length > 0) return rawKeys;
   return SYMBOL_LIST.map((profile) => profile.id);
+}
+
+function getSessionDateKey(timestamp?: string): string {
+  if (!timestamp) return 'session';
+  const datePart = timestamp.trim().split(/[\sT]+/)[0];
+  return datePart || 'session';
 }
 
 function getOrInitPosition(
@@ -140,6 +146,9 @@ export function createInitialPortfolio(
     totalFees: 0,
     peakEquity: initialCapital,
     maxDrawdownPct: 0,
+    sessionDateKey: getSessionDateKey(activeCandle?.timestamp),
+    sessionStartEquity: initialCapital,
+    cooldownUntilIndexBySymbol: {},
     positions,
     trades: [],
     riskEvents: [],
@@ -153,9 +162,9 @@ export function createInitialPortfolio(
       },
     ],
     benchmarkShares,
-    weights: { ...DEFAULT_WEIGHTS },
+    weights: getDefaultWeightsForStrategy(strategyId),
     weightUpdates: 0,
-    metaWeights: { ...DEFAULT_META_WEIGHTS },
+    metaWeights: getDefaultMetaWeightsForStrategy(strategyId),
     metaUpdates: 0,
     metaTruePositives: 0,
     metaTotalEvaluated: 0,
@@ -169,6 +178,10 @@ export function createInitialPortfolio(
     shadowEvaluated: 0,
     shadowFalseNegatives: 0,
     shadowBrierSum: 0,
+    emaWinRate: 0.5,
+    emaAvgWinPct: STRATEGIES[strategyId].takeProfitPct,
+    emaAvgLossPct: STRATEGIES[strategyId].stopLossPct,
+    resolvedOutcomeCount: 0,
     attributionLog: [],
   };
 }
@@ -374,6 +387,7 @@ export function executeOrder(
     czarMode?: StrategyConfig['czarIntegrationMode'];
     czarAppliedDelta?: number;
     allocatorSizeScale?: number;
+    macroExposureScale?: number;
     /** Strictly passive read-only benchmark ETF bars (never alters sizing, risk, or fills). */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
@@ -385,7 +399,7 @@ export function executeOrder(
 
   let quantity = 0;
   if (side === 'BUY') {
-    const { sizeScale } = computeAtrScaledRiskGuards(latest, config);
+    const guards = computeAtrScaledRiskGuards(latest, config);
     const metaSizeScale =
       origin === 'AI' && config.useMetaLabeling && confidence !== null
         ? Math.max(0.7, Math.min(1.1, 0.75 + 0.35 * Math.max(0, (confidence - 0.5) * 2)))
@@ -402,11 +416,40 @@ export function executeOrder(
       origin === 'AI' && typeof extraContext?.allocatorSizeScale === 'number'
         ? Math.max(0.45, Math.min(1.25, extraContext.allocatorSizeScale))
         : 1;
+    const overlapMult =
+      origin === 'AI' &&
+      typeof extraContext?.deskSymbolStackRatio === 'number' &&
+      extraContext.deskSymbolStackRatio > 0
+        ? Math.max(0.45, Math.min(1.0, 1 - extraContext.deskSymbolStackRatio * 1.1))
+        : 1;
+    const macroMult =
+      origin === 'AI' && typeof extraContext?.macroExposureScale === 'number'
+        ? Math.max(0.55, Math.min(1.05, extraContext.macroExposureScale))
+        : 1;
+    const combinedNonAtrMult = Math.max(
+      0.35,
+      Math.min(1.08, metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult)
+    );
+    // Risk-parity weight normalizes equity-at-stop (~38 bps) across volatile vs calm tickers
+    const riskParityBasePct =
+      origin === 'AI'
+        ? Math.min(
+            config.maxPositionPct,
+            Math.max(config.maxPositionPct * 0.45, 0.0038 / Math.max(0.006, guards.stopLossPct))
+          )
+        : config.maxPositionPct;
     const budget = Math.min(
       portfolio.cash * 0.98,
-      totalEquity * config.maxPositionPct * sizeScale * metaSizeScale * kellyMult * czarMult * allocMult
+      totalEquity * riskParityBasePct * guards.sizeScale * combinedNonAtrMult
     );
-    quantity = Math.floor(budget / (latest.close * (1 + feeRate)));
+    let targetQty = Math.floor(budget / (latest.close * (1 + feeRate)));
+    if (origin === 'AI' && latest.volume > 0 && limits.maxBarVolumePct <= 0.05) {
+      const maxThinBarQty = Math.floor(latest.volume * Math.min(limits.maxBarVolumePct, 0.025));
+      if (maxThinBarQty > 0) {
+        targetQty = Math.min(targetQty, maxThinBarQty);
+      }
+    }
+    quantity = targetQty;
   } else {
     quantity = currentPos.quantity;
   }
@@ -426,12 +469,20 @@ export function executeOrder(
   const fee = Number((notional * feeRate).toFixed(2));
 
   const spyCorrs = computeUniverseSpyCorrelations(marketBySymbol);
+  const targetSector = resolveSymbolProfile(symbol).sector;
   let correlatedOpenValue = 0;
+  let sectorOpenValue = 0;
   for (const [sym, p] of Object.entries(portfolio.positions)) {
-    if (p && p.quantity > 0 && (spyCorrs[sym] ?? 0) >= 0.65) {
+    if (p && p.quantity > 0) {
       const mSeries = marketBySymbol[sym];
       const mPrice = mSeries && mSeries.length > 0 ? mSeries[mSeries.length - 1].close : p.marketPrice;
-      correlatedOpenValue += p.quantity * mPrice;
+      const posVal = p.quantity * mPrice;
+      if ((spyCorrs[sym] ?? 0) >= 0.65) {
+        correlatedOpenValue += posVal;
+      }
+      if (resolveSymbolProfile(sym).sector === targetSector) {
+        sectorOpenValue += posVal;
+      }
     }
   }
 
@@ -447,6 +498,7 @@ export function executeOrder(
     latestCandle: latest,
     symbolCorrToSpy: spyCorrs[symbol] ?? 0,
     correlatedOpenValue,
+    sectorOpenValue,
     deskAggregateInvestedRatio: extraContext?.deskAggregateInvestedRatio,
     deskSymbolStackRatio: extraContext?.deskSymbolStackRatio,
     forceExit: extraContext?.forceExit,
@@ -630,13 +682,15 @@ export function executeOrder(
           cusumLockTrips: portfolio.cusumLockTrips ?? 0,
         };
 
-  const canAdaptPrimary = origin === 'AI' && config.id === 'neural-perceptron' && !nextCusumState.cusumLocked;
+  const canAdaptPrimary = origin === 'AI' && !nextCusumState.cusumLocked;
   const nextWeights = canAdaptPrimary
     ? adaptPerceptronWeights(
         portfolio.weights,
         currentPos.entryFeatures ?? candles,
         realized,
-        config.learningRate
+        config.learningRate,
+        1,
+        config.id
       )
     : portfolio.weights;
 
@@ -649,9 +703,31 @@ export function executeOrder(
           tripleBarrierLabel,
           Math.max(0.05, config.learningRate),
           realized,
-          metaScale
+          metaScale,
+          config.id
         )
       : portfolio.metaWeights;
+
+  const entryNotional = Math.max(1, currentPos.avgEntryPrice * quantity);
+  const netRealizedPct = realized / entryNotional;
+  const prevResolved = portfolio.resolvedOutcomeCount ?? 0;
+  const prevEmaWinRate = portfolio.emaWinRate ?? 0.5;
+  const prevEmaWinPct = portfolio.emaAvgWinPct ?? config.takeProfitPct;
+  const prevEmaLossPct = portfolio.emaAvgLossPct ?? config.stopLossPct;
+  const calAlpha = 0.14;
+  const nextResolved = origin === 'AI' ? prevResolved + 1 : prevResolved;
+  const nextEmaWinRate =
+    origin === 'AI'
+      ? Number(((1 - calAlpha) * prevEmaWinRate + calAlpha * tripleBarrierLabel).toFixed(4))
+      : prevEmaWinRate;
+  const nextEmaWinPct =
+    origin === 'AI' && netRealizedPct > 0
+      ? Number(((1 - calAlpha) * prevEmaWinPct + calAlpha * netRealizedPct).toFixed(5))
+      : prevEmaWinPct;
+  const nextEmaLossPct =
+    origin === 'AI' && netRealizedPct < 0
+      ? Number(((1 - calAlpha) * prevEmaLossPct + calAlpha * Math.abs(netRealizedPct)).toFixed(5))
+      : prevEmaLossPct;
 
   const fill: TradeFill = {
     id: `${symbol}-${latest.index}-${portfolio.trades.length + 1}`,
@@ -686,6 +762,14 @@ export function executeOrder(
     ),
   };
 
+  const nextCooldowns =
+    origin === 'AI' && realized < 0
+      ? {
+          ...(portfolio.cooldownUntilIndexBySymbol ?? {}),
+          [symbol]: latest.index + 3,
+        }
+      : portfolio.cooldownUntilIndexBySymbol;
+
   return {
     ...portfolio,
     cash: Number((portfolio.cash + notional - fee).toFixed(2)),
@@ -695,6 +779,7 @@ export function executeOrder(
       ...portfolio.positions,
       [symbol]: updatedPos,
     },
+    ...(nextCooldowns ? { cooldownUntilIndexBySymbol: nextCooldowns } : {}),
     trades: [fill, ...portfolio.trades],
     riskEvents: updatedRiskEvents,
     weights: nextWeights,
@@ -706,6 +791,10 @@ export function executeOrder(
       origin === 'AI' ? portfolio.metaTruePositives + tripleBarrierLabel : portfolio.metaTruePositives,
     metaTotalEvaluated: nextMetaTotalEvaluated,
     metaBrierSum: Number(((portfolio.metaBrierSum ?? 0) + metaBrierIncrement).toFixed(6)),
+    emaWinRate: nextEmaWinRate,
+    emaAvgWinPct: nextEmaWinPct,
+    emaAvgLossPct: nextEmaLossPct,
+    resolvedOutcomeCount: nextResolved,
     ...nextCusumState,
   };
 }
@@ -762,6 +851,14 @@ export function markToMarketAndRecord(
     };
   }
 
+  const currentDayKey = getSessionDateKey(activeCandle.timestamp);
+  const sessionChanged = !portfolio.sessionDateKey || portfolio.sessionDateKey !== currentDayKey;
+  const sessionDateKey = sessionChanged ? currentDayKey : portfolio.sessionDateKey;
+  const sessionStartEquity =
+    sessionChanged || !portfolio.sessionStartEquity
+      ? Number(equity.toFixed(2))
+      : portfolio.sessionStartEquity;
+
   const nextPoint = {
     index: activeCandle.index,
     timestamp: activeCandle.timestamp,
@@ -781,6 +878,8 @@ export function markToMarketAndRecord(
     ...nextPortfolio,
     peakEquity,
     maxDrawdownPct,
+    sessionDateKey,
+    sessionStartEquity,
     equityCurve: nextCurve,
   };
 }
@@ -871,16 +970,18 @@ function advanceAndRecordShadowTrades(
           label,
           Math.max(0.05, config.learningRate),
           virtualRealized,
-          dedupScale * (cusumState.cusumLocked ? 0.5 : 1)
+          dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
+          config.id
         );
       }
-      if (config.id === 'neural-perceptron' && !cusumState.cusumLocked) {
+      if (!cusumState.cusumLocked) {
         weights = adaptPerceptronWeights(
           weights,
           shadow.entryFeatures,
           virtualRealized,
           config.learningRate,
-          dedupScale
+          dedupScale,
+          config.id
         );
       }
       shadowUpdates += 1;
@@ -900,6 +1001,8 @@ function advanceAndRecordShadowTrades(
     const buyProb = item.decision.buyProb ?? item.decision.confidence;
     const isNearMiss =
       !isMetaVeto &&
+      !item.decision.czarVetoed &&
+      item.decision.czarAttribution?.blockedStage !== 'OPEN_STABILIZATION' &&
       item.decision.action === 'HOLD' &&
       buyProb >= 0.5;
 
@@ -1137,6 +1240,7 @@ export function stepAISignals(
     entriesEnabled?: boolean;
     recordAttributionLog?: boolean;
     allocatorSizeScale?: number;
+    macroExposureScale?: number;
     deskExposures?: {
       totalInvestedRatio: number;
       symbolStackRatio: Record<SymbolId, number>;
@@ -1196,6 +1300,18 @@ export function stepAISignals(
 
   // Phase 1: Evaluate all symbols cross-sectionally before allocating capital
   const currentEquity = computeTotalEquity(nextPortfolio, marketBySymbol);
+  const refBar = activeSymbols.length > 0 ? marketBySymbol[activeSymbols[0]].slice(-1)[0] : undefined;
+  const currentDayKey = getSessionDateKey(refBar?.timestamp);
+  if (
+    refBar &&
+    (!nextPortfolio.sessionDateKey || nextPortfolio.sessionDateKey !== currentDayKey || !nextPortfolio.sessionStartEquity)
+  ) {
+    nextPortfolio = {
+      ...nextPortfolio,
+      sessionDateKey: currentDayKey,
+      sessionStartEquity: Number(currentEquity.toFixed(2)),
+    };
+  }
   const evaluated = activeSymbols.map((sym) => {
     const candles = marketBySymbol[sym];
     const latestBar = candles[candles.length - 1];
@@ -1218,6 +1334,12 @@ export function stepAISignals(
         cusumLocked: nextPortfolio.cusumLocked,
         flattenBeforeClose: limits.flattenBeforeClose,
         assumedEquity: currentEquity,
+        calibration: {
+          winRate: nextPortfolio.emaWinRate,
+          avgWinPct: nextPortfolio.emaAvgWinPct,
+          avgLossPct: nextPortfolio.emaAvgLossPct,
+          sampleCount: nextPortfolio.resolvedOutcomeCount,
+        },
       }
     );
 
@@ -1302,7 +1424,12 @@ export function stepAISignals(
     // Phase 3: Rank BUY candidates cross-sectionally by highest conviction & score (eliminates NVDA-first bias)
     if (entriesEnabled) {
       const buyCandidates = evaluated
-        .filter((item) => item.decision.action === 'BUY')
+        .filter((item) => {
+          if (item.decision.action !== 'BUY') return false;
+          const latestBar = item.candles[item.candles.length - 1];
+          const cooldownUntil = nextPortfolio.cooldownUntilIndexBySymbol?.[item.symbol] ?? -1;
+          return latestBar.index > cooldownUntil;
+        })
         .sort((a, b) => {
           const confDiff = b.decision.confidence - a.decision.confidence;
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
@@ -1337,6 +1464,7 @@ export function stepAISignals(
               ? item.decision.czarAdvisory.shadowScoreDelta
               : 0,
             allocatorSizeScale: options?.allocatorSizeScale,
+            macroExposureScale: options?.macroExposureScale,
             benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
             ...(options?.deskExposures
               ? {
@@ -1374,6 +1502,7 @@ export function stepDeskSleeves(
     entriesEnabled?: boolean;
     activeSymbol?: SymbolId;
     metaAllocator?: DeskMetaAllocatorState | null;
+    macroExposureScale?: number;
     /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
@@ -1438,6 +1567,7 @@ export function stepDeskSleeves(
         entriesEnabled: options?.entriesEnabled,
         deskExposures,
         allocatorSizeScale,
+        macroExposureScale: options?.macroExposureScale,
         benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
       }
     );
@@ -1637,8 +1767,12 @@ function simulateSingleSymbolWalkForward(params: {
   let entryFeatures: EntryFeatureSnapshot | undefined;
   let peak = initialCapital;
   let maxDd = 0;
-  let weights = { ...DEFAULT_WEIGHTS };
-  let metaWeights = { ...DEFAULT_META_WEIGHTS };
+  let weights = getDefaultWeightsForStrategy(strategy.id);
+  let metaWeights = getDefaultMetaWeightsForStrategy(strategy.id);
+  let emaWinRate = 0.5;
+  let emaAvgWinPct = strategy.takeProfitPct;
+  let emaAvgLossPct = strategy.stopLossPct;
+  let resolvedOutcomeCount = 0;
   let cusumState = {
     brierCusum: 0,
     rollingBrierEma: 0.22,
@@ -1646,6 +1780,7 @@ function simulateSingleSymbolWalkForward(params: {
     cusumLockTrips: 0,
   };
   let metaEvaluatedCount = 0;
+  let cooldownUntilBar = -1;
   const closedPnls: number[] = [];
   const isEquitySeries: number[] = [];
   const oosEquitySeries: number[] = [];
@@ -1678,6 +1813,12 @@ function simulateSingleSymbolWalkForward(params: {
         cusumLocked: cusumState.cusumLocked,
         flattenBeforeClose: limits.flattenBeforeClose,
         assumedEquity: currentEq,
+        calibration: {
+          winRate: emaWinRate,
+          avgWinPct: emaAvgWinPct,
+          avgLossPct: emaAvgLossPct,
+          sampleCount: resolvedOutcomeCount,
+        },
       }
     );
 
@@ -1695,8 +1836,14 @@ function simulateSingleSymbolWalkForward(params: {
       bar.isRegularHours &&
       isPreCloseFlattenWindow(bar);
 
-    if (bar.isRegularHours && !blockedPreCloseEntry && decision.action === 'BUY' && shares === 0) {
-      const { sizeScale } = computeAtrScaledRiskGuards(bar, strategy);
+    if (
+      bar.isRegularHours &&
+      !blockedPreCloseEntry &&
+      decision.action === 'BUY' &&
+      shares === 0 &&
+      bar.index > cooldownUntilBar
+    ) {
+      const guards = computeAtrScaledRiskGuards(bar, strategy);
       const metaSizeScale = strategy.useMetaLabeling
         ? Math.max(0.7, Math.min(1.1, 0.75 + 0.35 * Math.max(0, (decision.confidence - 0.5) * 2)))
         : 1;
@@ -1708,13 +1855,29 @@ function simulateSingleSymbolWalkForward(params: {
         typeof decision.czarSizeScale === 'number'
           ? Math.max(0.75, Math.min(1.12, decision.czarSizeScale))
           : 1;
+      const combinedNonAtrMult = Math.max(
+        0.4,
+        Math.min(1.08, metaSizeScale * kellyMult * czarMult)
+      );
+      const riskParityPct = Math.min(
+        strategy.maxPositionPct,
+        Math.max(strategy.maxPositionPct * 0.45, 0.0038 / Math.max(0.006, guards.stopLossPct))
+      );
       const budget =
-        cash * strategy.maxPositionPct * 2.5 * sizeScale * metaSizeScale * kellyMult * czarMult;
+        cash * riskParityPct * 2.2 * guards.sizeScale * combinedNonAtrMult;
       const usable = Math.min(cash * 0.98, budget);
       const feeRate = strategy.feeBps / 10000;
-      const qty = Math.floor(usable / (bar.close * (1 + feeRate)));
-      if (qty > 0 && (bar.volume === 0 || qty / bar.volume <= 0.05)) {
-        const impactMult = 1 + 1.0 / 10000;
+      let qty = Math.floor(usable / (bar.close * (1 + feeRate)));
+      if (bar.volume > 0 && limits.maxBarVolumePct <= 0.05) {
+        const maxThinBarQty = Math.floor(bar.volume * Math.min(limits.maxBarVolumePct, 0.025));
+        if (maxThinBarQty > 0) {
+          qty = Math.min(qty, maxThinBarQty);
+        }
+      }
+      if (qty > 0 && (bar.volume === 0 || qty / bar.volume <= Math.max(0.025, limits.maxBarVolumePct))) {
+        const participation = bar.volume > 0 ? qty / bar.volume : 0;
+        const impactBps = Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35);
+        const impactMult = 1 + impactBps / 10000;
         const fillPx = bar.close * impactMult;
         const cost = qty * fillPx * (1 + feeRate);
         if (cost <= cash) {
@@ -1728,11 +1891,16 @@ function simulateSingleSymbolWalkForward(params: {
       }
     } else if (bar.isRegularHours && decision.action === 'SELL' && shares > 0) {
       const feeRate = strategy.feeBps / 10000;
-      const impactMult = 1 - 1.0 / 10000;
+      const participation = bar.volume > 0 ? shares / bar.volume : 0;
+      const impactBps = Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35);
+      const impactMult = 1 - impactBps / 10000;
       const fillPx = bar.close * impactMult;
       const proceeds = shares * fillPx * (1 - feeRate);
       const pnl = proceeds - shares * avgEntry;
       closedPnls.push(pnl);
+      if (pnl < 0) {
+        cooldownUntilBar = bar.index + 3;
+      }
       if (!inOos) {
         const label: 0 | 1 = pnl > 0 ? 1 : 0;
         const predProb = entryFeatures?.metaPassProb ?? entryFeatures?.primaryConfidence ?? 0.6;
@@ -1740,12 +1908,14 @@ function simulateSingleSymbolWalkForward(params: {
         metaEvaluatedCount += 1;
         cusumState = updateBrierCusumState(cusumState, brier, metaEvaluatedCount, 1);
 
-        if (strategy.id === 'neural-perceptron' && !cusumState.cusumLocked) {
+        if (!cusumState.cusumLocked) {
           weights = adaptPerceptronWeights(
             weights,
             entryFeatures ?? slice,
             pnl,
-            strategy.learningRate
+            strategy.learningRate,
+            1,
+            strategy.id
           );
         }
         if (strategy.useMetaLabeling) {
@@ -1755,8 +1925,17 @@ function simulateSingleSymbolWalkForward(params: {
             label,
             Math.max(0.05, strategy.learningRate),
             pnl,
-            cusumState.cusumLocked ? 0.5 : 1
+            cusumState.cusumLocked ? 0.5 : 1,
+            strategy.id
           );
+        }
+        const netRetPct = pnl / Math.max(1, shares * avgEntry);
+        resolvedOutcomeCount += 1;
+        emaWinRate = (1 - 0.14) * emaWinRate + 0.14 * label;
+        if (netRetPct > 0) {
+          emaAvgWinPct = (1 - 0.14) * emaAvgWinPct + 0.14 * netRetPct;
+        } else if (netRetPct < 0) {
+          emaAvgLossPct = (1 - 0.14) * emaAvgLossPct + 0.14 * Math.abs(netRetPct);
         }
       }
       cash += proceeds;
@@ -2074,6 +2253,10 @@ export function runPortfolioWalkForward(
       const prevEma = portfolio.rollingBrierEma;
       const prevLocked = portfolio.cusumLocked;
       const prevTrips = portfolio.cusumLockTrips;
+      const prevCalWinRate = portfolio.emaWinRate;
+      const prevCalWinPct = portfolio.emaAvgWinPct;
+      const prevCalLossPct = portfolio.emaAvgLossPct;
+      const prevCalCount = portfolio.resolvedOutcomeCount;
       // Disable live wall-clock bar-staleness checks during offline historical replay
       const replayLimits: RiskLimits =
         limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
@@ -2094,7 +2277,11 @@ export function runPortfolioWalkForward(
             rollingBrierEma: prevEma,
             cusumLocked: prevLocked,
             cusumLockTrips: prevTrips,
-          } // Freeze primary, meta-labeler, CUSUM & shadow weights during OOS validation
+            emaWinRate: prevCalWinRate,
+            emaAvgWinPct: prevCalWinPct,
+            emaAvgLossPct: prevCalLossPct,
+            resolvedOutcomeCount: prevCalCount,
+          } // Freeze primary, meta-labeler, CUSUM, shadow & empirical calibration during OOS validation
         : stepped.portfolio;
 
       const eq = computeTotalEquity(portfolio, prefixMarket);

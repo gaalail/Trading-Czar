@@ -7,6 +7,11 @@ import {
   normalizeUsTicker,
   resolveSymbolProfile,
 } from './src/engine/data/marketData';
+import {
+  enrichUniverseWithConsolidatedVolume,
+  fetchPublicMacroContext,
+  fetchYahooEquityBars,
+} from './src/engine/data/publicFeeds';
 import { computeMarketBreadth } from './src/engine/intelligence/breadth';
 import { computeSessionNormalizedRvol } from './src/engine/intelligence/discovery';
 import {
@@ -33,6 +38,8 @@ import { DEFAULT_RISK_LIMITS } from './src/engine/risk';
 import {
   computeAtrScaledRiskGuards,
   evaluateModel,
+  getDefaultMetaWeightsForStrategy,
+  getDefaultWeightsForStrategy,
   STRATEGIES,
   STRATEGY_LIST,
 } from './src/engine/strategies';
@@ -124,6 +131,8 @@ function createEmptyLiveState(): LiveDeskServerState {
     lastFlattenDateEt: null,
     serverTimeEt: '',
     heartbeatAlert: null,
+    macroContext: null,
+    volumeFeedMode: 'alpaca-iex',
   };
 }
 
@@ -175,6 +184,38 @@ function readLiveStateFromDisk(): LiveDeskServerState {
       }
     }
 
+    let hydratedSleeves = parsed.sleeves;
+    if (hydratedSleeves && typeof hydratedSleeves === 'object') {
+      const upgradedSleeves = { ...hydratedSleeves } as Record<StrategyId, PortfolioState>;
+      for (const strat of STRATEGY_LIST) {
+        const savedPf = upgradedSleeves[strat.id];
+        if (!savedPf) continue;
+        const savedVersion = parsed.strategyConfigs?.[strat.id]?.version;
+        const upgradingVersion = savedVersion !== STRATEGIES[strat.id].version;
+        const defaultCal = {
+          emaWinRate: savedPf.emaWinRate ?? 0.5,
+          emaAvgWinPct: savedPf.emaAvgWinPct ?? STRATEGIES[strat.id].takeProfitPct,
+          emaAvgLossPct: savedPf.emaAvgLossPct ?? STRATEGIES[strat.id].stopLossPct,
+          resolvedOutcomeCount: savedPf.resolvedOutcomeCount ?? 0,
+        };
+        upgradedSleeves[strat.id] = {
+          ...savedPf,
+          ...defaultCal,
+          cooldownUntilIndexBySymbol: savedPf.cooldownUntilIndexBySymbol ?? {},
+          ...(upgradingVersion
+            ? {
+                weights:
+                  savedPf.weightUpdates === 0
+                    ? getDefaultWeightsForStrategy(strat.id)
+                    : savedPf.weights,
+                metaWeights: getDefaultMetaWeightsForStrategy(strat.id),
+              }
+            : {}),
+        };
+      }
+      hydratedSleeves = upgradedSleeves;
+    }
+
     const mergedSymbols = normalizeSymbolList([
       ...CORE_SYMBOL_IDS,
       ...(Array.isArray(parsed.activeSymbols) ? parsed.activeSymbols : []),
@@ -183,13 +224,14 @@ function readLiveStateFromDisk(): LiveDeskServerState {
     return {
       ...defaults,
       ...parsed,
+      sleeves: hydratedSleeves ?? null,
       candlesBySymbol: hydratedCandlesBySymbol,
       activeSymbols: Array.isArray(parsed.activeSymbols) && parsed.activeSymbols.length >= CORE_SYMBOL_IDS.length
         ? normalizeSymbolList(parsed.activeSymbols)
         : mergedSymbols,
       strategyConfigs,
       riskLimits,
-      initialized: Boolean(hydratedCandlesBySymbol && parsed.sleeves),
+      initialized: Boolean(hydratedCandlesBySymbol && hydratedSleeves),
     };
   } catch {
     return createEmptyLiveState();
@@ -466,6 +508,12 @@ async function startServer() {
             cusumLocked: pf.cusumLocked,
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
             assumedEquity: eq,
+            calibration: {
+              winRate: pf.emaWinRate,
+              avgWinPct: pf.emaAvgWinPct,
+              avgLossPct: pf.emaAvgLossPct,
+              sampleCount: pf.resolvedOutcomeCount,
+            },
           }
         );
       }
@@ -515,29 +563,56 @@ async function startServer() {
       try {
         const symbols = getActiveSymbols();
         const prevCandlesSnapshot = liveState.candlesBySymbol ?? {};
+        const macroPromise = fetchPublicMacroContext().catch(
+          () => liveState.macroContext ?? null
+        );
         const fetched = await mapWithConcurrency(symbols, 6, async (sym) => {
           try {
             const { completed, inProgress } = await fetchSymbolBarsWithLiveMark(sym, 140, cfg);
             if (completed.length > 0) {
-              return { sym, candles: enrichMarketIntelligence(completed), inProgress };
+              return { sym, rawCompleted: completed, fallbackCandles: null, inProgress };
             }
           } catch {
             // Preserve previously cached series if one symbol transiently throttles/lags
           }
           const fallback = prevCandlesSnapshot[sym];
           return fallback && fallback.length > 0
-            ? { sym, candles: fallback, inProgress: null }
+            ? { sym, rawCompleted: null, fallbackCandles: fallback, inProgress: null }
             : null;
         });
+
+        const rawCompletedBySymbol: Record<SymbolId, RawCandle[]> = {};
+        for (const item of fetched) {
+          if (item?.rawCompleted) {
+            rawCompletedBySymbol[item.sym] = item.rawCompleted;
+          }
+        }
+
+        let volumeFeedMode: LiveDeskServerState['volumeFeedMode'] =
+          cfg.feed === 'sip' ? 'alpaca-sip' : 'alpaca-iex';
+        let enrichedRawBySymbol = rawCompletedBySymbol;
+        if (cfg.feed === 'iex' && Object.keys(rawCompletedBySymbol).length > 0) {
+          const overlay = await enrichUniverseWithConsolidatedVolume(rawCompletedBySymbol).catch(
+            () => ({ enrichedBySymbol: rawCompletedBySymbol, overlaidSymbols: 0 })
+          );
+          enrichedRawBySymbol = overlay.enrichedBySymbol;
+          if (overlay.overlaidSymbols > 0) {
+            volumeFeedMode = 'alpaca-iex+yahoo';
+          }
+        }
 
         const nextCandles: Record<SymbolId, Candle[]> = {};
         const inProgressBySymbol: Record<SymbolId, RawCandle> = {};
         for (const item of fetched) {
-          if (item) {
-            nextCandles[item.sym] = item.candles;
-            if (item.inProgress && Number.isFinite(item.inProgress.close) && item.inProgress.close > 0) {
-              inProgressBySymbol[item.sym] = item.inProgress;
-            }
+          if (!item) continue;
+          if (item.rawCompleted) {
+            const mergedRaw = enrichedRawBySymbol[item.sym] ?? item.rawCompleted;
+            nextCandles[item.sym] = enrichMarketIntelligence(mergedRaw);
+          } else if (item.fallbackCandles) {
+            nextCandles[item.sym] = item.fallbackCandles;
+          }
+          if (item.inProgress && Number.isFinite(item.inProgress.close) && item.inProgress.close > 0) {
+            inProgressBySymbol[item.sym] = item.inProgress;
           }
         }
         const loadedSymbols = Object.keys(nextCandles);
@@ -545,6 +620,7 @@ async function startServer() {
           throw new Error('Alpaca returned zero finalized market bars across the active universe.');
         }
 
+        const macroContext = await macroPromise;
         const canonicalSymbol = pickLatestBarSymbol(nextCandles);
         const latestBarTs =
           nextCandles[canonicalSymbol]?.[nextCandles[canonicalSymbol].length - 1]?.timestamp ?? null;
@@ -568,6 +644,8 @@ async function startServer() {
             lastFlattenDateEt: options?.resetSleeves ? null : liveState.lastFlattenDateEt,
             serverTimeEt: etClock.formatted,
             heartbeatAlert: null,
+            macroContext,
+            volumeFeedMode,
           };
           writeLiveStateToDisk(liveState);
           return liveState;
@@ -682,6 +760,10 @@ async function startServer() {
           nextFlattenDate = etClock.dateKey;
         } else if (!options?.initializeOnly && (options?.forceStep || isNewBar || hasChanged)) {
           const entriesAllowedByClock = !(preCloseGuardActive && inWallClockEntryCutoff);
+          const macroExposureScale =
+            liveState.riskLimits.enableMacroRegimeThrottle !== false
+              ? (macroContext?.exposureScale ?? 1)
+              : 1;
           const stepped = stepDeskSleeves(
             nextSleeves,
             nextCandles,
@@ -692,6 +774,7 @@ async function startServer() {
               entriesEnabled: Boolean((options?.forceStep || isNewBar) && entriesAllowedByClock),
               activeSymbol: canonicalSymbol,
               metaAllocator: nextAllocator,
+              macroExposureScale,
               benchmarkBarsBySymbol: readOnlyBenchmarkBars,
             }
           );
@@ -700,8 +783,8 @@ async function startServer() {
           nextAllocator = stepped.metaAllocator;
         } else {
           // Between finalized 15-minute bar closes, keep open positions protected against hard
-          // ATR stop-loss and take-profit breaches using the live tick price while preserving
-          // finalized bar volume and observational CF₂ telemetry.
+          // ATR stop-loss, take-profit, Chandelier trailing stop, breakeven step-up, and MR peak lock
+          // using the live tick price while preserving finalized bar volume and observational CF₂ telemetry.
           if (
             !options?.initializeOnly &&
             liveState.autoExecuteAI &&
@@ -714,6 +797,7 @@ async function startServer() {
             const postExitEquities = {} as Record<StrategyId, number>;
             const updatedSleeves = { ...nextSleeves };
             let anyIntrabarExit = false;
+            let anyHighWaterUpdated = false;
 
             for (const strat of STRATEGY_LIST) {
               let pf = updatedSleeves[strat.id];
@@ -734,13 +818,78 @@ async function startServer() {
 
                 const guards = computeAtrScaledRiskGuards(latestCompleted, cfg);
                 const livePnlPct = (liveBar.close - pos.avgEntryPrice) / pos.avgEntryPrice;
+                const barsHeld = computeBarsHeld(completedSeries, pos);
+                const nextHighWater = Math.max(
+                  pos.highWaterPrice && pos.highWaterPrice > 0
+                    ? pos.highWaterPrice
+                    : pos.avgEntryPrice,
+                  liveBar.close
+                );
+                const peakGainPct = (nextHighWater - pos.avgEntryPrice) / pos.avgEntryPrice;
+                const drawFromPeakPct =
+                  nextHighWater > 0 ? (nextHighWater - liveBar.close) / nextHighWater : 0;
+                const atrTrailPct = Math.max(
+                  0.008,
+                  Math.min(
+                    0.032,
+                    Math.max(
+                      guards.stopLossPct * 0.85,
+                      (latestCompleted.atr14 / Math.max(0.01, liveBar.close)) * 2.2
+                    )
+                  )
+                );
+
                 const hitStop = livePnlPct <= -guards.stopLossPct;
                 const hitTarget = livePnlPct >= guards.takeProfitPct;
-                if (!hitStop && !hitTarget) continue;
+                const hitChandelier =
+                  cfg.id !== 'mean-reversion' &&
+                  nextHighWater > pos.avgEntryPrice &&
+                  peakGainPct >= guards.stopLossPct * 0.55 &&
+                  drawFromPeakPct >= atrTrailPct * 0.72 &&
+                  barsHeld >= 1;
+                const hitBreakevenStop =
+                  cfg.id !== 'mean-reversion' &&
+                  nextHighWater > pos.avgEntryPrice &&
+                  peakGainPct >= guards.stopLossPct * 0.75 &&
+                  livePnlPct <= 0.001 &&
+                  barsHeld >= 1;
+                const hitMrPeakLock =
+                  cfg.id === 'mean-reversion' &&
+                  nextHighWater > pos.avgEntryPrice &&
+                  peakGainPct >= guards.stopLossPct * 0.7 &&
+                  livePnlPct <= Math.max(0.001, peakGainPct * 0.25) &&
+                  barsHeld >= 1;
 
-                const reason = hitStop
-                  ? `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'stop-loss'} triggered at ${(livePnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark, volume/telemetry from finalized ${latestCompleted.timestamp} bar).`
-                  : `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted target' : 'take-profit target'} reached at +${(livePnlPct * 100).toFixed(2)}% (goal +${(guards.takeProfitPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark, volume/telemetry from finalized ${latestCompleted.timestamp} bar).`;
+                if (!hitStop && !hitTarget && !hitChandelier && !hitBreakevenStop && !hitMrPeakLock) {
+                  if (nextHighWater > (pos.highWaterPrice ?? 0)) {
+                    pf = {
+                      ...pf,
+                      positions: {
+                        ...pf.positions,
+                        [sym]: {
+                          ...pos,
+                          highWaterPrice: nextHighWater,
+                          marketPrice: liveBar.close,
+                          unrealizedPnl: (liveBar.close - pos.avgEntryPrice) * pos.quantity,
+                          unrealizedPnlPct: livePnlPct,
+                        },
+                      },
+                    };
+                    anyHighWaterUpdated = true;
+                  }
+                  continue;
+                }
+
+                let reason: string;
+                if (hitStop) {
+                  reason = `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'stop-loss'} triggered at ${(livePnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark).`;
+                } else if (hitTarget) {
+                  reason = `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted target' : 'take-profit target'} reached at +${(livePnlPct * 100).toFixed(2)}% (goal +${(guards.takeProfitPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark).`;
+                } else if (hitMrPeakLock) {
+                  reason = `Intrabar mean-reversion profit protection exited at +${(livePnlPct * 100).toFixed(2)}% after +${(peakGainPct * 100).toFixed(2)}% peak (live ${liveBar.timestamp} mark).`;
+                } else {
+                  reason = `Intrabar ${hitBreakevenStop ? 'breakeven step-up' : 'Chandelier trailing stop'} exited at ${(livePnlPct * 100).toFixed(2)}% (pulled back -${(drawFromPeakPct * 100).toFixed(2)}% from +${(peakGainPct * 100).toFixed(2)}% peak; live ${liveBar.timestamp} mark).`;
+                }
 
                 const prevQty = pos.quantity;
                 pf = executeOrder(
@@ -751,7 +900,7 @@ async function startServer() {
                   exitMarket,
                   cfg,
                   'AI',
-                  hitStop ? 0.96 : 0.92,
+                  hitStop ? 0.96 : 0.9,
                   reason,
                   liveState.riskLimits,
                   { benchmarkBarsBySymbol: readOnlyBenchmarkBars }
@@ -784,6 +933,8 @@ async function startServer() {
                 nextCandles,
                 canonicalSymbol
               );
+            } else if (anyHighWaterUpdated) {
+              nextSleeves = updatedSleeves;
             }
           }
 
@@ -810,6 +961,8 @@ async function startServer() {
           lastFlattenDateEt: nextFlattenDate,
           serverTimeEt: etClock.formatted,
           heartbeatAlert: null,
+          macroContext,
+          volumeFeedMode,
         };
         writeLiveStateToDisk(liveState);
         return liveState;
@@ -1627,7 +1780,16 @@ async function startServer() {
             error: `Alpaca returned fewer than 30 15m bars for ${symbol}; ticker skipped for model stability.`,
           });
         }
-        const enriched = enrichMarketIntelligence(rawBars);
+        const mergedBars =
+          cfg.feed === 'iex'
+            ? (
+                await enrichUniverseWithConsolidatedVolume({ [symbol]: rawBars }).catch(() => ({
+                  enrichedBySymbol: { [symbol]: rawBars },
+                  overlaidSymbols: 0,
+                }))
+              ).enrichedBySymbol[symbol] ?? rawBars
+            : rawBars;
+        const enriched = enrichMarketIntelligence(mergedBars);
         const nextCandles = {
           ...liveState.candlesBySymbol,
           [symbol]: enriched,
@@ -1785,6 +1947,10 @@ async function startServer() {
           shadowEvaluated: 0,
           shadowFalseNegatives: 0,
           shadowBrierSum: 0,
+          emaWinRate: base.emaWinRate,
+          emaAvgWinPct: base.emaAvgWinPct,
+          emaAvgLossPct: base.emaAvgLossPct,
+          resolvedOutcomeCount: 0,
         },
       };
     }
@@ -1799,6 +1965,42 @@ async function startServer() {
       writeLiveStateToDisk(liveState);
     }
     res.json(formatLiveStateResponse());
+  });
+
+  app.get('/api/public/macro', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1';
+      const macro = await fetchPublicMacroContext(forceRefresh);
+      liveState.macroContext = macro;
+      res.json(macro);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch public macro regime feeds.',
+      });
+    }
+  });
+
+  app.get('/api/public/bars', async (req, res) => {
+    const cleanSymbol = normalizeUsTicker(String(req.query.symbol || ''));
+    if (!cleanSymbol) {
+      return res.status(400).json({ error: 'Invalid US equity ticker symbol.' });
+    }
+    const rawRange = String(req.query.range || '5d');
+    const safeRange: '1d' | '5d' | '1mo' =
+      rawRange === '1d' || rawRange === '5d' || rawRange === '1mo' ? rawRange : '5d';
+    try {
+      const bars = await fetchYahooEquityBars(cleanSymbol, safeRange);
+      return res.json({
+        symbol: cleanSymbol,
+        range: safeRange,
+        source: 'yahoo-consolidated',
+        bars,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : `Unable to fetch consolidated bars for ${cleanSymbol}.`,
+      });
+    }
   });
 
   app.use('/api', (_req, res) => {

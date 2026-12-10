@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
+import { summarizeCzarAttributionLog } from '../engine/intelligence/czarHook';
 import type { CzarAttributionRecord, StrategyId, TradeFill } from '../engine/types';
 import { downloadTextFile } from '../lib/download';
 import { Button } from './ui/Button';
@@ -66,6 +67,25 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
         : 0,
     [allSleeveAttribution]
   );
+
+  const attributionSummary = useMemo(() => {
+    if (!allSleeveAttribution || allSleeveAttribution.length === 0) return null;
+    const combined = allSleeveAttribution.flatMap((s) => s.records);
+    if (combined.length === 0) return null;
+    const activeBundle = activeStrategyId
+      ? allSleeveAttribution.find((s) => s.strategyId === activeStrategyId)
+      : undefined;
+    return {
+      desk: summarizeCzarAttributionLog(combined),
+      activeSleeve:
+        activeBundle && activeBundle.records.length > 0
+          ? {
+              name: activeBundle.strategyName,
+              summary: summarizeCzarAttributionLog(activeBundle.records),
+            }
+          : null,
+    };
+  }, [allSleeveAttribution, activeStrategyId]);
 
   const buildLedgerCsv = (items: Array<{ sleeve: string; fill: TradeFill }>): string => {
     const header = [
@@ -419,6 +439,88 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
           )}
         </div>
       </SurfaceHeader>
+
+      {attributionSummary && (
+        <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-medium text-slate-800 dark:text-slate-200">
+              Gate &amp; Czar Intervention Attribution{' '}
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                ({attributionSummary.activeSleeve
+                  ? `${attributionSummary.activeSleeve.name}: ${attributionSummary.activeSleeve.summary.totalCandidates} eval`
+                  : `All Sleeves: ${attributionSummary.desk.totalCandidates} eval`}{' '}
+                · Desk Total {attributionSummary.desk.totalCandidates} candidates /{' '}
+                {attributionSummary.desk.executedBuys} executed)
+              </span>
+            </div>
+            <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+              Resolved {attributionSummary.desk.resolvedCandidates} · Czar-Admitted{' '}
+              {attributionSummary.desk.admittedByCzarCount} (WR{' '}
+              {attributionSummary.desk.admittedByCzarWinRatePct !== null
+                ? `${attributionSummary.desk.admittedByCzarWinRatePct.toFixed(0)}%`
+                : '--'}
+              , Avg{' '}
+              {attributionSummary.desk.admittedByCzarAvgPnlPct !== null
+                ? `${attributionSummary.desk.admittedByCzarAvgPnlPct >= 0 ? '+' : ''}${attributionSummary.desk.admittedByCzarAvgPnlPct.toFixed(2)}%`
+                : '--'}
+              ) · Czar-Rejected {attributionSummary.desk.rejectedByCzarCount} (WR{' '}
+              {attributionSummary.desk.rejectedByCzarWinRatePct !== null
+                ? `${attributionSummary.desk.rejectedByCzarWinRatePct.toFixed(0)}%`
+                : '--'}
+              , Avg{' '}
+              {attributionSummary.desk.rejectedByCzarAvgPnlPct !== null
+                ? `${attributionSummary.desk.rejectedByCzarAvgPnlPct >= 0 ? '+' : ''}${attributionSummary.desk.rejectedByCzarAvgPnlPct.toFixed(2)}%`
+                : '--'}
+              )
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 font-mono text-[11px] tabular-nums">
+            {attributionSummary.desk.byBlockedStage.map((st) => (
+              <div
+                key={st.stage}
+                className="rounded border border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#080D16]/70 px-2.5 py-1.5"
+              >
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {st.stage}
+                </div>
+                <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                  {st.count} ·{' '}
+                  {st.resolvedCount > 0 && st.winRatePct !== null
+                    ? `${st.winRatePct.toFixed(0)}% WR`
+                    : 'Pending'}
+                </div>
+                <div
+                  className={
+                    st.avgNetPnlPct === null
+                      ? 'text-slate-400'
+                      : st.avgNetPnlPct >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                  }
+                >
+                  {st.avgNetPnlPct !== null
+                    ? `${st.avgNetPnlPct >= 0 ? '+' : ''}${st.avgNetPnlPct.toFixed(2)}% avg`
+                    : '--'}
+                </div>
+              </div>
+            ))}
+            <div className="rounded border border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#080D16]/70 px-2.5 py-1.5">
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                RANGE_IMPACT_Z &ge; 1
+              </div>
+              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                {attributionSummary.desk.highImpactCount} resolved hi
+              </div>
+              <div className="text-slate-500 dark:text-slate-400">
+                {attributionSummary.desk.highImpactWinRatePct !== null
+                  ? `Hi ${attributionSummary.desk.highImpactWinRatePct.toFixed(0)}% WR · Lo ${attributionSummary.desk.lowImpactWinRatePct !== null ? `${attributionSummary.desk.lowImpactWinRatePct.toFixed(0)}%` : '--'}`
+                  : 'Imp. pending'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="py-16 px-6 text-center">

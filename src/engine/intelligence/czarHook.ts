@@ -9,6 +9,9 @@ import {
 import type {
   Candle,
   CzarAdvisoryAssessment,
+  CzarAttributionRecord,
+  CzarAttributionStageStats,
+  CzarAttributionSummary,
   CzarBand,
   CzarCounterfactualBucket,
   CzarIntegrationMode,
@@ -542,3 +545,100 @@ export function summarizeCzarEntryCounterfactuals(
     };
   });
 }
+
+function summarizeAttributionSubset(records: ReadonlyArray<CzarAttributionRecord>): {
+  count: number;
+  resolvedCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+} {
+  const resolved = records.filter(
+    (r) => r.status === 'RESOLVED' && typeof r.virtualNetPnlPct === 'number'
+  );
+  if (resolved.length === 0) {
+    return {
+      count: records.length,
+      resolvedCount: 0,
+      winRatePct: null,
+      avgNetPnlPct: null,
+    };
+  }
+  const wins = resolved.filter((r) => (r.virtualNetPnlPct ?? 0) > 0).length;
+  const pnlSum = resolved.reduce((acc, r) => acc + (r.virtualNetPnlPct ?? 0), 0);
+  return {
+    count: records.length,
+    resolvedCount: resolved.length,
+    winRatePct: Number(((wins / resolved.length) * 100).toFixed(1)),
+    avgNetPnlPct: Number((pnlSum / resolved.length).toFixed(3)),
+  };
+}
+
+/**
+ * Strictly passive summary of Czar / Meta / EV gate attribution logs.
+ * Breaks down candidate resolution by blocking stage, Czar admissions vs score/hard-veto rejections,
+ * and high vs low observed range-impact Z-score regimes.
+ */
+export function summarizeCzarAttributionLog(
+  records: ReadonlyArray<CzarAttributionRecord>
+): CzarAttributionSummary {
+  const resolved = records.filter((r) => r.status === 'RESOLVED');
+  const executedBuys = records.filter((r) => r.finalAction === 'BUY').length;
+
+  const admitted = records.filter((r) => r.admissionEffect === 'admitted-by-czar');
+  const rejected = records.filter(
+    (r) =>
+      r.admissionEffect === 'rejected-by-czar-score' ||
+      r.blockedStage === 'CZAR_HARD_VETO'
+  );
+  const admittedStats = summarizeAttributionSubset(admitted);
+  const rejectedStats = summarizeAttributionSubset(rejected);
+
+  const stageOrder = [
+    'NONE',
+    'CONFIDENCE_GATE',
+    'META_LABELER',
+    'CZAR_HARD_VETO',
+    'EV_GATE',
+    'OPEN_STABILIZATION',
+  ] as const;
+
+  const byBlockedStage: CzarAttributionStageStats[] = stageOrder
+    .map((stage) => {
+      const sub = records.filter((r) => r.blockedStage === stage);
+      const stats = summarizeAttributionSubset(sub);
+      return {
+        stage,
+        count: stats.count,
+        resolvedCount: stats.resolvedCount,
+        winRatePct: stats.winRatePct,
+        avgNetPnlPct: stats.avgNetPnlPct,
+      };
+    })
+    .filter((row) => row.count > 0 || row.stage === 'NONE');
+
+  const highImpact = resolved.filter(
+    (r) => typeof r.obsRangeImpactZ === 'number' && r.obsRangeImpactZ >= 1.0
+  );
+  const lowImpact = resolved.filter(
+    (r) => typeof r.obsRangeImpactZ === 'number' && r.obsRangeImpactZ < 1.0
+  );
+  const highImpactStats = summarizeAttributionSubset(highImpact);
+  const lowImpactStats = summarizeAttributionSubset(lowImpact);
+
+  return {
+    totalCandidates: records.length,
+    resolvedCandidates: resolved.length,
+    executedBuys,
+    admittedByCzarCount: admittedStats.count,
+    admittedByCzarWinRatePct: admittedStats.winRatePct,
+    admittedByCzarAvgPnlPct: admittedStats.avgNetPnlPct,
+    rejectedByCzarCount: rejectedStats.count,
+    rejectedByCzarWinRatePct: rejectedStats.winRatePct,
+    rejectedByCzarAvgPnlPct: rejectedStats.avgNetPnlPct,
+    byBlockedStage,
+    highImpactCount: highImpactStats.count,
+    highImpactWinRatePct: highImpactStats.winRatePct,
+    lowImpactWinRatePct: lowImpactStats.winRatePct,
+  };
+}
+
