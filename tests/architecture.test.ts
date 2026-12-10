@@ -3539,7 +3539,126 @@ describe('Layer Separation & Research Integrity', () => {
     expect(summary.highImpactWinRatePct).toBe(100);
     expect(summary.lowImpactWinRatePct).toBe(0);
   });
+
+  it('Eliminates Mean-Reversion chop starvation and prevents Regime-Ensemble bearish-DI / parabolic chases', () => {
+    const { rawCandles } = generateRawSeries('MSFT', 64, 9898);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const tail = enriched[enriched.length - 1];
+
+    // 1. Midday Chop + low-ADX (13) dip with calm-volatility low ER fires Mean-Reversion BUY cleanly
+    const middayRangeDip: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 12:30',
+      sessionWindow: 'Midday Chop',
+      regime: 'Mean Reverting',
+      adx14: 13.5,
+      plusDi14: 18,
+      minusDi14: 19,
+      ema9: tail.ema21 * 0.9985,
+      zScore20: -1.65,
+      rsi14: 38,
+      vwapDistancePct: -0.75,
+      clv: 0.48,
+      rvol20: 1.2,
+      volume: 120_000,
+      er5: 0.24,
+      er20: 0.22,
+      atrPct20Norm: 0.92,
+    };
+    const mrRangeDec = evaluateModel(
+      'MSFT',
+      [...enriched.slice(0, -1), middayRangeDip],
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: false, useBreadthFilter: false },
+      DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_STRATEGY_META_WEIGHTS['mean-reversion'] }
+    );
+    expect(mrRangeDec.effectiveEntryThreshold).toBeLessThanOrEqual(0.61);
+    expect(mrRangeDec.action).toBe('BUY');
+
+    // 2. Bearish-DI dominant ADX (>=25 with -DI > +DI and negative EMA spread) never receives positive ADX bonus
+    const earlySelloffBar: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 11:00',
+      sessionWindow: 'Morning Trend',
+      regime: 'Mean Reverting',
+      adx14: 26.2,
+      plusDi14: 15,
+      minusDi14: 32,
+      ema9: tail.ema21 * 0.9984,
+      zScore20: -1.9,
+      macdHist: -tail.atr14 * 0.5,
+      clv: 0.4,
+    };
+    const ensBearDi = evaluateModel(
+      'AAPL',
+      [...enriched.slice(0, -1), earlySelloffBar],
+      { ...STRATEGIES['regime-ensemble'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    const adxContrib = ensBearDi.contributions.find((c) => c.label === 'ADX(14) Trend Gate');
+    expect(adxContrib?.rawValue).toContain('Downtrend');
+    expect(adxContrib?.contribution).toBeLessThan(0);
+
+    // 3. Parabolic Z > +1.9 blowoff chase scores strictly below healthy uptrend pullback in Regime-Ensemble
+    const healthyPullback: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-09 13:15',
+      regime: 'Trend Up',
+      adx14: 29,
+      plusDi14: 31,
+      minusDi14: 13,
+      ema9: tail.ema21 * 1.008,
+      macdHist: tail.atr14 * 0.65,
+      zScore20: -0.35,
+      rsi14: 50,
+      vwapDistancePct: -0.1,
+      clv: 0.45,
+      rvol20: 1.2,
+      er5: 0.52,
+      er20: 0.48,
+    };
+    const parabolicChase: Candle = {
+      ...healthyPullback,
+      zScore20: 2.35,
+      rsi14: 79,
+      vwapDistancePct: 1.9,
+      ema9: tail.ema21 * 1.024,
+    };
+    const ensPullback = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), healthyPullback],
+      { ...STRATEGIES['regime-ensemble'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    const ensChase = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), parabolicChase],
+      { ...STRATEGIES['regime-ensemble'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    expect(ensPullback.score).toBeGreaterThan(ensChase.score + 0.5);
+
+    // 4. Mean-Reversion actively participates in multi-asset WFO instead of sitting starved at 0 trades
+    const coreSyms = ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'TSLA', 'XLF', 'JPM'] as const;
+    const wfo = runPortfolioWalkForward(100_000, 240, 65, undefined, undefined, undefined, DEFAULT_RISK_LIMITS, [...coreSyms]);
+    const mrWfo = wfo.find((s) => s.strategyId === 'mean-reversion');
+    expect(mrWfo).toBeDefined();
+    expect(mrWfo!.tradeCount).toBeGreaterThanOrEqual(3);
+  });
 });
+
 
 
 

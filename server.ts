@@ -155,6 +155,8 @@ function readLiveStateFromDisk(): LiveDeskServerState {
             ...savedCfg,
             ...(upgradingFromPreCzarActive
               ? {
+                  confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
+                  takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
                   useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
                   czarIntegrationMode: STRATEGIES[strat.id].czarIntegrationMode,
                   summary: STRATEGIES[strat.id].summary,

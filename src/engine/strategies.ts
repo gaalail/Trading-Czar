@@ -72,7 +72,7 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     breadthAlignment: 0.3,
     residualSpread: 0.45,
     volatilityPenalty: -0.45,
-    bias: -0.2,
+    bias: -0.08,
   },
   'regime-ensemble': {
     primaryConviction: 0.5,
@@ -125,11 +125,11 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.8.0',
+    version: '1.8.1',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip & plastic-fracture protection, dynamic ER×RVOL exits, and EV/Kelly sizing.',
-    confidenceThreshold: 0.64,
+    confidenceThreshold: 0.6,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
     takeProfitPct: 0.024,
@@ -150,7 +150,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.8.0',
+    version: '1.8.1',
     name: 'Regime-Adaptive Ensemble',
     summary:
       'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 elastic/plastic regime routing, ER×ATR chop guard, ATR Chandelier trailing stops, dynamic ER×RVOL barrier, and EV/Kelly gating.',
@@ -498,16 +498,24 @@ export function extractMetaFeatures(
   const volatilityPenalty = clampValue(baseChop + thinLiquidityPenalty, 0, 2.4);
   const primaryConviction = clampValue((primaryConfidence - 0.54) * 1.8, 0, 0.85);
 
+  const erBlend = 0.6 * er5 + 0.4 * er20;
+  const rangeVolChop = clampValue(
+    Math.max(0, atrNorm - 1.0) * (1 - erBlend) * 1.5 + Math.max(0, 0.22 - erBlend) * 0.4,
+    0,
+    2.2
+  );
+
   if (strategyId === 'mean-reversion') {
     const confirmedBounce =
       clv >= 0.15 || Boolean(candle.vwapReclaim) || Boolean(candle.liquiditySweepReclaim);
     let trendRegimeFit = 0;
     if (isBearishTrend || candle.regime === 'Trend Down') {
       trendRegimeFit = -clampValue(0.35 + Math.max(0, candle.adx14 - 16) / 14, 0.35, 1.35);
-    } else if (candle.adx14 >= 22) {
-      trendRegimeFit = -clampValue((candle.adx14 - 20) / 14, 0, 0.9);
+    } else if (candle.adx14 >= 26) {
+      trendRegimeFit = -clampValue((candle.adx14 - 24) / 14, 0, 0.9);
     } else {
-      trendRegimeFit = clampValue((22 - candle.adx14) / 12, 0, 0.85) + (confirmedBounce ? 0.25 : 0);
+      trendRegimeFit =
+        clampValue((26 - candle.adx14) / 14, 0, 0.85) + (confirmedBounce ? 0.25 : 0);
     }
     if (clv < -0.25 && !candle.vwapReclaim && !candle.liquiditySweepReclaim) {
       trendRegimeFit -= 0.45;
@@ -520,6 +528,12 @@ export function extractMetaFeatures(
           : clampValue(candle.vwapDistancePct / 2.2, -0.75, 0)
         : clampValue(0.25 - candle.vwapDistancePct / 2.0, -0.6, 0.3);
 
+    const mrVolPenalty = clampValue(
+      (confirmedBounce ? rangeVolChop * 0.7 : rangeVolChop) + thinLiquidityPenalty,
+      0,
+      2.4
+    );
+
     return {
       primaryConviction,
       trendRegimeFit: clampValue(trendRegimeFit, -1.5, 1.2),
@@ -528,7 +542,7 @@ export function extractMetaFeatures(
       residualSpread: breadth
         ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.2, 1.2) * corrConfidence
         : 0,
-      volatilityPenalty,
+      volatilityPenalty: mrVolPenalty,
     };
   }
 
@@ -539,10 +553,13 @@ export function extractMetaFeatures(
       trendRegimeFit = -clampValue(0.4 + Math.max(0, candle.adx14 - 16) / 15, 0.4, 1.3);
     } else if (inUptrend) {
       const healthyPullback = candle.zScore20 >= -1.5 && candle.zScore20 <= 0.45 && clv >= -0.1;
-      const extendedChase = candle.zScore20 > 1.2;
-      trendRegimeFit = clampValue((candle.adx14 - 18) / 16, 0, 0.9) + (healthyPullback ? 0.3 : extendedChase ? -0.45 : 0);
+      const extendedChase = candle.zScore20 > 1.7;
+      trendRegimeFit =
+        clampValue((candle.adx14 - 18) / 16, 0, 0.9) +
+        (healthyPullback ? 0.3 : extendedChase ? -0.85 : 0);
     } else {
-      trendRegimeFit = clampValue((22 - candle.adx14) / 16, -0.5, 0.6) + (clv >= 0.1 ? 0.2 : -0.2);
+      trendRegimeFit =
+        clampValue((22 - candle.adx14) / 16, -0.5, 0.6) + (clv >= 0.1 ? 0.2 : -0.2);
     }
 
     const vwapFairness = clampValue(
@@ -830,7 +847,9 @@ export function evaluateModel(
       todRevertScale = 1.18;
       trendScale *= 0.68;
       revertScale *= 1.18;
-      entryThresholdShift += 0.04;
+      if (config.id !== 'mean-reversion') {
+        entryThresholdShift += 0.04;
+      }
     } else if (current.sessionWindow === 'Power Hour') {
       todTrendScale = 1.15;
       todRevertScale = 0.95;
@@ -842,20 +861,24 @@ export function evaluateModel(
   let adxLabel = 'Mixed';
   let adxDelta = 0;
   const isBearishTrend = emaSpread < -0.25 && current.minusDi14 > current.plusDi14;
+  const isBearishDiDominant =
+    isBearishTrend ||
+    current.regime === 'Trend Down' ||
+    (current.minusDi14 > current.plusDi14 + 2 && emaSpread < 0.05);
   if (config.useAdxRegimeGate && !hasOpenPosition) {
     if (
       current.adx14 >= 25 ||
       (config.id === 'mean-reversion' && isBearishTrend && current.adx14 >= 21)
     ) {
-      adxLabel = isBearishTrend ? 'Downtrend' : 'Trend';
+      adxLabel = isBearishDiDominant ? 'Downtrend' : 'Trend';
       if (config.id === 'mean-reversion') {
-        revertScale *= isBearishTrend ? 0.55 : 0.72;
-        entryThresholdShift += isBearishTrend ? 0.06 : 0.03;
-        adxDelta = isBearishTrend ? -0.55 : -0.22;
+        revertScale *= isBearishDiDominant ? 0.55 : 0.78;
+        entryThresholdShift += isBearishDiDominant ? 0.06 : 0.025;
+        adxDelta = isBearishDiDominant ? -0.55 : -0.18;
       } else {
         trendScale *= 1.18;
         revertScale *= 0.78;
-        if (isBearishTrend) {
+        if (isBearishDiDominant) {
           entryThresholdShift += 0.04;
           adxDelta = -0.35;
         } else {
@@ -867,8 +890,12 @@ export function evaluateModel(
       adxLabel = 'Chop';
       trendScale *= 0.72;
       revertScale *= 1.15;
-      entryThresholdShift += 0.02;
-      adxDelta = config.id === 'mean-reversion' ? 0.15 : -0.18;
+      if (config.id === 'mean-reversion') {
+        adxDelta = 0.2;
+      } else {
+        entryThresholdShift += 0.02;
+        adxDelta = -0.18;
+      }
     }
   }
 
@@ -896,11 +923,24 @@ export function evaluateModel(
       breadthDelta = 0.35;
     } else if (weakTape) {
       trendScale *= 0.72;
-      entryThresholdShift += 0.04;
-      breadthDelta = config.id === 'mean-reversion' ? -0.18 : -0.4;
-      if (breadth.corrToSpy >= 0.75) {
-        entryThresholdShift += 0.03;
-        corrPenalty = -0.35;
+      const mrConfirmedAbsorption =
+        config.id === 'mean-reversion' &&
+        !isBearishTrend &&
+        (Boolean(current.vwapReclaim) || Boolean(current.liquiditySweepReclaim) || barClv >= 0.25);
+      if (mrConfirmedAbsorption) {
+        entryThresholdShift += 0.015;
+        breadthDelta = -0.08;
+        if (breadth.corrToSpy >= 0.75) {
+          entryThresholdShift += 0.015;
+          corrPenalty = -0.15;
+        }
+      } else {
+        entryThresholdShift += 0.04;
+        breadthDelta = config.id === 'mean-reversion' ? -0.18 : -0.4;
+        if (breadth.corrToSpy >= 0.75) {
+          entryThresholdShift += 0.03;
+          corrPenalty = -0.35;
+        }
       }
     } else if (strongTape) {
       trendScale *= 1.12;
@@ -1002,7 +1042,7 @@ export function evaluateModel(
     const zEff = clampValue(-zScore20, -2.4, 2.4);
     const rawDisloc =
       (zEff * 0.62 * mrZWeight + rsiCentered * 0.38 * weights.rsi) * revertScale;
-    const dislocationBlock = 1.3 * Math.tanh(rawDisloc / 1.3);
+    const dislocationBlock = 1.55 * Math.tanh(rawDisloc / 1.55);
 
     const fairValueBlock = 0.75 * Math.tanh((vwapDelta + residualDelta) / 0.75);
     const cMacdTurn = clampValue(macdNorm * weights.macd * 0.35, -0.45, 0.45);
@@ -1013,7 +1053,7 @@ export function evaluateModel(
       (current.adx14 >= 20 || current.regime === 'Trend Down' || (current.er5 ?? 0.5) >= 0.42);
     const cTrendFilter =
       emaSpread < 0
-        ? emaSpread * weights.emaCross * (fallingKnife ? 1.45 : 0.65) * Math.max(0.85, trendScale)
+        ? emaSpread * weights.emaCross * (fallingKnife ? 1.45 : 0.26) * Math.max(0.85, trendScale)
         : -emaSpread * 0.15 * trendScale;
 
     let microReclaimDelta = 0;
@@ -1024,9 +1064,12 @@ export function evaluateModel(
     } else if (current.vwapReclaim) {
       microReclaimDelta = 0.52;
       microReclaimLabel = 'VWAP Reclaim';
-    } else if (zScore20 < -0.75 && barClv >= 0.3 && barRvol >= 1.1) {
+    } else if (zScore20 < -0.75 && barClv >= 0.3 && barRvol >= 1.0) {
       microReclaimDelta = 0.4;
       microReclaimLabel = 'CLV Absorption';
+    } else if (!fallingKnife && zScore20 < -0.9 && barClv >= 0.18) {
+      microReclaimDelta = 0.22;
+      microReclaimLabel = 'CLV Stabilization';
     } else if (zScore20 < -0.9 && barClv < -0.15) {
       microReclaimDelta = -1.15;
       microReclaimLabel = 'Weak-Close Reject';
@@ -1098,29 +1141,53 @@ export function evaluateModel(
     let ensembleCore = 0;
     const ensZWeight = weights.zScore < 0 ? Math.abs(weights.zScore) : weights.zScore;
     if (isUptrend) {
-      // Uptrend Pullback Mode: reward healthy pullbacks (-1.6 <= Z <= 0.4), penalize extended chasing (Z > 1.1)
+      // Uptrend Pullback Mode: reward healthy pullbacks (-1.6 <= Z <= 0.4), reject parabolic Z > 1.65 blowoff chases
       const pullbackZ =
         zScore20 <= 0.45
           ? clampValue(-zScore20, -0.3, 1.8) * ensZWeight * 0.75
-          : -clampValue((zScore20 - 0.85) * 0.55, 0, 1.0);
-      const trendBase = clampValue(emaSpread * weights.emaCross * 0.65, 0, 1.3);
-      const macdLift = clampValue(macdNorm * weights.macd * 0.3, -0.5, 0.7);
+          : zScore20 <= 1.65
+            ? -clampValue((zScore20 - 0.85) * 0.55, 0, 0.5)
+            : -clampValue(0.5 + (zScore20 - 1.65) * 1.45, 0.5, 2.0);
+      const extDamp = zScore20 > 1.65 ? clampValue(1 - (zScore20 - 1.65) * 0.75, 0.15, 1) : 1;
+      const trendBase = clampValue(emaSpread * weights.emaCross * 0.65, 0, 1.3) * extDamp;
+      const macdLift = clampValue(macdNorm * weights.macd * 0.3, -0.5, 0.7) * extDamp;
       const vwapSweetSpot =
         current.vwapDistancePct >= -0.85 && current.vwapDistancePct <= 0.6
           ? 0.35
           : current.vwapDistancePct > 1.1
             ? -0.35
             : 0;
-      ensembleCore = 1.65 * Math.tanh((trendBase + pullbackZ + macdLift + vwapSweetSpot) / 1.65);
+      const pullbackAbsorptionGuard =
+        barClv < -0.22 && !current.vwapReclaim && !current.liquiditySweepReclaim ? -0.45 : 0;
+      ensembleCore =
+        1.65 *
+        Math.tanh(
+          (trendBase + pullbackZ + macdLift + vwapSweetSpot + pullbackAbsorptionGuard) / 1.65
+        );
     } else {
-      // Consolidation / Range Mode: correlated beta-residual catch-up with confirmation, never unconfirmed downtrends
+      // Consolidation / Range Mode: correlated beta-residual catch-up with buyer absorption confirmation
       const bearPenalty =
-        isBearishTrend && !current.vwapReclaim && !current.liquiditySweepReclaim ? -0.95 : 0;
+        (isBearishTrend || (current.minusDi14 > current.plusDi14 + 4 && emaSpread < -0.05)) &&
+        !current.vwapReclaim &&
+        !current.liquiditySweepReclaim
+          ? -0.95
+          : 0;
+      const weakMomentumPenalty =
+        emaSpread < -0.1 &&
+        macdNorm < -0.2 &&
+        !current.vwapReclaim &&
+        !current.liquiditySweepReclaim
+          ? -0.45
+          : 0;
+      const weakClosePenalty =
+        barClv < -0.2 && !current.vwapReclaim && !current.liquiditySweepReclaim ? -0.4 : 0;
       const lagCatchup =
         corrToSpy >= 0.35 && residualZ < -0.45
           ? clampValue(-residualZ * 0.55 * corrConfidence, 0, 1.15)
           : clampValue(-zScore20 * 0.4 * ensZWeight + rsiCentered * 0.3 * weights.rsi, -1.0, 0.9);
-      ensembleCore = 1.55 * Math.tanh((lagCatchup + bearPenalty) / 1.55);
+      ensembleCore =
+        1.55 *
+        Math.tanh((lagCatchup + bearPenalty + weakMomentumPenalty + weakClosePenalty) / 1.55);
     }
 
     const cVol = clampValue(volAligned * weights.volume * 0.6, -0.45, 0.55);
@@ -1618,11 +1685,19 @@ export function adaptMetaWeights(
       const vwapDist = s.vwapDistPct ?? 0;
 
       if (strategyId === 'mean-reversion') {
+        const erBlendSnap = 0.6 * er5 + 0.4 * er20;
+        const mrVolPenalty = clampValue(
+          Math.max(0, atrNorm - 1.0) * (1 - erBlendSnap) * 1.5 +
+            Math.max(0, 0.22 - erBlendSnap) * 0.4 +
+            thinLiq,
+          0,
+          2.4
+        );
         const trendRegimeFit = isBearish
           ? -clampValue(0.35 + Math.max(0, adx - 16) / 14, 0.35, 1.35)
-          : adx >= 22
-            ? -clampValue((adx - 20) / 14, 0, 0.9)
-            : clampValue((22 - adx) / 12, 0, 0.85) + (clv >= 0.15 ? 0.25 : clv < -0.25 ? -0.45 : 0);
+          : adx >= 26
+            ? -clampValue((adx - 24) / 14, 0, 0.9)
+            : clampValue((26 - adx) / 14, 0, 0.85) + (clv >= 0.15 ? 0.25 : clv < -0.25 ? -0.45 : 0);
         const vwapFairness =
           vwapDist < 0
             ? clv >= 0
@@ -1635,12 +1710,12 @@ export function adaptMetaWeights(
           vwapFairness,
           breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
           residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.2, 1.2) * corrConfidence,
-          volatilityPenalty,
+          volatilityPenalty: clv >= 0.15 ? Math.max(0, mrVolPenalty * 0.7) : mrVolPenalty,
         };
       } else if (strategyId === 'regime-ensemble') {
         const trendRegimeFit = isBearish
           ? -clampValue(0.4 + Math.max(0, adx - 16) / 15, 0.4, 1.3)
-          : clampValue((adx - 18) / 16, -0.5, 1.0);
+          : clampValue((adx - 18) / 16, -0.45, 1.0);
         metaFeatures = {
           primaryConviction,
           trendRegimeFit: clampValue(trendRegimeFit, -1.4, 1.3),
