@@ -595,9 +595,9 @@ async function startServer() {
         let enrichedRawBySymbol = rawCompletedBySymbol;
         if (cfg.feed === 'iex' && Object.keys(rawCompletedBySymbol).length > 0) {
           const overlay = await enrichUniverseWithConsolidatedVolume(rawCompletedBySymbol).catch(
-            () => ({ enrichedBySymbol: rawCompletedBySymbol, overlaidSymbols: 0 })
+            () => ({ barsBySymbol: rawCompletedBySymbol, overlaidSymbols: 0 })
           );
-          enrichedRawBySymbol = overlay.enrichedBySymbol;
+          enrichedRawBySymbol = overlay.barsBySymbol ?? rawCompletedBySymbol;
           if (overlay.overlaidSymbols > 0) {
             volumeFeedMode = 'alpaca-iex+yahoo';
           }
@@ -608,7 +608,7 @@ async function startServer() {
         for (const item of fetched) {
           if (!item) continue;
           if (item.rawCompleted) {
-            const mergedRaw = enrichedRawBySymbol[item.sym] ?? item.rawCompleted;
+            const mergedRaw = enrichedRawBySymbol?.[item.sym] ?? item.rawCompleted;
             nextCandles[item.sym] = enrichMarketIntelligence(mergedRaw);
           } else if (item.fallbackCandles) {
             nextCandles[item.sym] = item.fallbackCandles;
@@ -683,6 +683,7 @@ async function startServer() {
         let nextSleeves = { ...liveState.sleeves };
         for (const strat of STRATEGY_LIST) {
           const pf = nextSleeves[strat.id];
+          if (!pf) continue;
           let pfPositions = pf.positions;
           let addedPosition = false;
           for (const sym of loadedSymbols) {
@@ -1786,10 +1787,10 @@ async function startServer() {
           cfg.feed === 'iex'
             ? (
                 await enrichUniverseWithConsolidatedVolume({ [symbol]: rawBars }).catch(() => ({
-                  enrichedBySymbol: { [symbol]: rawBars },
+                  barsBySymbol: { [symbol]: rawBars },
                   overlaidSymbols: 0,
                 }))
-              ).enrichedBySymbol[symbol] ?? rawBars
+              ).barsBySymbol?.[symbol] ?? rawBars
             : rawBars;
         const enriched = enrichMarketIntelligence(mergedBars);
         const nextCandles = {

@@ -11,6 +11,7 @@ import {
   buildAllowedFredUrl,
   buildAllowedYahooChartUrl,
   computeMacroRegimeContext,
+  enrichUniverseWithConsolidatedVolume,
   mergeConsolidatedVolumeBars,
   parseFredCsvLatest,
   parseYahooChartBars,
@@ -2787,7 +2788,7 @@ describe('Layer Separation & Research Integrity', () => {
       useBreadthFilter: false,
     };
 
-    const decision = evaluateModel('NVDA', series, cfg, DEFAULT_WEIGHTS, false, 0, undefined, undefined, {
+    const decision = evaluateModel('NVDA', series, cfg, DEFAULT_WEIGHTS, false, 0, undefined, {
       metaWeights: DEFAULT_META_WEIGHTS,
       flattenBeforeClose: false,
     });
@@ -3583,8 +3584,8 @@ describe('Layer Separation & Research Integrity', () => {
     const earlySelloffBar: Candle = {
       ...tail,
       isRegularHours: true,
-      timestamp: '12-09 11:00',
-      sessionWindow: 'Morning Trend',
+      timestamp: '12-09 10:15',
+      sessionWindow: 'Open Drive',
       regime: 'Mean Reverting',
       adx14: 26.2,
       plusDi14: 15,
@@ -3657,8 +3658,12 @@ describe('Layer Separation & Research Integrity', () => {
     expect(mrWfo).toBeDefined();
     expect(mrWfo!.tradeCount).toBeGreaterThanOrEqual(3);
   });
+
+  it('Consolidated volume overlay returns barsBySymbol keyed by SPY without undefined dereference', async () => {
+    const { rawCandles } = generateRawSeries('SPY', 40, 505);
+    const result = await enrichUniverseWithConsolidatedVolume({ SPY: rawCandles }, 1);
+    expect(result).toHaveProperty('barsBySymbol');
+    expect(result.barsBySymbol.SPY).toBeDefined();
+    expect(result.barsBySymbol.SPY.length).toBe(rawCandles.length);
+  });
 });
-
-
-
-
