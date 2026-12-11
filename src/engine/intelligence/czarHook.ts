@@ -13,12 +13,22 @@ import type {
   CzarAttributionStageStats,
   CzarAttributionSummary,
   CzarBand,
+  CzarConditionSlice,
   CzarCounterfactualBucket,
+  CzarElasticState,
   CzarIntegrationMode,
+  CzarScoreDeltaRegimeRow,
   CzarSignalContext,
+  CzarStallExitHorizonStats,
+  CzarStateDwellRow,
+  CzarStateTransitionStats,
+  CzarThinTapeAttributionRow,
   CzarTurnState,
+  CzarWalkForwardDiagnostics,
+  MarketRegime,
   SignalAction,
   StrategyId,
+  SymbolId,
   TradeFill,
 } from '../types';
 
@@ -642,4 +652,393 @@ export function summarizeCzarAttributionLog(
     lowImpactWinRatePct: lowImpactStats.winRatePct,
   };
 }
+
+const ELASTIC_STATE_ORDER: ReadonlyArray<CzarElasticState> = [
+  'neutral',
+  'elastic-dip',
+  'dip-tension',
+  'dip-fracture',
+  'elastic-stall',
+  'upside-breakout',
+];
+
+const REGIME_ORDER: ReadonlyArray<MarketRegime> = [
+  'Trend Up',
+  'Trend Down',
+  'Mean Reverting',
+  'High Volatility',
+  'Consolidation',
+];
+
+/**
+ * Measures dwell lengths, state frequencies, and 1-bar ping-pong chatter (A -> B -> A)
+ * across the six operational Czar 2.1 states. Strictly passive read-only telemetry.
+ */
+export function computeCzarStateTransitionStats(
+  marketBySymbol: Record<SymbolId, ReadonlyArray<Candle>>,
+  startIndex = 25
+): CzarStateTransitionStats {
+  const barCounts = new Map<CzarElasticState, number>();
+  const episodes = new Map<CzarElasticState, number>();
+  const dwellSums = new Map<CzarElasticState, number>();
+  const transitionCounts = new Map<string, number>();
+
+  let totalBars = 0;
+  let totalTransitions = 0;
+  let pingPongFlips = 0;
+
+  for (const state of ELASTIC_STATE_ORDER) {
+    barCounts.set(state, 0);
+    episodes.set(state, 0);
+    dwellSums.set(state, 0);
+  }
+
+  for (const candles of Object.values(marketBySymbol)) {
+    const seq = candles.filter((c) => c.index >= startIndex && c.isRegularHours);
+    if (seq.length === 0) continue;
+
+    let runState: CzarElasticState | null = null;
+    let runLen = 0;
+    let prevPrevState: CzarElasticState | null = null;
+    let prevState: CzarElasticState | null = null;
+
+    for (const c of seq) {
+      const st = c.czarElasticState ?? 'neutral';
+      totalBars += 1;
+      barCounts.set(st, (barCounts.get(st) ?? 0) + 1);
+
+      if (runState === null) {
+        runState = st;
+        runLen = 1;
+      } else if (st === runState) {
+        runLen += 1;
+      } else {
+        episodes.set(runState, (episodes.get(runState) ?? 0) + 1);
+        dwellSums.set(runState, (dwellSums.get(runState) ?? 0) + runLen);
+        totalTransitions += 1;
+        const key = `${runState}->${st}`;
+        transitionCounts.set(key, (transitionCounts.get(key) ?? 0) + 1);
+        if (runLen === 1 && prevPrevState !== null && st === prevPrevState) {
+          pingPongFlips += 1;
+        }
+        runState = st;
+        runLen = 1;
+      }
+
+      prevPrevState = prevState;
+      prevState = st;
+    }
+
+    if (runState !== null) {
+      episodes.set(runState, (episodes.get(runState) ?? 0) + 1);
+      dwellSums.set(runState, (dwellSums.get(runState) ?? 0) + runLen);
+    }
+  }
+
+  const byState: CzarStateDwellRow[] = ELASTIC_STATE_ORDER.map((state) => {
+    const barCount = barCounts.get(state) ?? 0;
+    const episodeCount = episodes.get(state) ?? 0;
+    const dwellTotal = dwellSums.get(state) ?? 0;
+    return {
+      state,
+      barCount,
+      sharePct: totalBars > 0 ? Number(((barCount / totalBars) * 100).toFixed(1)) : 0,
+      episodeCount,
+      avgDwellBars: episodeCount > 0 ? Number((dwellTotal / episodeCount).toFixed(2)) : 0,
+    };
+  });
+
+  const topTransitions = Array.from(transitionCounts.entries())
+    .map(([key, count]) => {
+      const [from, to] = key.split('->') as [CzarElasticState, CzarElasticState];
+      return { from, to, count };
+    })
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+
+  return {
+    totalBars,
+    totalTransitions,
+    pingPongFlips,
+    pingPongRatePct:
+      totalTransitions > 0 ? Number(((pingPongFlips / totalTransitions) * 100).toFixed(1)) : 0,
+    byState,
+    topTransitions,
+  };
+}
+
+function summarizeConditionSlice(
+  id: string,
+  label: string,
+  records: ReadonlyArray<CzarAttributionRecord>
+): CzarConditionSlice {
+  const stats = summarizeAttributionSubset(records);
+  const wins = records.filter(
+    (r) => r.status === 'RESOLVED' && (r.virtualNetPnlPct ?? 0) > 0
+  ).length;
+  return {
+    id,
+    label,
+    count: stats.resolvedCount,
+    winCount: wins,
+    winRatePct: stats.winRatePct,
+    avgNetPnlPct: stats.avgNetPnlPct,
+  };
+}
+
+/**
+ * Strictly passive diagnostic aggregator for Walk-Forward validation:
+ * 1) Stall-exit counterfactual Exit Value Added (R_actual - R_hold_h) at h = 1, 2, 4, 8 bars
+ * 2) Elastic-dip regime conditioning & regime-stratified score-delta attribution
+ * 3) Six-state dwell & ping-pong transition stability
+ * 4) Thin-tape vs observed feed liquidity attribution
+ */
+export function summarizeWalkForwardCzarDiagnostics(params: {
+  marketBySymbol: Record<SymbolId, ReadonlyArray<Candle>>;
+  attributionRecords: ReadonlyArray<CzarAttributionRecord>;
+  closedTrades: ReadonlyArray<TradeFill>;
+  splitIndex: number;
+  scope?: 'OOS' | 'ALL';
+}): CzarWalkForwardDiagnostics {
+  const { marketBySymbol, attributionRecords, closedTrades, splitIndex, scope = 'OOS' } = params;
+
+  const scopedAttr =
+    scope === 'OOS'
+      ? attributionRecords.filter((r) => r.openedAtIndex >= splitIndex)
+      : [...attributionRecords];
+  const resolvedAttr = scopedAttr.filter(
+    (r) => r.status === 'RESOLVED' && typeof r.virtualNetPnlPct === 'number'
+  );
+
+  const scopedSells = closedTrades.filter(
+    (t) =>
+      t.side === 'SELL' &&
+      t.realizedPnl !== null &&
+      (scope === 'OOS' ? t.candleIndex >= splitIndex : true)
+  );
+
+  // Build quick index map per symbol for O(1) counterfactual bar lookup
+  const candleLookupBySymbol = new Map<
+    SymbolId,
+    { series: ReadonlyArray<Candle>; posByCandleIndex: Map<number, number> }
+  >();
+  for (const [sym, series] of Object.entries(marketBySymbol)) {
+    const posMap = new Map<number, number>();
+    series.forEach((c, idx) => posMap.set(c.index, idx));
+    candleLookupBySymbol.set(sym, { series, posByCandleIndex: posMap });
+  }
+
+  // 1. Stall exit counterfactuals: Exit Value Added = R_actual_exit - R_hold_h
+  const horizons: ReadonlyArray<1 | 2 | 4 | 8> = [1, 2, 4, 8];
+  const stallExitHorizons: CzarStallExitHorizonStats[] = horizons.map((h) => {
+    const stallDeltas: number[] = [];
+    const elasticStateDeltas: number[] = [];
+    const otherDeltas: number[] = [];
+
+    for (const fill of scopedSells) {
+      const entryPx = fill.entryPrice;
+      if (!entryPx || entryPx <= 0) continue;
+      const lookup = candleLookupBySymbol.get(fill.symbol);
+      if (!lookup) continue;
+      const arrIdx = lookup.posByCandleIndex.get(fill.candleIndex);
+      if (arrIdx === undefined) continue;
+      const futureBar = lookup.series[arrIdx + h];
+      if (!futureBar || futureBar.close <= 0) continue;
+
+      const actualRetPct = ((fill.price - entryPx) / entryPx) * 100;
+      const holdRetPct = ((futureBar.close - entryPx) / entryPx) * 100;
+      const exitValueAdded = actualRetPct - holdRetPct;
+
+      const isExplicitStall = fill.reason.toLowerCase().includes('elastic rally stall');
+      const isElasticStallBar = fill.czarElasticState === 'elastic-stall';
+
+      if (isExplicitStall) {
+        stallDeltas.push(exitValueAdded);
+      } else if (isElasticStallBar) {
+        elasticStateDeltas.push(exitValueAdded);
+      } else {
+        otherDeltas.push(exitValueAdded);
+      }
+    }
+
+    const avg = (arr: number[]) =>
+      arr.length > 0
+        ? Number((arr.reduce((s, v) => s + v, 0) / arr.length).toFixed(3))
+        : null;
+    const beatPct = (arr: number[]) =>
+      arr.length > 0
+        ? Number(((arr.filter((v) => v > 0).length / arr.length) * 100).toFixed(1))
+        : null;
+
+    return {
+      horizonBars: h,
+      stallCount: stallDeltas.length,
+      stallValueAddedPct: avg(stallDeltas),
+      stallWinBeatPct: beatPct(stallDeltas),
+      elasticStateExitCount: elasticStateDeltas.length,
+      elasticStateValueAddedPct: avg(elasticStateDeltas),
+      otherExitCount: otherDeltas.length,
+      otherValueAddedPct: avg(otherDeltas),
+    };
+  });
+
+  // 2. Elastic-dip regime conditioning
+  const elasticDips = resolvedAttr.filter((r) => r.czarElasticState === 'elastic-dip');
+  const elasticDipSlices: CzarConditionSlice[] = [
+    summarizeConditionSlice('dip-all', 'All Elastic-Dip Candidates', elasticDips),
+    summarizeConditionSlice(
+      'dip-high-vol',
+      'High Volatility (ATR >= 1.25x or High Vol)',
+      elasticDips.filter(
+        (r) => (r.atrPct20Norm ?? 1) >= 1.25 || r.regime === 'High Volatility'
+      )
+    ),
+    summarizeConditionSlice(
+      'dip-ord-vol',
+      'Ordinary Volatility (ATR < 1.25x)',
+      elasticDips.filter(
+        (r) => (r.atrPct20Norm ?? 1) < 1.25 && r.regime !== 'High Volatility'
+      )
+    ),
+    summarizeConditionSlice(
+      'dip-dt-pos',
+      'Trend Accel Positive (dT > 0)',
+      elasticDips.filter((r) => (r.czarTrendDelta ?? 0) > 0)
+    ),
+    summarizeConditionSlice(
+      'dip-dt-neg',
+      'Trend Accel Negative (dT <= 0)',
+      elasticDips.filter((r) => (r.czarTrendDelta ?? 0) <= 0)
+    ),
+    summarizeConditionSlice(
+      'dip-breadth-up',
+      'Breadth Supportive (>= 50% up)',
+      elasticDips.filter((r) => (r.breadthSupport ?? 0.5) >= 0.5)
+    ),
+    summarizeConditionSlice(
+      'dip-breadth-dn',
+      'Breadth Weak (< 50% up)',
+      elasticDips.filter((r) => (r.breadthSupport ?? 0.5) < 0.5)
+    ),
+    summarizeConditionSlice(
+      'dip-meta-pass',
+      'Meta-Labeler Accepted',
+      elasticDips.filter(
+        (r) =>
+          typeof r.metaPassProb === 'number' &&
+          r.metaPassProb >= (r.metaThreshold ?? 0.54)
+      )
+    ),
+    summarizeConditionSlice(
+      'dip-meta-reject',
+      'Meta-Labeler Rejected',
+      elasticDips.filter((r) => r.blockedStage === 'META_LABELER')
+    ),
+    summarizeConditionSlice(
+      'dip-cap-expanded',
+      'Channel Capacity R >= 1.0',
+      elasticDips.filter((r) => (r.czarRegimeScale ?? 1) >= 1.0)
+    ),
+    summarizeConditionSlice(
+      'dip-cap-compressed',
+      'Channel Capacity R < 1.0',
+      elasticDips.filter((r) => (r.czarRegimeScale ?? 1) < 1.0)
+    ),
+  ];
+
+  // Regime-stratified score delta attribution (confounding control)
+  const scoreDeltaByRegime: CzarScoreDeltaRegimeRow[] = REGIME_ORDER.map((regime) => {
+    const inRegime = resolvedAttr.filter((r) => r.regime === regime);
+    const neg = summarizeAttributionSubset(inRegime.filter((r) => r.czarScoreDelta < 0));
+    const pos = summarizeAttributionSubset(inRegime.filter((r) => r.czarScoreDelta > 0));
+    return {
+      regime,
+      negCount: neg.resolvedCount,
+      negWinRatePct: neg.winRatePct,
+      negAvgPnlPct: neg.avgNetPnlPct,
+      posCount: pos.resolvedCount,
+      posWinRatePct: pos.winRatePct,
+      posAvgPnlPct: pos.avgNetPnlPct,
+    };
+  }).filter((row) => row.negCount > 0 || row.posCount > 0);
+
+  // 3. State transition stability across universe
+  const stateStability = computeCzarStateTransitionStats(
+    marketBySymbol,
+    scope === 'OOS' ? splitIndex : 25
+  );
+
+  // 4. Thin-tape vs observed feed liquidity attribution
+  const impactByTradeKey = new Map<string, number>();
+  for (const t of closedTrades) {
+    if (t.side === 'BUY') {
+      impactByTradeKey.set(`${t.strategyId ?? ''}-${t.symbol}-${t.candleIndex}`, t.impactBps);
+    }
+  }
+  const summarizeThinTapeBucket = (
+    id: string,
+    label: string,
+    subset: ReadonlyArray<CzarAttributionRecord>
+  ): CzarThinTapeAttributionRow => {
+    const base = summarizeAttributionSubset(subset);
+    const resolved = subset.filter((r) => r.status === 'RESOLVED');
+    const impactZs = resolved
+      .map((r) => r.obsRangeImpactZ)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const execImpacts = resolved
+      .map((r) => impactByTradeKey.get(`${r.strategyId}-${r.symbol}-${r.openedAtIndex}`))
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+
+    return {
+      id,
+      label,
+      count: base.resolvedCount,
+      winRatePct: base.winRatePct,
+      avgNetPnlPct: base.avgNetPnlPct,
+      avgRangeImpactZ:
+        impactZs.length > 0
+          ? Number((impactZs.reduce((s, v) => s + v, 0) / impactZs.length).toFixed(3))
+          : null,
+      avgImpactBps:
+        execImpacts.length > 0
+          ? Number((execImpacts.reduce((s, v) => s + v, 0) / execImpacts.length).toFixed(2))
+          : null,
+    };
+  };
+
+  const thinTapeAttribution: CzarThinTapeAttributionRow[] = [
+    summarizeThinTapeBucket(
+      'thin-tape',
+      'Thin Tape (clock logV < -1.0)',
+      resolvedAttr.filter((r) => (r.czarVolZ ?? 0) < CZAR_SHADOW_THRESHOLDS.thinTapeLogVolZ)
+    ),
+    summarizeThinTapeBucket(
+      'normal-tape',
+      'Normal / Active Tape (clock logV >= -1.0)',
+      resolvedAttr.filter((r) => (r.czarVolZ ?? 0) >= CZAR_SHADOW_THRESHOLDS.thinTapeLogVolZ)
+    ),
+    ...(['alpaca-iex', 'yahoo-consolidated', 'alpaca-sip', 'sim'] as const)
+      .map((src) =>
+        summarizeThinTapeBucket(
+          `feed-${src}`,
+          `Feed Source: ${src}`,
+          resolvedAttr.filter((r) => (r.volumeSource ?? 'sim') === src)
+        )
+      )
+      .filter((row) => row.count > 0),
+  ];
+
+  return {
+    scopeLabel: scope,
+    splitIndex,
+    attributionSummary: summarizeCzarAttributionLog(scopedAttr),
+    attributionRecords: scopedAttr,
+    stallExitHorizons,
+    elasticDipSlices,
+    scoreDeltaByRegime,
+    stateStability,
+    thinTapeAttribution,
+  };
+}
+
 

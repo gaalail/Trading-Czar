@@ -22,6 +22,7 @@ import {
   computeCausalSectorResiduals,
   snapshotObservationalTelemetry,
 } from './intelligence/observationalTelemetry';
+import { summarizeWalkForwardCzarDiagnostics } from './intelligence/czarHook';
 import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
@@ -45,6 +46,7 @@ import type {
   Candle,
   CzarAdmissionEffect,
   CzarAttributionRecord,
+  CzarWalkForwardDiagnostics,
   DeskMetaAllocatorState,
   EntryFeatureSnapshot,
   ModelDecision,
@@ -1087,25 +1089,40 @@ function advanceAndRecordCzarAttribution(
   portfolio: PortfolioState,
   marketBySymbol: Record<SymbolId, Candle[]>,
   config: StrategyConfig,
-  evaluated: Array<{ symbol: SymbolId; candles: Candle[]; decision: ModelDecision }>,
+  evaluated: Array<{
+    symbol: SymbolId;
+    candles: Candle[];
+    decision: ModelDecision;
+    breadth?: ReturnType<typeof computeMarketBreadth>;
+  }>,
   limits: RiskLimits,
-  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>
+  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>,
+  maxResolvedRecords = 240,
+  resolvedSink?: CzarAttributionRecord[]
 ): CzarAttributionRecord[] {
   const updated: CzarAttributionRecord[] = [];
   const feeDrag = (2 * config.feeBps) / 10000;
+  const seenKeys = new Set<string>();
 
   for (const rec of portfolio.attributionLog ?? []) {
     if (rec.status === 'RESOLVED') {
-      updated.push(rec);
+      if (resolvedSink) {
+        resolvedSink.push(rec);
+      } else {
+        seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
+        updated.push(rec);
+      }
       continue;
     }
     const candles = marketBySymbol[rec.symbol];
     if (!candles || candles.length === 0) {
+      seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
       updated.push(rec);
       continue;
     }
     const latestBar = candles[candles.length - 1];
     if (latestBar.timestamp === rec.openedAtTimestamp) {
+      seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
       updated.push(rec);
       continue;
     }
@@ -1139,7 +1156,7 @@ function advanceAndRecordCzarAttribution(
           : hitEod
             ? 'EOD'
             : 'VERTICAL';
-      updated.push({
+      const resolvedItem: CzarAttributionRecord = {
         ...rec,
         status: 'RESOLVED',
         barsHeld: nextHeld,
@@ -1148,8 +1165,15 @@ function advanceAndRecordCzarAttribution(
         exitReason,
         virtualNetPnlPct: Number((virtualPnlPct * 100).toFixed(3)),
         outcomeLabel: virtualPnlPct > 0 ? 1 : 0,
-      });
+      };
+      if (resolvedSink) {
+        resolvedSink.push(resolvedItem);
+      } else {
+        seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
+        updated.push(resolvedItem);
+      }
     } else {
+      seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
       updated.push({ ...rec, barsHeld: nextHeld });
     }
   }
@@ -1174,10 +1198,9 @@ function advanceAndRecordCzarAttribution(
       attr.preCzarBuyProb >= attr.preCzarGate;
     if (!interesting) continue;
 
-    const alreadyLogged = updated.some(
-      (r) => r.symbol === item.symbol && r.openedAtTimestamp === latestBar.timestamp
-    );
-    if (alreadyLogged) continue;
+    const entryKey = `${item.symbol}|${latestBar.timestamp}`;
+    if (seenKeys.has(entryKey)) continue;
+    seenKeys.add(entryKey);
 
     const guards = computeAtrScaledRiskGuards(latestBar, config);
     const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
@@ -1188,6 +1211,11 @@ function advanceAndRecordCzarAttribution(
       marketBySymbol,
       benchmarkBarsBySymbol
     );
+    const breadthObs = item.breadth ?? computeMarketBreadth(marketBySymbol, item.symbol);
+
+    const breadthTotal = breadthObs.advancingCount + breadthObs.decliningCount;
+    const breadthUpRatio =
+      breadthTotal > 0 ? breadthObs.advancingCount / breadthTotal : 0.5;
 
     updated.push({
       id: `attr-${config.id}-${item.symbol}-${latestBar.timestamp}`,
@@ -1214,6 +1242,13 @@ function advanceAndRecordCzarAttribution(
       czarYield: latestBar.czarYield,
       czarElasticState: latestBar.czarElasticState,
       czarVolZ: latestBar.czarVolZ,
+      czarTrendDelta: latestBar.czarTrendDelta,
+      czarRegimeScale: latestBar.czarRegimeScale,
+      regime: latestBar.regime,
+      atrPct20Norm: latestBar.atrPct20Norm,
+      breadthSupport: Number(breadthUpRatio.toFixed(4)),
+      volumeSource: latestBar.volumeSource,
+      metaThreshold: config.metaThreshold,
       obsRangeImpactZ: priceImpact.obsRangeImpactZ,
       obsReturnImpactZ: priceImpact.obsReturnImpactZ,
       obsSectorBench: sectorObs.obsSectorBench,
@@ -1227,7 +1262,9 @@ function advanceAndRecordCzarAttribution(
   }
 
   const openRecs = updated.filter((r) => r.status === 'OPEN');
-  const resolvedRecs = updated.filter((r) => r.status === 'RESOLVED').slice(-240);
+  const resolvedRecs = updated
+    .filter((r) => r.status === 'RESOLVED')
+    .slice(-Math.max(1, maxResolvedRecords));
   return [...resolvedRecs, ...openRecs];
 }
 
@@ -1271,6 +1308,8 @@ export function stepAISignals(
   options?: {
     entriesEnabled?: boolean;
     recordAttributionLog?: boolean;
+    maxResolvedAttributionRecords?: number;
+    attributionResolvedSink?: CzarAttributionRecord[];
     allocatorSizeScale?: number;
     macroExposureScale?: number;
     deskExposures?: {
@@ -1365,6 +1404,7 @@ export function stepAISignals(
         avgEntryPrice: pos.avgEntryPrice,
         cusumLocked: nextPortfolio.cusumLocked,
         flattenBeforeClose: limits.flattenBeforeClose,
+        enforceMarketHours: limits.enforceMarketHours,
         assumedEquity: currentEquity,
         calibration: {
           winRate: nextPortfolio.emaWinRate,
@@ -1391,7 +1431,7 @@ export function stepAISignals(
     }
 
     decisions[sym] = decision;
-    return { symbol: sym, candles, decision };
+    return { symbol: sym, candles, decision, breadth };
   });
 
   if (entriesEnabled) {
@@ -1411,7 +1451,9 @@ export function stepAISignals(
           config,
           evaluated,
           limits,
-          options?.benchmarkBarsBySymbol
+          options?.benchmarkBarsBySymbol,
+          options?.maxResolvedAttributionRecords,
+          options?.attributionResolvedSink
         ),
       };
     }
@@ -1837,6 +1879,22 @@ function simulateSingleSymbolWalkForward(params: {
     const unrealizedPct = shares > 0 && avgEntry > 0 ? (bar.close - avgEntry) / avgEntry : 0;
     const breadth = breadthAtBar ? breadthAtBar(i) : undefined;
     const barsHeld = shares > 0 ? Math.max(0, bar.index - openedAtIndex) : 0;
+    const inOos = i >= splitIndex;
+    if (i === splitIndex) {
+      oosStartEquity = cash + shares * bar.close;
+      // Isolate IS CUSUM lock & collapsed EV priors cleanly at OOS boundary while keeping learned weights frozen
+      cusumState = {
+        brierCusum: 0,
+        rollingBrierEma: 0.22,
+        cusumLocked: false,
+        cusumLockTrips: 0,
+      };
+      emaWinRate = 0.5;
+      emaAvgWinPct = strategy.takeProfitPct;
+      emaAvgLossPct = strategy.stopLossPct;
+      resolvedOutcomeCount = 0;
+    }
+
     const currentEq = cash + shares * bar.close;
     let decision = evaluateModel(
       symbol,
@@ -1853,6 +1911,7 @@ function simulateSingleSymbolWalkForward(params: {
         avgEntryPrice: avgEntry,
         cusumLocked: cusumState.cusumLocked,
         flattenBeforeClose: limits.flattenBeforeClose,
+        enforceMarketHours: limits.enforceMarketHours,
         assumedEquity: currentEq,
         calibration: {
           winRate: emaWinRate,
@@ -1865,11 +1924,6 @@ function simulateSingleSymbolWalkForward(params: {
 
     if (limits.flattenBeforeClose && shares > 0 && isPreCloseFlattenWindow(bar)) {
       decision = { ...decision, action: 'SELL' };
-    }
-
-    const inOos = i >= splitIndex;
-    if (i === splitIndex) {
-      oosStartEquity = cash + shares * bar.close;
     }
 
     const blockedPreCloseEntry =
@@ -2172,16 +2226,21 @@ function calcSortinoFromSeries(series: number[]): number {
  * under full Risk Gateway constraints (portfolio exposure, single-position cap,
  * SPY-correlation cap, liquidity participation, and frozen OOS Perceptron weights).
  */
-export function runPortfolioWalkForward(
+function executePortfolioWalkForward(
   initialCapital = 100000,
   bars = 240,
   inSamplePct = 65,
-  feeBpsOverride?: number,
-  customDatasets?: CustomDatasetMap,
-  strategyConfigsOverride?: Record<StrategyId, StrategyConfig>,
-  limits: RiskLimits = DEFAULT_RISK_LIMITS,
-  universeSymbols?: SymbolId[]
-): PortfolioBacktestSummary[] {
+  feeBpsOverride: number | undefined,
+  customDatasets: CustomDatasetMap | undefined,
+  strategyConfigsOverride: Record<StrategyId, StrategyConfig> | undefined,
+  limits: RiskLimits,
+  universeSymbols: SymbolId[] | undefined,
+  collectDiagnostics: boolean,
+  diagnosticScope: 'OOS' | 'ALL' = 'OOS'
+): {
+  summaries: PortfolioBacktestSummary[];
+  diagnostics: CzarWalkForwardDiagnostics | null;
+} {
   const seed = 409;
   const warmup = 25;
   const activeStrategies = strategyConfigsOverride
@@ -2209,7 +2268,7 @@ export function runPortfolioWalkForward(
 
   const effectiveBars = Number.isFinite(minBars) ? minBars : 0;
   if (effectiveBars <= warmup + 2) {
-    return activeStrategies.map((strategy) => ({
+    const summaries = activeStrategies.map((strategy) => ({
       strategyId: strategy.id,
       strategyVersion: strategy.version,
       strategyName: strategy.name,
@@ -2229,6 +2288,18 @@ export function runPortfolioWalkForward(
       finalEquity: initialCapital,
       validationFlags: ['Low Sample'],
     }));
+    return {
+      summaries,
+      diagnostics: collectDiagnostics
+        ? summarizeWalkForwardCzarDiagnostics({
+            marketBySymbol: enrichedBySymbol,
+            attributionRecords: [],
+            closedTrades: [],
+            splitIndex: warmup,
+            scope: diagnosticScope,
+          })
+        : null,
+    };
   }
   const availableBars = effectiveBars - warmup;
   const clampedMargin = Math.min(15, Math.max(2, Math.floor(availableBars / 2)));
@@ -2239,7 +2310,10 @@ export function runPortfolioWalkForward(
     Math.min(maxSplit, Math.floor((effectiveBars * inSamplePct) / 100))
   );
 
-  return activeStrategies.map((strategy) => {
+  const allAttributionRecords: CzarAttributionRecord[] = [];
+  const allTrades: TradeFill[] = [];
+
+  const summaries = activeStrategies.map((strategy) => {
     const effectiveFeeBps = feeBpsOverride ?? strategy.feeBps;
     const effectiveConfig: StrategyConfig = { ...strategy, feeBps: effectiveFeeBps };
 
@@ -2247,7 +2321,6 @@ export function runPortfolioWalkForward(
     for (const sym of symbols) {
       initPrefix[sym] = enrichedBySymbol[sym].slice(0, warmup + 1);
     }
-
     let portfolio = createInitialPortfolio(effectiveConfig.id, initialCapital, initPrefix);
     const isEquitySeries: number[] = [];
     const oosEquitySeries: number[] = [];
@@ -2270,6 +2343,18 @@ export function runPortfolioWalkForward(
       const inOos = i >= splitIndex;
       if (i === splitIndex) {
         oosStartEquity = computeTotalEquity(portfolio, prefixMarket);
+        // Isolate IS CUSUM lock & collapsed EV calibration from poisoning OOS while keeping learned weights frozen
+        portfolio = {
+          ...portfolio,
+          brierCusum: 0,
+          rollingBrierEma: 0.22,
+          cusumLocked: false,
+          cusumLockTrips: 0,
+          emaWinRate: 0.5,
+          emaAvgWinPct: effectiveConfig.takeProfitPct,
+          emaAvgLossPct: effectiveConfig.stopLossPct,
+          resolvedOutcomeCount: 0,
+        };
       }
 
       // Causally update highWaterPrice & markPrice on open positions before evaluating
@@ -2307,8 +2392,11 @@ export function runPortfolioWalkForward(
       // Disable live wall-clock bar-staleness checks during offline historical replay
       const replayLimits: RiskLimits =
         limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
+      const recordAttrThisBar =
+        collectDiagnostics && (diagnosticScope === 'ALL' || inOos);
       const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits, {
-        recordAttributionLog: false,
+        recordAttributionLog: recordAttrThisBar,
+        attributionResolvedSink: recordAttrThisBar ? allAttributionRecords : undefined,
       });
       portfolio = inOos
         ? {
@@ -2328,7 +2416,7 @@ export function runPortfolioWalkForward(
             emaAvgWinPct: prevCalWinPct,
             emaAvgLossPct: prevCalLossPct,
             resolvedOutcomeCount: prevCalCount,
-          } // Freeze primary, meta-labeler, CUSUM, shadow & empirical calibration during OOS validation
+          } // Freeze learned primary & meta-labeler weights + clean OOS priors during OOS validation
         : stepped.portfolio;
 
       const eq = computeTotalEquity(portfolio, prefixMarket);
@@ -2345,6 +2433,11 @@ export function runPortfolioWalkForward(
       } else {
         oosEquitySeries.push(eq);
       }
+    }
+
+    if (collectDiagnostics) {
+      allAttributionRecords.push(...(portfolio.attributionLog ?? []));
+      allTrades.push(...portfolio.trades);
     }
 
     const endMarket = {} as Record<SymbolId, Candle[]>;
@@ -2401,6 +2494,85 @@ export function runPortfolioWalkForward(
       validationFlags,
     };
   });
+
+  return {
+    summaries,
+    diagnostics: collectDiagnostics
+      ? summarizeWalkForwardCzarDiagnostics({
+          marketBySymbol: enrichedBySymbol,
+          attributionRecords: allAttributionRecords,
+          closedTrades: allTrades,
+          splitIndex,
+          scope: diagnosticScope,
+        })
+      : null,
+  };
+}
+
+/**
+ * Portfolio-Level Multi-Asset Walk-Forward Backtest:
+ * Competes the active multi-sector US equity & ETF universe against ONE shared cash pool
+ * under full Risk Gateway constraints (portfolio exposure, single-position cap,
+ * SPY-correlation cap, liquidity participation, and frozen OOS Perceptron weights).
+ */
+export function runPortfolioWalkForward(
+  initialCapital = 100000,
+  bars = 240,
+  inSamplePct = 65,
+  feeBpsOverride?: number,
+  customDatasets?: CustomDatasetMap,
+  strategyConfigsOverride?: Record<StrategyId, StrategyConfig>,
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  universeSymbols?: SymbolId[]
+): PortfolioBacktestSummary[] {
+  return executePortfolioWalkForward(
+    initialCapital,
+    bars,
+    inSamplePct,
+    feeBpsOverride,
+    customDatasets,
+    strategyConfigsOverride,
+    limits,
+    universeSymbols,
+    false
+  ).summaries;
+}
+
+/**
+ * Identical Walk-Forward run with strictly passive Czar 2.1 validation telemetry attached
+ * (stall-exit counterfactuals, regime-conditioned elastic-dip & score-delta slices,
+ * six-state transition stability, thin-tape/feed attribution, and OOS shadow candidates).
+ */
+export function runPortfolioWalkForwardWithDiagnostics(
+  initialCapital = 100000,
+  bars = 240,
+  inSamplePct = 65,
+  feeBpsOverride?: number,
+  customDatasets?: CustomDatasetMap,
+  strategyConfigsOverride?: Record<StrategyId, StrategyConfig>,
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  universeSymbols?: SymbolId[],
+  diagnosticScope: 'OOS' | 'ALL' = 'OOS'
+): {
+  summaries: PortfolioBacktestSummary[];
+  diagnostics: CzarWalkForwardDiagnostics;
+} {
+  const res = executePortfolioWalkForward(
+    initialCapital,
+    bars,
+    inSamplePct,
+    feeBpsOverride,
+    customDatasets,
+    strategyConfigsOverride,
+    limits,
+    universeSymbols,
+    true,
+    diagnosticScope
+  );
+  return {
+    summaries: res.summaries,
+    diagnostics: res.diagnostics!,
+  };
 }
 
 export interface DiscoveredWalkForwardCheck {

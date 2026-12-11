@@ -268,6 +268,75 @@ export interface CzarAttributionSummary {
   lowImpactWinRatePct: number | null;
 }
 
+export interface CzarConditionSlice {
+  id: string;
+  label: string;
+  count: number;
+  winCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+}
+
+export interface CzarScoreDeltaRegimeRow {
+  regime: MarketRegime;
+  negCount: number;
+  negWinRatePct: number | null;
+  negAvgPnlPct: number | null;
+  posCount: number;
+  posWinRatePct: number | null;
+  posAvgPnlPct: number | null;
+}
+
+export interface CzarStallExitHorizonStats {
+  horizonBars: 1 | 2 | 4 | 8;
+  stallCount: number;
+  stallValueAddedPct: number | null;
+  stallWinBeatPct: number | null;
+  elasticStateExitCount: number;
+  elasticStateValueAddedPct: number | null;
+  otherExitCount: number;
+  otherValueAddedPct: number | null;
+}
+
+export interface CzarStateDwellRow {
+  state: CzarElasticState;
+  barCount: number;
+  sharePct: number;
+  episodeCount: number;
+  avgDwellBars: number;
+}
+
+export interface CzarStateTransitionStats {
+  totalBars: number;
+  totalTransitions: number;
+  pingPongFlips: number;
+  pingPongRatePct: number;
+  byState: CzarStateDwellRow[];
+  topTransitions: Array<{ from: CzarElasticState; to: CzarElasticState; count: number }>;
+}
+
+export interface CzarThinTapeAttributionRow {
+  id: string;
+  label: string;
+  count: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+  avgRangeImpactZ: number | null;
+  avgImpactBps: number | null;
+}
+
+export interface CzarWalkForwardDiagnostics {
+  scopeLabel: 'OOS' | 'ALL';
+  splitIndex: number;
+  attributionSummary: CzarAttributionSummary;
+  attributionRecords: CzarAttributionRecord[];
+  stallExitHorizons: CzarStallExitHorizonStats[];
+  elasticDipSlices: CzarConditionSlice[];
+  scoreDeltaByRegime: CzarScoreDeltaRegimeRow[];
+  stateStability: CzarStateTransitionStats;
+  thinTapeAttribution: CzarThinTapeAttributionRow[];
+}
+
 export type MacroStance = 'Calm' | 'Elevated' | 'Stress';
 
 export interface MacroRegimeContext {
@@ -345,6 +414,13 @@ export interface CzarAttributionRecord {
   czarYield?: number;
   czarElasticState?: CzarElasticState;
   czarVolZ?: number;
+  czarTrendDelta?: number;
+  czarRegimeScale?: number;
+  regime?: MarketRegime;
+  atrPct20Norm?: number;
+  breadthSupport?: number;
+  volumeSource?: RawCandle['volumeSource'];
+  metaThreshold?: number;
   obsRangeImpactZ?: number;
   obsReturnImpactZ?: number;
   obsSectorBench?: string;

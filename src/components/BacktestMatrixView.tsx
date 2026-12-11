@@ -1,19 +1,23 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BookmarkPlus, Check, RefreshCw, Upload, X } from 'lucide-react';
+import { Activity, BookmarkPlus, Check, Download, RefreshCw, Upload, X } from 'lucide-react';
 import {
   CORE_SYMBOL_IDS,
   generateSampleScenarioSeries,
   parseHistoricalOhlcvCsv,
   type SampleScenarioId,
 } from '../engine/data/marketData';
+import { downloadTextFile } from '../lib/download';
 import { parseJsonResponse } from '../lib/safeJson';
 import {
   runPortfolioWalkForward,
+  runPortfolioWalkForwardWithDiagnostics,
   runWalkForwardMatrix,
   type CustomDatasetMap,
 } from '../engine/portfolio';
 import type {
   BacktestRow,
+  CzarAttributionRecord,
+  CzarWalkForwardDiagnostics,
   PortfolioBacktestSummary,
   RawCandle,
   RiskLimits,
@@ -83,20 +87,41 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   const [customDatasets, setCustomDatasets] = useState<CustomDatasetMap>({});
   const [datasetError, setDatasetError] = useState<string | null>(null);
   const [loadingAlpaca, setLoadingAlpaca] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [diagnosticScope, setDiagnosticScope] = useState<'OOS' | 'ALL'>('OOS');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const portfolioSummaries = useMemo(() => {
+  const portfolioRun = useMemo<{
+    summaries: PortfolioBacktestSummary[];
+    diagnostics: CzarWalkForwardDiagnostics | null;
+  }>(() => {
     void runVersion;
-    return runPortfolioWalkForward(
-      initialCapital,
-      horizonBars,
-      inSamplePct,
-      feeBps,
-      customDatasets,
-      strategyConfigs,
-      riskLimits,
-      universeSymbols
-    );
+    if (showDiagnostics) {
+      return runPortfolioWalkForwardWithDiagnostics(
+        initialCapital,
+        horizonBars,
+        inSamplePct,
+        feeBps,
+        customDatasets,
+        strategyConfigs,
+        riskLimits,
+        universeSymbols,
+        diagnosticScope
+      );
+    }
+    return {
+      summaries: runPortfolioWalkForward(
+        initialCapital,
+        horizonBars,
+        inSamplePct,
+        feeBps,
+        customDatasets,
+        strategyConfigs,
+        riskLimits,
+        universeSymbols
+      ),
+      diagnostics: null,
+    };
   }, [
     initialCapital,
     horizonBars,
@@ -107,7 +132,12 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     strategyConfigs,
     riskLimits,
     universeSymbols,
+    showDiagnostics,
+    diagnosticScope,
   ]);
+
+  const portfolioSummaries = portfolioRun.summaries;
+  const czarDiagnostics = portfolioRun.diagnostics;
 
   const rows = useMemo(() => {
     void runVersion;
@@ -220,6 +250,93 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     } finally {
       setLoadingAlpaca(false);
     }
+  };
+
+  const handleExportWfoShadowCsv = () => {
+    if (!czarDiagnostics || czarDiagnostics.attributionRecords.length === 0) return;
+    const header = [
+      'Scope',
+      'Strategy',
+      'Symbol',
+      'OpenedAt',
+      'OpenedIndex',
+      'Status',
+      'FinalAction',
+      'BlockedStage',
+      'AdmissionEffect',
+      'PreCzarProb',
+      'PostCzarProb',
+      'CzarScoreDelta',
+      'CzarSizeScale',
+      'MetaPassProb',
+      'NetEvBps',
+      'CzarFactor',
+      'CzarYield',
+      'CzarElasticState',
+      'CzarTrendDelta',
+      'CzarVolZ',
+      'CzarRegimeScale',
+      'Regime',
+      'AtrNorm',
+      'BreadthSupport',
+      'VolumeSource',
+      'ObsRangeImpactZ',
+      'ObsSectorBench',
+      'ObsSectorRes4Bps',
+      'ExitReason',
+      'BarsHeld',
+      'VirtualNetPnlPct',
+      'OutcomeLabel',
+    ];
+    const fmt = (v: number | undefined, d = 4) =>
+      typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
+    const esc = (v: string | number | undefined) => {
+      const s = v === undefined || v === null ? '' : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rowsCsv = czarDiagnostics.attributionRecords.map((r: CzarAttributionRecord) =>
+      [
+        czarDiagnostics.scopeLabel,
+        r.strategyId,
+        r.symbol,
+        r.openedAtTimestamp,
+        r.openedAtIndex,
+        r.status,
+        r.finalAction,
+        r.blockedStage,
+        r.admissionEffect,
+        fmt(r.preCzarBuyProb, 4),
+        fmt(r.postCzarBuyProb, 4),
+        fmt(r.czarScoreDelta, 3),
+        fmt(r.czarSizeScale, 3),
+        fmt(r.metaPassProb, 4),
+        fmt(r.netEvBps, 2),
+        fmt(r.czarFactor, 3),
+        fmt(r.czarYield, 4),
+        r.czarElasticState ?? '',
+        fmt(r.czarTrendDelta, 3),
+        fmt(r.czarVolZ, 3),
+        fmt(r.czarRegimeScale, 4),
+        r.regime ?? '',
+        fmt(r.atrPct20Norm, 3),
+        fmt(r.breadthSupport, 4),
+        r.volumeSource ?? '',
+        fmt(r.obsRangeImpactZ, 3),
+        r.obsSectorBench ?? '',
+        fmt(r.obsSectorRes4Bps, 2),
+        r.exitReason ?? '',
+        r.barsHeld,
+        fmt(r.virtualNetPnlPct, 3),
+        r.outcomeLabel ?? '',
+      ]
+        .map(esc)
+        .join(',')
+    );
+    downloadTextFile(
+      `trading-czar-wfo-shadow-${diagnosticScope.toLowerCase()}.csv`,
+      [header.join(','), ...rowsCsv].join('\n'),
+      'text/csv;charset=utf-8;'
+    );
   };
 
   return (
@@ -427,6 +544,39 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 All {universeSymbols.length} active symbols compete for capital simultaneously under active Risk Gateway exposure and SPY-correlation limits
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {showDiagnostics && (
+                <>
+                  <SegmentedControl<'OOS' | 'ALL'>
+                    ariaLabel="Diagnostic horizon scope"
+                    value={diagnosticScope}
+                    onChange={setDiagnosticScope}
+                    mono
+                    options={[
+                      { value: 'OOS', label: 'OOS Only' },
+                      { value: 'ALL', label: 'Full Horizon' },
+                    ]}
+                  />
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={handleExportWfoShadowCsv}
+                    disabled={!czarDiagnostics || czarDiagnostics.attributionRecords.length === 0}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Shadow CSV
+                  </Button>
+                </>
+              )}
+              <Button
+                variant={showDiagnostics ? 'primary' : 'outline'}
+                size="xs"
+                onClick={() => setShowDiagnostics((v) => !v)}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                {showDiagnostics ? 'Hide Czar Diagnostics' : 'Inspect Czar Diagnostics'}
+              </Button>
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -644,6 +794,296 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           </table>
         </div>
       </Surface>
+
+      {showDiagnostics && czarDiagnostics && (
+        <Surface>
+          <SurfaceHeader>
+            <div>
+              <SurfaceTitle className="text-base">
+                Czar 2.1 Validation Diagnostics ({czarDiagnostics.scopeLabel})
+              </SurfaceTitle>
+              <SurfaceDescription className="font-mono tabular-nums">
+                Shadow Candidates: {czarDiagnostics.attributionSummary.totalCandidates} total ·{' '}
+                {czarDiagnostics.attributionSummary.resolvedCandidates} resolved · Admitted{' '}
+                {czarDiagnostics.attributionSummary.admittedByCzarCount} (
+                {czarDiagnostics.attributionSummary.admittedByCzarWinRatePct !== null
+                  ? `${czarDiagnostics.attributionSummary.admittedByCzarWinRatePct.toFixed(1)}% WR`
+                  : 'n/a'}
+                ,{' '}
+                {czarDiagnostics.attributionSummary.admittedByCzarAvgPnlPct !== null
+                  ? `${czarDiagnostics.attributionSummary.admittedByCzarAvgPnlPct >= 0 ? '+' : ''}${czarDiagnostics.attributionSummary.admittedByCzarAvgPnlPct.toFixed(3)}%`
+                  : 'n/a'}
+                ) · Rejected {czarDiagnostics.attributionSummary.rejectedByCzarCount} (
+                {czarDiagnostics.attributionSummary.rejectedByCzarWinRatePct !== null
+                  ? `${czarDiagnostics.attributionSummary.rejectedByCzarWinRatePct.toFixed(1)}% WR`
+                  : 'n/a'}
+                ,{' '}
+                {czarDiagnostics.attributionSummary.rejectedByCzarAvgPnlPct !== null
+                  ? `${czarDiagnostics.attributionSummary.rejectedByCzarAvgPnlPct >= 0 ? '+' : ''}${czarDiagnostics.attributionSummary.rejectedByCzarAvgPnlPct.toFixed(3)}%`
+                  : 'n/a'}
+                ) · Impact Hi/Lo WR:{' '}
+                {czarDiagnostics.attributionSummary.highImpactWinRatePct !== null
+                  ? `${czarDiagnostics.attributionSummary.highImpactWinRatePct.toFixed(1)}%`
+                  : '--'}{' '}
+                /{' '}
+                {czarDiagnostics.attributionSummary.lowImpactWinRatePct !== null
+                  ? `${czarDiagnostics.attributionSummary.lowImpactWinRatePct.toFixed(1)}%`
+                  : '--'}
+              </SurfaceDescription>
+            </div>
+          </SurfaceHeader>
+
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+            {/* 1. Stall Exit Counterfactuals */}
+            <div>
+              <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80">
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  1. Stall Exit Counterfactuals (Exit Value Added = R_exit − R_hold)
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <th scope="col" className="py-2 px-4">Hold Horizon</th>
+                      <th scope="col" className="py-2 px-4 text-right">Czar Stall Exits (N)</th>
+                      <th scope="col" className="py-2 px-4 text-right">Stall Value Added</th>
+                      <th scope="col" className="py-2 px-4 text-right">Stall Beat Hold %</th>
+                      <th scope="col" className="py-2 px-4 text-right">In Elastic-Stall State (N / Δ%)</th>
+                      <th scope="col" className="py-2 px-4 text-right">Non-Stall Baseline (N / Δ%)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                    {czarDiagnostics.stallExitHorizons.map((row) => (
+                      <tr key={row.horizonBars}>
+                        <td className="py-2 px-4 text-slate-900 dark:text-slate-100">
+                          +{row.horizonBars} {row.horizonBars === 1 ? 'Bar' : 'Bars'}
+                        </td>
+                        <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                          {row.stallCount}
+                        </td>
+                        <td
+                          className={`py-2 px-4 text-right ${
+                            (row.stallValueAddedPct ?? 0) >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {row.stallValueAddedPct !== null
+                            ? `${row.stallValueAddedPct >= 0 ? '+' : ''}${row.stallValueAddedPct.toFixed(3)}%`
+                            : '—'}
+                        </td>
+                        <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                          {row.stallWinBeatPct !== null ? `${row.stallWinBeatPct.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                          {row.elasticStateExitCount} /{' '}
+                          {row.elasticStateValueAddedPct !== null
+                            ? `${row.elasticStateValueAddedPct >= 0 ? '+' : ''}${row.elasticStateValueAddedPct.toFixed(3)}%`
+                            : '—'}
+                        </td>
+                        <td className="py-2 px-4 text-right text-slate-500 dark:text-slate-400">
+                          {row.otherExitCount} /{' '}
+                          {row.otherValueAddedPct !== null
+                            ? `${row.otherValueAddedPct >= 0 ? '+' : ''}${row.otherValueAddedPct.toFixed(3)}%`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* 2. Elastic-Dip Regime Conditioning & Score-Delta Stratification */}
+            <div>
+              <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80">
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  2. Elastic-Dip Regime Conditioning &amp; Score-Delta Stratification
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-2 px-4">Elastic-Dip Slice</th>
+                        <th scope="col" className="py-2 px-4 text-right">N</th>
+                        <th scope="col" className="py-2 px-4 text-right">Win Rate</th>
+                        <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                      {czarDiagnostics.elasticDipSlices.map((s) => (
+                        <tr key={s.id}>
+                          <td className="py-1.5 px-4 text-slate-800 dark:text-slate-200">{s.label}</td>
+                          <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {s.count}
+                          </td>
+                          <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {s.winRatePct !== null ? `${s.winRatePct.toFixed(1)}%` : '—'}
+                          </td>
+                          <td
+                            className={`py-1.5 px-4 text-right font-mono tabular-nums ${
+                              (s.avgNetPnlPct ?? 0) >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {s.avgNetPnlPct !== null
+                              ? `${s.avgNetPnlPct >= 0 ? '+' : ''}${s.avgNetPnlPct.toFixed(3)}%`
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-2 px-4">Regime (Score Δ Stratification)</th>
+                        <th scope="col" className="py-2 px-4 text-right">Δ &lt; 0 (N / WR / Avg%)</th>
+                        <th scope="col" className="py-2 px-4 text-right">Δ &gt; 0 (N / WR / Avg%)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                      {czarDiagnostics.scoreDeltaByRegime.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-4 px-4 text-center text-slate-500 dark:text-slate-400">
+                            No score-delta interventions resolved in this window.
+                          </td>
+                        </tr>
+                      ) : (
+                        czarDiagnostics.scoreDeltaByRegime.map((r) => (
+                          <tr key={r.regime}>
+                            <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                              {r.regime}
+                            </td>
+                            <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {r.negCount} /{' '}
+                              {r.negWinRatePct !== null ? `${r.negWinRatePct.toFixed(0)}%` : '—'} /{' '}
+                              {r.negAvgPnlPct !== null
+                                ? `${r.negAvgPnlPct >= 0 ? '+' : ''}${r.negAvgPnlPct.toFixed(2)}%`
+                                : '—'}
+                            </td>
+                            <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {r.posCount} /{' '}
+                              {r.posWinRatePct !== null ? `${r.posWinRatePct.toFixed(0)}%` : '—'} /{' '}
+                              {r.posAvgPnlPct !== null
+                                ? `${r.posAvgPnlPct >= 0 ? '+' : ''}${r.posAvgPnlPct.toFixed(2)}%`
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. State-Transition Stability & 4. Thin-Tape / Feed Attribution */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+              <div>
+                <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    3. Six-State Transition Stability
+                  </h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {czarDiagnostics.stateStability.totalTransitions} transitions ·{' '}
+                    {czarDiagnostics.stateStability.pingPongFlips} 1-bar flips (
+                    {czarDiagnostics.stateStability.pingPongRatePct.toFixed(1)}%)
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-2 px-4">State</th>
+                        <th scope="col" className="py-2 px-4 text-right">Bars</th>
+                        <th scope="col" className="py-2 px-4 text-right">Share</th>
+                        <th scope="col" className="py-2 px-4 text-right">Episodes</th>
+                        <th scope="col" className="py-2 px-4 text-right">Mean Dwell</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                      {czarDiagnostics.stateStability.byState.map((st) => (
+                        <tr key={st.state}>
+                          <td className="py-1.5 px-4 text-slate-800 dark:text-slate-200">{st.state}</td>
+                          <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400">
+                            {st.barCount}
+                          </td>
+                          <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                            {st.sharePct.toFixed(1)}%
+                          </td>
+                          <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400">
+                            {st.episodeCount}
+                          </td>
+                          <td className="py-1.5 px-4 text-right text-slate-800 dark:text-slate-200">
+                            {st.avgDwellBars.toFixed(2)}b
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div>
+                <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    4. Thin-Tape &amp; Feed Participation Attribution
+                  </h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-2 px-4">Liquidity / Feed Bucket</th>
+                        <th scope="col" className="py-2 px-4 text-right">N</th>
+                        <th scope="col" className="py-2 px-4 text-right">WR</th>
+                        <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                        <th scope="col" className="py-2 px-4 text-right">Range Impact Z / Exec bps</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                      {czarDiagnostics.thinTapeAttribution.map((row) => (
+                        <tr key={row.id}>
+                          <td className="py-1.5 px-4 text-slate-800 dark:text-slate-200">{row.label}</td>
+                          <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {row.count}
+                          </td>
+                          <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {row.winRatePct !== null ? `${row.winRatePct.toFixed(1)}%` : '—'}
+                          </td>
+                          <td
+                            className={`py-1.5 px-4 text-right font-mono tabular-nums ${
+                              (row.avgNetPnlPct ?? 0) >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {row.avgNetPnlPct !== null
+                              ? `${row.avgNetPnlPct >= 0 ? '+' : ''}${row.avgNetPnlPct.toFixed(3)}%`
+                              : '—'}
+                          </td>
+                          <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {row.avgRangeImpactZ !== null ? `${row.avgRangeImpactZ.toFixed(3)}Z` : '—'} /{' '}
+                            {row.avgImpactBps !== null ? `${row.avgImpactBps.toFixed(2)}bps` : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </Surface>
+      )}
     </div>
   );
 };

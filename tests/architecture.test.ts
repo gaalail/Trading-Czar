@@ -70,6 +70,7 @@ import {
   markToMarketAndRecord,
   runDiscoveredSymbolWalkForward,
   runPortfolioWalkForward,
+  runPortfolioWalkForwardWithDiagnostics,
   runWalkForwardMatrix,
   stepAISignals,
   stepDeskSleeves,
@@ -78,9 +79,11 @@ import {
 import { DEFAULT_RISK_LIMITS, evaluateRiskGate } from '../src/engine/risk';
 import {
   buildCzarSignalContext,
+  computeCzarStateTransitionStats,
   evaluateCzarAdvisory,
   summarizeCzarAttributionLog,
   summarizeCzarEntryCounterfactuals,
+  summarizeWalkForwardCzarDiagnostics,
 } from '../src/engine/intelligence/czarHook';
 import {
   adaptMetaWeights,
@@ -3798,5 +3801,248 @@ describe('Layer Separation & Research Integrity', () => {
     );
     expect(gapDec.action).toBe('SELL');
     expect(gapDec.executionPriceOverride).toBeCloseTo(94.0, 3);
+  });
+});
+
+describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnostics', () => {
+  it('suppresses flat BUY noise on extended-hours bars when enforceMarketHours is active without altering standalone calls', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 120, 409);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const extBar = enriched.find((c, idx) => idx >= 60 && !c.isRegularHours);
+    expect(extBar).toBeDefined();
+    const extSlice = enriched.slice(0, (extBar?.index ?? 60) + 1);
+    const bullishExtendedSlice = [
+      ...extSlice.slice(0, -1),
+      {
+        ...extSlice[extSlice.length - 1],
+        isRegularHours: false,
+        ema9: extSlice[extSlice.length - 1].close * 1.015,
+        ema21: extSlice[extSlice.length - 1].close * 0.995,
+        macdHist: 0.45,
+        rsi14: 60,
+        adx14: 26,
+        plusDi14: 28,
+        minusDi14: 14,
+        vwapDistancePct: 0.35,
+        clv: 0.65,
+      },
+    ];
+
+    const guarded = evaluateModel(
+      'NVDA',
+      bullishExtendedSlice,
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { enforceMarketHours: true }
+    );
+    expect(guarded.action).toBe('HOLD');
+    expect(guarded.czarAttribution).toBeUndefined();
+
+    const standalone = evaluateModel(
+      'NVDA',
+      bullishExtendedSlice,
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(['BUY', 'HOLD']).toContain(standalone.action);
+  });
+
+  it('maintains exact summary parity in runPortfolioWalkForwardWithDiagnostics and isolates OOS calibration from IS CUSUM lockouts under 30 bps stress', () => {
+    const smallUniverse: SymbolId[] = ['MSFT', 'AMZN', 'AMD', 'XLF'];
+    const baseSummaries = runPortfolioWalkForward(
+      100000,
+      360,
+      65,
+      30,
+      undefined,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      smallUniverse
+    );
+    const diagRun = runPortfolioWalkForwardWithDiagnostics(
+      100000,
+      360,
+      65,
+      30,
+      undefined,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      smallUniverse,
+      'OOS'
+    );
+
+    expect(diagRun.summaries).toEqual(baseSummaries);
+    // Extended-hours BUY noise suppression keeps Risk Gateway blocks free of session spam
+    const totalBlocks = diagRun.summaries.reduce((acc, s) => acc + s.riskBlockedCount, 0);
+    expect(totalBlocks).toBeLessThanOrEqual(2);
+    // At least one sleeve executes trades rather than all sleeves freezing at 0 OOS trades due to IS CUSUM carryover
+    const totalTrades = diagRun.summaries.reduce((acc, s) => acc + s.tradeCount, 0);
+    expect(totalTrades).toBeGreaterThan(0);
+    expect(diagRun.diagnostics.scopeLabel).toBe('OOS');
+    expect(diagRun.diagnostics.stateStability.totalBars).toBeGreaterThan(0);
+  });
+
+  it('computes 1-bar ping-pong chatter strictly for runLen===1, stall counterfactuals, and elastic-dip/thin-tape slices accurately', () => {
+    const { rawCandles } = generateRawSeries('MSFT', 90, 409);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    // Construct deterministic regular-hours sequence on MSFT for state transition checks:
+    // Bars 50..56: neutral -> elastic-stall (1 bar) -> neutral [1 ping-pong], then neutral (2 bars) -> elastic-stall (2 bars) -> neutral [NOT ping-pong]
+    const customSeq = enriched.slice(0, 58).map((c, idx) => ({
+      ...c,
+      index: idx,
+      isRegularHours: true,
+      czarElasticState:
+        idx === 51
+          ? ('elastic-stall' as const)
+          : idx === 54 || idx === 55
+            ? ('elastic-stall' as const)
+            : ('neutral' as const),
+    }));
+
+    const transitionStats = computeCzarStateTransitionStats(
+      { MSFT: customSeq } as Record<SymbolId, Candle[]>,
+      50
+    );
+    expect(transitionStats.totalBars).toBe(8);
+    expect(transitionStats.totalTransitions).toBe(4);
+    expect(transitionStats.pingPongFlips).toBe(1);
+    expect(transitionStats.pingPongRatePct).toBeCloseTo(25, 1);
+
+    // Build deterministic attribution + exit fills for counterfactual & conditioning summary
+    const marketSeq = customSeq.map((c, idx) => ({
+      ...c,
+      close: idx === 51 ? 105 : idx === 52 ? 102 : idx === 53 ? 100 : idx === 55 ? 98 : 101,
+    }));
+    const sellFill: TradeFill = {
+      id: 'sell-stall-1',
+      clientOrderId: 'ord-sell-stall-1',
+      origin: 'AI',
+      timestamp: marketSeq[51].timestamp,
+      symbol: 'MSFT',
+      side: 'SELL',
+      quantity: 10,
+      price: 105,
+      entryPrice: 100,
+      impactBps: 5,
+      realizedPnl: 50,
+      confidence: 0.72,
+      fee: 0.5,
+      strategyId: 'regime-ensemble',
+      reason: 'Exit: Elastic rally stall lock-in',
+      candleIndex: 51,
+      czarElasticState: 'elastic-stall',
+    };
+
+    const sampleAttr: CzarAttributionRecord[] = [
+      {
+        id: 'attr-dip-1',
+        symbol: 'MSFT',
+        strategyId: 'regime-ensemble',
+        openedAtIndex: 50,
+        openedAtTimestamp: marketSeq[50].timestamp,
+        entryPrice: 100,
+        stopLossPct: 0.015,
+        takeProfitPct: 0.03,
+        maxHoldingBars: 6,
+        barsHeld: 6,
+        czarFactor: -1.4,
+        czarYield: 0.25,
+        czarElasticState: 'elastic-dip',
+        czarScoreDelta: 0.55,
+        czarSizeScale: 1,
+        preCzarBuyProb: 0.52,
+        postCzarBuyProb: 0.62,
+        buyProbDelta: 0.1,
+        preCzarGate: 0.55,
+        postCzarGate: 0.53,
+        gateShift: -0.02,
+        admissionEffect: 'admitted-by-czar',
+        finalAction: 'BUY',
+        blockedStage: 'NONE',
+        czarVolZ: -1.4,
+        czarTrendDelta: 0.12,
+        czarRegimeScale: 1.15,
+        regime: 'High Volatility',
+        atrPct20Norm: 1.4,
+        breadthSupport: 0.68,
+        volumeSource: 'yahoo-consolidated',
+        metaPassProb: 0.64,
+        metaThreshold: 0.55,
+        obsRangeImpactZ: 0.42,
+        status: 'RESOLVED',
+        virtualNetPnlPct: 1.25,
+      },
+      {
+        id: 'attr-dip-2',
+        symbol: 'MSFT',
+        strategyId: 'regime-ensemble',
+        openedAtIndex: 52,
+        openedAtTimestamp: marketSeq[52].timestamp,
+        entryPrice: 102,
+        stopLossPct: 0.015,
+        takeProfitPct: 0.03,
+        maxHoldingBars: 6,
+        barsHeld: 6,
+        czarFactor: -1.2,
+        czarYield: 0.4,
+        czarElasticState: 'elastic-dip',
+        czarScoreDelta: -0.35,
+        czarSizeScale: 0.85,
+        preCzarBuyProb: 0.56,
+        postCzarBuyProb: 0.54,
+        buyProbDelta: -0.02,
+        preCzarGate: 0.55,
+        postCzarGate: 0.55,
+        gateShift: 0,
+        admissionEffect: 'fail-unchanged',
+        finalAction: 'HOLD',
+        blockedStage: 'META_LABELER',
+        czarVolZ: 0.3,
+        czarTrendDelta: -0.08,
+        czarRegimeScale: 0.85,
+        regime: 'Trend Down',
+        atrPct20Norm: 0.9,
+        breadthSupport: 0.32,
+        volumeSource: 'alpaca-iex',
+        metaPassProb: 0.48,
+        metaThreshold: 0.55,
+        obsRangeImpactZ: -0.1,
+        status: 'RESOLVED',
+        virtualNetPnlPct: -0.75,
+      },
+    ];
+
+    const diag = summarizeWalkForwardCzarDiagnostics({
+      marketBySymbol: { MSFT: marketSeq } as Record<SymbolId, Candle[]>,
+      attributionRecords: sampleAttr,
+      closedTrades: [sellFill],
+      splitIndex: 50,
+      scope: 'OOS',
+    });
+
+    // At h=1 (bar 52, close=102): actual +5% vs hold +2% => +3.0% Exit Value Added
+    const h1 = diag.stallExitHorizons.find((r) => r.horizonBars === 1);
+    expect(h1?.stallCount).toBe(1);
+    expect(h1?.stallValueAddedPct).toBeCloseTo(3.0, 2);
+
+    // Elastic-dip slices: dip-high-vol (1 win), dip-meta-reject (1 loss)
+    const atrSpike = diag.elasticDipSlices.find((s) => s.id === 'dip-high-vol');
+    expect(atrSpike?.count).toBe(1);
+    expect(atrSpike?.winRatePct).toBeCloseTo(100, 1);
+    const metaReject = diag.elasticDipSlices.find((s) => s.id === 'dip-meta-reject');
+    expect(metaReject?.count).toBe(1);
+    expect(metaReject?.avgNetPnlPct).toBeCloseTo(-0.75, 2);
+
+    // Thin-tape attribution (< -1.0 z vs normal) & volumeSource breakdown
+    const thinTape = diag.thinTapeAttribution.find((r) => r.id === 'thin-tape');
+    expect(thinTape?.count).toBe(1);
+    expect(thinTape?.avgRangeImpactZ).toBeCloseTo(0.42, 2);
+    const yahooSlice = diag.thinTapeAttribution.find((r) => r.id === 'feed-yahoo-consolidated');
+    expect(yahooSlice?.count).toBe(1);
   });
 });

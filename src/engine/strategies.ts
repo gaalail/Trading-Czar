@@ -636,6 +636,7 @@ export function evaluateModel(
     avgEntryPrice?: number;
     cusumLocked?: boolean;
     flattenBeforeClose?: boolean;
+    enforceMarketHours?: boolean;
     assumedEquity?: number;
     calibration?: {
       winRate?: number;
@@ -1375,6 +1376,9 @@ export function evaluateModel(
   let czarSizeScale: number | undefined = czarPreEval.applied ? czarPreEval.sizeScale : undefined;
   let netEvBps: number | undefined;
 
+  const isRestrictedExtendedHours =
+    !hasOpenPosition && Boolean(metaContext?.enforceMarketHours) && !current.isRegularHours;
+
   const minsEt = getEtMinutesFromTimestamp(current.timestamp);
   const isOpeningGapBar =
     config.useTimeOfDayFilter &&
@@ -1408,7 +1412,12 @@ export function evaluateModel(
   const vetoedOnPreCzarPass =
     !hasOpenPosition && prePassedGate && czarPreEval.applied && Boolean(czarPreEval.vetoReason);
 
-  if ((buyProb >= effectiveEntryThreshold || vetoedOnPreCzarPass) && !hasOpenPosition) {
+  if (isRestrictedExtendedHours) {
+    action = 'HOLD';
+    blockedStage = 'NONE';
+    confidence = 0.5;
+    rationale = `Regular-session guard (${current.timestamp} ET): new entries restricted to 09:30–16:00 ET.`;
+  } else if ((buyProb >= effectiveEntryThreshold || vetoedOnPreCzarPass) && !hasOpenPosition) {
     if (isOpeningGapBar) {
       action = 'HOLD';
       blockedStage = 'OPEN_STABILIZATION';
@@ -1591,20 +1600,21 @@ export function evaluateModel(
     { isTrendingEnsemble }
   );
 
-  const czarAttribution: CzarAttributionSnapshot | undefined = !hasOpenPosition
-    ? {
-        preCzarBuyProb: Number(preCzarBuyProb.toFixed(4)),
-        postCzarBuyProb: Number(buyProb.toFixed(4)),
-        buyProbDelta: Number((buyProb - preCzarBuyProb).toFixed(4)),
-        preCzarGate: Number(preCzarGate.toFixed(4)),
-        postCzarGate: Number(effectiveEntryThreshold.toFixed(4)),
-        gateShift: Number((effectiveEntryThreshold - preCzarGate).toFixed(4)),
-        scoreDelta: czarPreEval.applied ? czarPreEval.shadowScoreDelta : 0,
-        sizeScale: czarSizeScale ?? 1,
-        admissionEffect: czarAdmissionEffect,
-        blockedStage,
-      }
-    : undefined;
+  const czarAttribution: CzarAttributionSnapshot | undefined =
+    !hasOpenPosition && !isRestrictedExtendedHours
+      ? {
+          preCzarBuyProb: Number(preCzarBuyProb.toFixed(4)),
+          postCzarBuyProb: Number(buyProb.toFixed(4)),
+          buyProbDelta: Number((buyProb - preCzarBuyProb).toFixed(4)),
+          preCzarGate: Number(preCzarGate.toFixed(4)),
+          postCzarGate: Number(effectiveEntryThreshold.toFixed(4)),
+          gateShift: Number((effectiveEntryThreshold - preCzarGate).toFixed(4)),
+          scoreDelta: czarPreEval.applied ? czarPreEval.shadowScoreDelta : 0,
+          sizeScale: czarSizeScale ?? 1,
+          admissionEffect: czarAdmissionEffect,
+          blockedStage,
+        }
+      : undefined;
 
   return {
     symbol,
