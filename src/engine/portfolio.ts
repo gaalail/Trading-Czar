@@ -388,6 +388,8 @@ export function executeOrder(
     czarAppliedDelta?: number;
     allocatorSizeScale?: number;
     macroExposureScale?: number;
+    /** Optional intrabar stop-loss execution price override (used for SELL stops only). */
+    executionPriceOverride?: number;
     /** Strictly passive read-only benchmark ETF bars (never alters sizing, risk, or fills). */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
@@ -463,7 +465,14 @@ export function executeOrder(
   );
   const slippageMult =
     side === 'BUY' ? 1 + impactBps / 10000 : 1 - impactBps / 10000;
-  const fillPrice = Number((latest.close * slippageMult).toFixed(4));
+  const baseExecutionPrice =
+    side === 'SELL' &&
+    typeof extraContext?.executionPriceOverride === 'number' &&
+    Number.isFinite(extraContext.executionPriceOverride) &&
+    extraContext.executionPriceOverride > 0
+      ? extraContext.executionPriceOverride
+      : latest.close;
+  const fillPrice = Number((baseExecutionPrice * slippageMult).toFixed(4));
 
   const notional = quantity * fillPrice;
   const fee = Number((notional * feeRate).toFixed(2));
@@ -934,12 +943,23 @@ function advanceAndRecordShadowTrades(
     }
 
     const nextHeld = shadow.barsHeld + 1;
-    const exitFill = latestBar.close * (1 - 2.5 / 10000);
     const feeDrag = (2 * config.feeBps) / 10000;
+    const shadowStopPrice = shadow.entryPrice * (1 - shadow.stopLossPct);
+    const validShadowLow =
+      latestBar.low > 0 &&
+      latestBar.low <= latestBar.high &&
+      (latestBar.open <= 0 || latestBar.low <= latestBar.open);
+    const intrabarShadowStop = validShadowLow && latestBar.low <= shadowStopPrice;
+    const rawExitBase = intrabarShadowStop
+      ? latestBar.open > 0 && latestBar.open < shadowStopPrice
+        ? latestBar.open
+        : shadowStopPrice
+      : latestBar.close;
+    const exitFill = rawExitBase * (1 - 2.5 / 10000);
     const virtualPnlPct = (exitFill - shadow.entryPrice) / Math.max(0.01, shadow.entryPrice) - feeDrag;
 
-    const hitSl = virtualPnlPct <= -shadow.stopLossPct;
-    const hitTp = virtualPnlPct >= shadow.takeProfitPct;
+    const hitSl = intrabarShadowStop || virtualPnlPct <= -shadow.stopLossPct;
+    const hitTp = !hitSl && virtualPnlPct >= shadow.takeProfitPct;
     const { effectiveMaxBars: shadowDynamicMaxBars } = computeDynamicVerticalBarrier(
       latestBar,
       config.maxHoldingBars
@@ -1091,11 +1111,22 @@ function advanceAndRecordCzarAttribution(
     }
 
     const nextHeld = rec.barsHeld + 1;
-    const exitFill = latestBar.close * (1 - 2.5 / 10000);
+    const attrStopPrice = rec.entryPrice * (1 - rec.stopLossPct);
+    const validAttrLow =
+      latestBar.low > 0 &&
+      latestBar.low <= latestBar.high &&
+      (latestBar.open <= 0 || latestBar.low <= latestBar.open);
+    const intrabarAttrStop = validAttrLow && latestBar.low <= attrStopPrice;
+    const attrExitBase = intrabarAttrStop
+      ? latestBar.open > 0 && latestBar.open < attrStopPrice
+        ? latestBar.open
+        : attrStopPrice
+      : latestBar.close;
+    const exitFill = attrExitBase * (1 - 2.5 / 10000);
     const virtualPnlPct = (exitFill - rec.entryPrice) / Math.max(0.01, rec.entryPrice) - feeDrag;
 
-    const hitSl = virtualPnlPct <= -rec.stopLossPct;
-    const hitTp = virtualPnlPct >= rec.takeProfitPct;
+    const hitSl = intrabarAttrStop || virtualPnlPct <= -rec.stopLossPct;
+    const hitTp = !hitSl && virtualPnlPct >= rec.takeProfitPct;
     const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
     const hitVertical = nextHeld >= Math.max(4, effectiveMaxBars);
     const hitEod = limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar);
@@ -1137,6 +1168,7 @@ function advanceAndRecordCzarAttribution(
       attr.admissionEffect === 'admitted-by-czar' ||
       attr.admissionEffect === 'rejected-by-czar-score' ||
       attr.blockedStage === 'CZAR_HARD_VETO' ||
+      attr.blockedStage === 'LIQUIDITY_CHOP_GUARD' ||
       attr.blockedStage === 'META_LABELER' ||
       attr.blockedStage === 'EV_GATE' ||
       attr.preCzarBuyProb >= attr.preCzarGate;
@@ -1390,6 +1422,17 @@ export function stepAISignals(
     for (const item of evaluated) {
       if (item.decision.action === 'SELL') {
         const beforeTrades = nextPortfolio.trades.length;
+        const sellContext =
+          options?.benchmarkBarsBySymbol || item.decision.executionPriceOverride !== undefined
+            ? {
+                ...(options?.benchmarkBarsBySymbol
+                  ? { benchmarkBarsBySymbol: options.benchmarkBarsBySymbol }
+                  : {}),
+                ...(item.decision.executionPriceOverride !== undefined
+                  ? { executionPriceOverride: item.decision.executionPriceOverride }
+                  : {}),
+              }
+            : undefined;
         nextPortfolio = executeOrder(
           nextPortfolio,
           item.symbol,
@@ -1401,9 +1444,7 @@ export function stepAISignals(
           item.decision.confidence,
           item.decision.rationale,
           limits,
-          options?.benchmarkBarsBySymbol
-            ? { benchmarkBarsBySymbol: options.benchmarkBarsBySymbol }
-            : undefined
+          sellContext
         );
         if (options?.deskExposures && nextPortfolio.trades.length > beforeTrades) {
           const fill = nextPortfolio.trades[0];
@@ -1894,7 +1935,13 @@ function simulateSingleSymbolWalkForward(params: {
       const participation = bar.volume > 0 ? shares / bar.volume : 0;
       const impactBps = Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35);
       const impactMult = 1 - impactBps / 10000;
-      const fillPx = bar.close * impactMult;
+      const baseSellPx =
+        typeof decision.executionPriceOverride === 'number' &&
+        Number.isFinite(decision.executionPriceOverride) &&
+        decision.executionPriceOverride > 0
+          ? decision.executionPriceOverride
+          : bar.close;
+      const fillPx = baseSellPx * impactMult;
       const proceeds = shares * fillPx * (1 - feeRate);
       const pnl = proceeds - shares * avgEntry;
       closedPnls.push(pnl);

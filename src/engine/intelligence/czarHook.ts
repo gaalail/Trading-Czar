@@ -596,6 +596,7 @@ export function summarizeCzarAttributionLog(
   const stageOrder = [
     'NONE',
     'CONFIDENCE_GATE',
+    'LIQUIDITY_CHOP_GUARD',
     'META_LABELER',
     'CZAR_HARD_VETO',
     'EV_GATE',

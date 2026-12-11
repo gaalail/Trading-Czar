@@ -716,6 +716,10 @@ describe('Layer Separation & Research Integrity', () => {
       ...market.NVDA[market.NVDA.length - 1],
       timestamp: '12-02 10:15',
       isRegularHours: true,
+      open: barA.close,
+      high: barA.close * 1.004,
+      low: barA.close * 0.996,
+      close: barA.close * 1.002,
       ema9: market.NVDA[market.NVDA.length - 1].ema21 * 1.04,
       macdHist: market.NVDA[market.NVDA.length - 1].atr14 * 2,
       rsi14: 66,
@@ -2916,7 +2920,7 @@ describe('Layer Separation & Research Integrity', () => {
       { metaWeights: DEFAULT_META_WEIGHTS }
     );
     expect(momBlocked.action).toBe('HOLD');
-    expect(momBlocked.czarAttribution?.blockedStage).toBe('CONFIDENCE_GATE');
+    expect(momBlocked.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
     expect(momBlocked.rationale).toContain('Momentum quality guard');
 
     // 4. Mean-Reversion holds past +0.25% bounce (no early scalp clip) and does not dump losing trade at z=0.95
@@ -3665,5 +3669,134 @@ describe('Layer Separation & Research Integrity', () => {
     expect(result).toHaveProperty('barsBySymbol');
     expect(result.barsBySymbol.SPY).toBeDefined();
     expect(result.barsBySymbol.SPY.length).toBe(rawCandles.length);
+  });
+
+  it('Permits clock-normal midday Momentum continuations, labels LIQUIDITY_CHOP_GUARD distinctly, damps parabolic chases, and caps intrabar stop overshoots', () => {
+    const { rawCandles } = generateRawSeries('AVGO', 75, 2026);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const tail = enriched[enriched.length - 1];
+
+    // 1. Midday lull continuation with RVOL20=0.44x, normal clock-VolZ (-0.85), strong ADX/ER20 passes liquidity guard
+    const middayCont = [
+      ...enriched.slice(0, -1),
+      {
+        ...tail,
+        timestamp: '11-18 13:15',
+        sessionWindow: 'Midday Chop' as const,
+        isRegularHours: true,
+        ema9: tail.ema21 * 1.018,
+        macdHist: tail.atr14 * 1.2,
+        rsi14: 62,
+        zScore20: 0.7,
+        vwapDistancePct: 1.1,
+        rvol20: 0.44,
+        volumeZ: -0.5,
+        czarVolZ: -0.85,
+        adx14: 34,
+        er5: 0.55,
+        er20: 0.48,
+        clv: 0.35,
+      },
+    ];
+    const middayDecision = evaluateModel(
+      'AVGO',
+      middayCont,
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(middayDecision.czarAttribution?.blockedStage).not.toBe('LIQUIDITY_CHOP_GUARD');
+    expect(middayDecision.action).toBe('BUY');
+
+    // 2. Truly dead liquidity (RVOL 0.24x) blocks and attributes to LIQUIDITY_CHOP_GUARD (not CONFIDENCE_GATE)
+    const trulyThin = [
+      ...enriched.slice(0, -1),
+      {
+        ...middayCont[middayCont.length - 1],
+        rvol20: 0.24,
+        czarVolZ: -2.8,
+        adx14: 18,
+        er20: 0.22,
+      },
+    ];
+    const thinDecision = evaluateModel(
+      'AVGO',
+      trulyThin,
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_META_WEIGHTS }
+    );
+    expect(thinDecision.action).toBe('HOLD');
+    expect(thinDecision.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
+
+    // 3. Parabolic VWAP/RSI/Z top chase scores materially lower than disciplined continuation
+    const parabolicTop = [
+      ...enriched.slice(0, -1),
+      {
+        ...middayCont[middayCont.length - 1],
+        rsi14: 81.8,
+        zScore20: 2.38,
+        vwapDistancePct: 6.8,
+        clv: 0.18,
+      },
+    ];
+    const chaseDecision = evaluateModel(
+      'AVGO',
+      parabolicTop,
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false, useMetaLabeling: false, useEvKellyGate: false },
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(chaseDecision.score).toBeLessThan(middayDecision.score - 0.8);
+
+    // 4. Intrabar hard stop caps -4.3% close overshoot at stopPrice when open >= stopPrice, and respects gap-down open
+    const guards = computeAtrScaledRiskGuards(tail, STRATEGIES['neural-perceptron']);
+    const entryPx = 100;
+    const expectedStop = Number((entryPx * (1 - guards.stopLossPct)).toFixed(4));
+    const intrabarDipBar = {
+      ...tail,
+      isRegularHours: true,
+      open: 99.8,
+      high: 100.1,
+      low: 95.2,
+      close: 95.7,
+    };
+    const stopDec = evaluateModel(
+      'AVGO',
+      [...enriched.slice(0, -1), intrabarDipBar],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      true,
+      (95.7 - entryPx) / entryPx,
+      undefined,
+      { avgEntryPrice: entryPx, barsHeld: 2 }
+    );
+    expect(stopDec.action).toBe('SELL');
+    expect(stopDec.executionPriceOverride).toBeCloseTo(expectedStop, 3);
+
+    const gapDownBar = {
+      ...intrabarDipBar,
+      open: 94.0,
+      high: 94.5,
+      low: 93.4,
+      close: 93.8,
+    };
+    const gapDec = evaluateModel(
+      'AVGO',
+      [...enriched.slice(0, -1), gapDownBar],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      true,
+      (93.8 - entryPx) / entryPx,
+      undefined,
+      { avgEntryPrice: entryPx, barsHeld: 2 }
+    );
+    expect(gapDec.action).toBe('SELL');
+    expect(gapDec.executionPriceOverride).toBeCloseTo(94.0, 3);
   });
 });

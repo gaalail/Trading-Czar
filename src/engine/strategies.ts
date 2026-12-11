@@ -100,7 +100,7 @@ export function getDefaultMetaWeightsForStrategy(strategyId?: StrategyId): MetaL
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.8.0',
+    version: '1.8.1',
     name: 'Momentum Perceptron',
     summary:
       'Online regularized logistic scorer with Czar Factor 2.1 breakout/stall & pullback filter, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
@@ -648,8 +648,36 @@ export function evaluateModel(
   const current = candles[candles.length - 1];
   const guards = computeAtrScaledRiskGuards(current, config);
 
-  // Triple-Barrier 1: Lower Stop-Loss Barrier (never vetoed)
-  if (hasOpenPosition && unrealizedPnlPct <= -guards.stopLossPct) {
+  const avgEntryPrice = metaContext?.avgEntryPrice;
+  const barsHeld = metaContext?.barsHeld;
+
+  // Triple-Barrier 1: Lower Stop-Loss Barrier (intrabar low + close check, never vetoed)
+  const stopPrice =
+    hasOpenPosition && typeof avgEntryPrice === 'number' && avgEntryPrice > 0
+      ? Number((avgEntryPrice * (1 - guards.stopLossPct)).toFixed(4))
+      : undefined;
+  const validBarRange =
+    current.low > 0 && current.low <= current.high && (current.open <= 0 || current.low <= current.open);
+  const intrabarStopBreached =
+    Boolean(
+      stopPrice &&
+        typeof barsHeld === 'number' &&
+        barsHeld >= 1 &&
+        validBarRange &&
+        current.low <= stopPrice
+    );
+  if (hasOpenPosition && (unrealizedPnlPct <= -guards.stopLossPct || intrabarStopBreached)) {
+    const executionPriceOverride =
+      stopPrice && (barsHeld === undefined || barsHeld >= 1) && validBarRange
+        ? current.open > 0 && current.open < stopPrice
+          ? Number(current.open.toFixed(4))
+          : stopPrice
+        : undefined;
+    const triggeredPnlPct =
+      executionPriceOverride && typeof avgEntryPrice === 'number' && avgEntryPrice > 0
+        ? (executionPriceOverride - avgEntryPrice) / avgEntryPrice
+        : unrealizedPnlPct;
+    const triggerTag = intrabarStopBreached && unrealizedPnlPct > -guards.stopLossPct ? 'Intrabar ' : '';
     return {
       symbol,
       candleIndex: current.index,
@@ -657,9 +685,10 @@ export function evaluateModel(
       action: 'SELL',
       confidence: 0.96,
       score: -2.5,
-      rationale: `${config.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'Stop-loss'} triggered at ${(unrealizedPnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%).`,
+      ...(executionPriceOverride !== undefined ? { executionPriceOverride } : {}),
+      rationale: `${triggerTag}${config.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'Stop-loss'} triggered at ${(triggeredPnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%).`,
       contributions: [
-        { label: 'Risk Guard', rawValue: `${(unrealizedPnlPct * 100).toFixed(2)}%`, contribution: -2.5 },
+        { label: 'Risk Guard', rawValue: `${(triggeredPnlPct * 100).toFixed(2)}%`, contribution: -2.5 },
       ],
     };
   }
@@ -681,7 +710,6 @@ export function evaluateModel(
   }
 
   // Triple-Barrier 3: Dynamic Joint ER × RVOL Vertical Time-Horizon Barrier
-  const barsHeld = metaContext?.barsHeld;
   const { effectiveMaxBars, rvol, erBlend } = computeDynamicVerticalBarrier(
     current,
     config.maxHoldingBars
@@ -731,7 +759,6 @@ export function evaluateModel(
 
   // ATR Chandelier Trailing Stop + Breakeven Step-Up (Momentum & Ensemble)
   const highWaterPrice = metaContext?.highWaterPrice;
-  const avgEntryPrice = metaContext?.avgEntryPrice;
   if (
     hasOpenPosition &&
     config.id !== 'mean-reversion' &&
@@ -958,7 +985,10 @@ export function evaluateModel(
       vwapDelta = -vwapZ * 0.28 * revertScale;
     } else {
       if (current.vwapDistancePct > 2.2) {
-        vwapDelta = -0.3;
+        vwapDelta =
+          config.id === 'neural-perceptron'
+            ? -clampValue(0.3 + (current.vwapDistancePct - 2.2) * 0.24, 0.3, 1.25)
+            : -0.3;
       } else if (current.vwapDistancePct >= 0) {
         vwapDelta = 0.22;
       } else if (current.vwapDistancePct > -0.6) {
@@ -993,8 +1023,20 @@ export function evaluateModel(
     const rawTrendImpulse = cEma + cRsi + cMacd;
     const compressedTrend = 1.85 * Math.tanh(rawTrendImpulse / 1.85);
 
-    const blowoffPenalty =
-      zScore20 > 2.2 && barClv < 0 ? -clampValue((zScore20 - 2.2) * 0.45, 0, 0.7) : 0;
+    const isParabolicExhaustion =
+      zScore20 > 2.05 || (current.rsi14 >= 74 && current.vwapDistancePct >= 3.0);
+    const blowoffPenalty = isParabolicExhaustion
+      ? -clampValue(
+          Math.max(
+            zScore20 > 2.05 ? (zScore20 - 1.95) * (barClv < 0 ? 0.65 : 0.48) : 0,
+            current.rsi14 >= 74 && current.vwapDistancePct >= 3.0
+              ? (current.rsi14 - 72) * 0.055 + (current.vwapDistancePct - 2.8) * 0.08
+              : 0
+          ),
+          0,
+          1.25
+        )
+      : 0;
     const zTerm =
       emaSpread < 0 && zScore20 < -1.0
         ? zNeg * weights.zScore * 0.45
@@ -1344,12 +1386,18 @@ export function evaluateModel(
 
   const effRvolForGuard =
     current.volumeZ >= 0.8 ? Math.max(barRvol, 1 + current.volumeZ * 0.35) : barRvol;
+  const clockVolZ = current.czarVolZ;
+  const isChronicallyThin =
+    barRvol < 0.3 ||
+    (effRvolForGuard < 0.45 &&
+      (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
+      (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28));
   const isDeadVolumeOrChopChase =
     !hasOpenPosition &&
     config.id !== 'mean-reversion' &&
     config.useAdxRegimeGate &&
     config.useMetaLabeling &&
-    (effRvolForGuard < 0.5 ||
+    (isChronicallyThin ||
       ((current.er5 ?? 0.5) < 0.16 && (current.er20 ?? 0.5) < 0.25) ||
       (current.rsi14 >= 66 && barClv <= -0.25));
 
@@ -1373,7 +1421,7 @@ export function evaluateModel(
       rationale = `Opening-bell stabilization guard (${current.timestamp} ET): waiting until 10:00 ET for opening spread & initial VWAP to settle.`;
     } else if (isDeadVolumeOrChopChase) {
       action = 'HOLD';
-      blockedStage = 'CONFIDENCE_GATE';
+      blockedStage = 'LIQUIDITY_CHOP_GUARD';
       confidence = clampValue(buyProb * 0.85, 0.5, 0.62);
       contributions.push({
         label: 'Liquidity/Chop Guard',

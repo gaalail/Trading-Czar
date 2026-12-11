@@ -740,7 +740,7 @@ async function startServer() {
               flattenMarket,
               liveState.strategyConfigs[strat.id],
               liveState.riskLimits,
-              `Server-side 15:45 ET EOD flatten (${etClock.formatted}) executed independently of browser session.`,
+              `Server-side 15:45 ET EOD flatten (${etClock.formatted}; settled on latest regular bar) executed independently of browser session.`,
               readOnlyBenchmarkBars
             );
             flattened[strat.id] = markToMarketAndRecord(
@@ -821,6 +821,14 @@ async function startServer() {
 
                 const guards = computeAtrScaledRiskGuards(latestCompleted, cfg);
                 const livePnlPct = (liveBar.close - pos.avgEntryPrice) / pos.avgEntryPrice;
+                const liveStopPrice = Number((pos.avgEntryPrice * (1 - guards.stopLossPct)).toFixed(4));
+                const validLiveLow =
+                  liveBar.low > 0 &&
+                  liveBar.low <= liveBar.high &&
+                  (liveBar.open <= 0 || liveBar.low <= liveBar.open);
+                const liveLowPct = validLiveLow
+                  ? (liveBar.low - pos.avgEntryPrice) / pos.avgEntryPrice
+                  : livePnlPct;
                 const barsHeld = computeBarsHeld(completedSeries, pos);
                 const nextHighWater = Math.max(
                   pos.highWaterPrice && pos.highWaterPrice > 0
@@ -842,21 +850,26 @@ async function startServer() {
                   )
                 );
 
-                const hitStop = livePnlPct <= -guards.stopLossPct;
-                const hitTarget = livePnlPct >= guards.takeProfitPct;
+                const hitStop =
+                  livePnlPct <= -guards.stopLossPct ||
+                  (barsHeld >= 1 && validLiveLow && liveLowPct <= -guards.stopLossPct);
+                const hitTarget = !hitStop && livePnlPct >= guards.takeProfitPct;
                 const hitChandelier =
+                  !hitStop &&
                   cfg.id !== 'mean-reversion' &&
                   nextHighWater > pos.avgEntryPrice &&
                   peakGainPct >= guards.stopLossPct * 0.55 &&
                   drawFromPeakPct >= atrTrailPct * 0.72 &&
                   barsHeld >= 1;
                 const hitBreakevenStop =
+                  !hitStop &&
                   cfg.id !== 'mean-reversion' &&
                   nextHighWater > pos.avgEntryPrice &&
                   peakGainPct >= guards.stopLossPct * 0.75 &&
                   livePnlPct <= 0.001 &&
                   barsHeld >= 1;
                 const hitMrPeakLock =
+                  !hitStop &&
                   cfg.id === 'mean-reversion' &&
                   nextHighWater > pos.avgEntryPrice &&
                   peakGainPct >= guards.stopLossPct * 0.7 &&
@@ -883,9 +896,20 @@ async function startServer() {
                   continue;
                 }
 
+                const stopFillOverride =
+                  hitStop && validLiveLow
+                    ? liveBar.open > 0 && liveBar.open < liveStopPrice
+                      ? Number(liveBar.open.toFixed(4))
+                      : liveStopPrice
+                    : undefined;
+                const reportedStopPct =
+                  stopFillOverride !== undefined
+                    ? (stopFillOverride - pos.avgEntryPrice) / pos.avgEntryPrice
+                    : livePnlPct;
+
                 let reason: string;
                 if (hitStop) {
-                  reason = `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'stop-loss'} triggered at ${(livePnlPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark).`;
+                  reason = `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted stop-loss' : 'stop-loss'} triggered at ${(reportedStopPct * 100).toFixed(2)}% (limit -${(guards.stopLossPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark).`;
                 } else if (hitTarget) {
                   reason = `Intrabar ${cfg.useAtrSizingAndStops ? 'ATR-adjusted target' : 'take-profit target'} reached at +${(livePnlPct * 100).toFixed(2)}% (goal +${(guards.takeProfitPct * 100).toFixed(2)}%; live ${liveBar.timestamp} mark).`;
                 } else if (hitMrPeakLock) {
@@ -906,7 +930,10 @@ async function startServer() {
                   hitStop ? 0.96 : 0.9,
                   reason,
                   liveState.riskLimits,
-                  { benchmarkBarsBySymbol: readOnlyBenchmarkBars }
+                  {
+                    benchmarkBarsBySymbol: readOnlyBenchmarkBars,
+                    ...(stopFillOverride !== undefined ? { executionPriceOverride: stopFillOverride } : {}),
+                  }
                 );
                 if ((pf.positions[sym]?.quantity ?? 0) < prevQty) {
                   sleeveExited = true;

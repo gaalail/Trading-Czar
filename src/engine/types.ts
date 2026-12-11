@@ -295,6 +295,7 @@ export interface FeatureContribution {
 export type CzarBlockedStage =
   | 'NONE'
   | 'OPEN_STABILIZATION'
+  | 'LIQUIDITY_CHOP_GUARD'
   | 'CONFIDENCE_GATE'
   | 'META_LABELER'
   | 'CZAR_HARD_VETO'
@@ -378,6 +379,8 @@ export interface ModelDecision {
   czarSizeScale?: number;
   czarVetoed?: boolean;
   netEvBps?: number;
+  /** Optional stop/fill price override when an intrabar hard stop triggers at stop level or open gap. */
+  executionPriceOverride?: number;
   /** Czar Factor 2.1 evaluation (active when strategy czarIntegrationMode === 'active', read-only otherwise). */
   czarAdvisory?: CzarAdvisoryAssessment;
   /** Strictly passive intervention attribution snapshot comparing pre-Czar vs post-Czar/Meta/EV evaluation. */
