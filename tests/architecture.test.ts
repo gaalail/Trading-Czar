@@ -68,6 +68,7 @@ import {
   createInitialPortfolio,
   executeOrder,
   markToMarketAndRecord,
+  resolveEodOpenTelemetry,
   runDiscoveredSymbolWalkForward,
   runPortfolioWalkForward,
   runPortfolioWalkForwardWithDiagnostics,
@@ -4183,4 +4184,223 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
     expect(s4.decisions.NVDA.action).toBe('BUY');
     expect(s4.portfolio.positions.NVDA.quantity).toBeGreaterThan(0);
   });
+
+  it('resolveEodOpenTelemetry settles OPEN attribution and shadow trades at EOD and prevents cross-session overnight gap leaks', () => {
+    const cfg = STRATEGIES['neural-perceptron'];
+    const baseMarket = {
+      SPY: enrichMarketIntelligence(generateRawSeries('SPY', 80, 101).rawCandles),
+      NVDA: enrichMarketIntelligence(generateRawSeries('NVDA', 80, 202).rawCandles),
+    };
+    const lastIdx = baseMarket.NVDA.length - 1;
+    const entryTs = '12-11 15:30';
+    const eodTs = '12-11 15:45';
+    const nextDayTs = '12-12 09:30';
+    const entryClose = baseMarket.NVDA[lastIdx - 1].close;
+    const eodClose = Number((entryClose * 1.005).toFixed(2));
+    const entryFeatures = extractModelFeatures(baseMarket.NVDA, computeMarketBreadth(baseMarket, 'NVDA'), 0.65);
+
+    const eodMarket: Record<SymbolId, Candle[]> = {
+      SPY: [
+        ...baseMarket.SPY.slice(0, -2),
+        { ...baseMarket.SPY[lastIdx - 1], timestamp: entryTs, isRegularHours: true },
+        { ...baseMarket.SPY[lastIdx], timestamp: eodTs, isRegularHours: true },
+      ],
+      NVDA: [
+        ...baseMarket.NVDA.slice(0, -2),
+        { ...baseMarket.NVDA[lastIdx - 1], timestamp: entryTs, close: entryClose, isRegularHours: true },
+        {
+          ...baseMarket.NVDA[lastIdx],
+          timestamp: eodTs,
+          open: entryClose,
+          high: eodClose * 1.001,
+          low: entryClose * 0.999,
+          close: eodClose,
+          isRegularHours: true,
+        },
+      ],
+    };
+
+    let pf = createInitialPortfolio('neural-perceptron', 100000, eodMarket);
+    pf = {
+      ...pf,
+      shadowTrades: [
+        {
+          id: 'shadow-eod-1',
+          symbol: 'NVDA',
+          source: 'META_VETO',
+          openedAtTimestamp: entryTs,
+          openedAtIndex: lastIdx - 1,
+          barsHeld: 0,
+          entryPrice: entryClose,
+          stopLossPct: 0.02,
+          takeProfitPct: 0.04,
+          maxHoldingBars: 8,
+          predictedProb: 0.45,
+          maxOverlap: 1,
+          entryFeatures,
+        },
+      ],
+      attributionLog: [
+        {
+          id: 'attr-eod-1',
+          strategyId: 'neural-perceptron',
+          symbol: 'NVDA',
+          openedAtTimestamp: entryTs,
+          openedAtIndex: lastIdx - 1,
+          status: 'OPEN',
+          finalAction: 'HOLD',
+          blockedStage: 'META_LABELER',
+          admissionEffect: 'pass-unchanged',
+          preCzarBuyProb: 0.64,
+          postCzarBuyProb: 0.64,
+          buyProbDelta: 0,
+          preCzarGate: 0.57,
+          postCzarGate: 0.57,
+          gateShift: 0,
+          czarScoreDelta: 0,
+          czarSizeScale: 1,
+          entryPrice: entryClose,
+          stopLossPct: 0.02,
+          takeProfitPct: 0.04,
+          maxHoldingBars: 8,
+          barsHeld: 0,
+        },
+      ],
+    };
+
+    const resolved = resolveEodOpenTelemetry(pf, eodMarket, cfg, DEFAULT_RISK_LIMITS, 100);
+    expect(resolved.shadowTrades).toHaveLength(0);
+    expect(resolved.shadowEvaluated).toBe(1);
+    expect(resolved.attributionLog).toHaveLength(1);
+    expect(resolved.attributionLog?.[0]?.status).toBe('RESOLVED');
+    expect(resolved.attributionLog?.[0]?.exitReason).toBe('EOD');
+    expect(resolved.attributionLog?.[0]?.exitTimestamp).toBe(eodTs);
+
+    // Cross-session guard: if an unresolved record from 12-11 enters stepAISignals on 12-12 09:30 with no 12-11 EOD bar in window,
+    // it resolves flat EOD without scoring the overnight gap, and cross-session shadow trades expire cleanly.
+    const nextMorningMarket: Record<SymbolId, Candle[]> = {
+      SPY: [
+        ...baseMarket.SPY.slice(0, -1),
+        { ...baseMarket.SPY[lastIdx], timestamp: nextDayTs, isRegularHours: true },
+      ],
+      NVDA: [
+        ...baseMarket.NVDA.slice(0, -1),
+        {
+          ...baseMarket.NVDA[lastIdx],
+          timestamp: nextDayTs,
+          open: entryClose * 1.15,
+          high: entryClose * 1.16,
+          low: entryClose * 1.14,
+          close: entryClose * 1.15,
+          isRegularHours: true,
+        },
+      ],
+    };
+    const stepNextDay = stepAISignals(pf, nextMorningMarket, cfg, false, DEFAULT_RISK_LIMITS, {
+      entriesEnabled: false,
+    });
+    expect(stepNextDay.portfolio.shadowTrades).toHaveLength(0);
+    expect(stepNextDay.portfolio.shadowEvaluated).toBe(0);
+    expect(stepNextDay.portfolio.attributionLog?.[0]?.status).toBe('RESOLVED');
+    expect(stepNextDay.portfolio.attributionLog?.[0]?.exitReason).toBe('EOD');
+    expect(stepNextDay.portfolio.attributionLog?.[0]?.virtualNetPnlPct).toBe(0);
+  });
+
+  it('LIQUIDITY_CHOP_GUARD respects clock-slot czarVolZ >= -1.0 when raw rvol20 is below 0.30 midday', () => {
+    const cfg = { ...STRATEGIES['neural-perceptron'], useCzarFactor: false };
+    const raw = generateRawSeries('AVGO', 75, 2026).rawCandles;
+    const candles = enrichMarketIntelligence(raw);
+    const spyCandles = enrichMarketIntelligence(generateRawSeries('SPY', 75, 888).rawCandles);
+    const tail = candles[candles.length - 1];
+    const baseBullCandle: Candle = {
+      ...tail,
+      timestamp: '12-11 13:00',
+      sessionWindow: 'Midday Chop',
+      isRegularHours: true,
+      regime: 'Trend Up',
+      ema9: tail.ema21 * 1.018,
+      macdHist: tail.atr14 * 1.2,
+      rsi14: 62,
+      zScore20: 0.7,
+      vwapDistancePct: 1.1,
+      adx14: 34,
+      er5: 0.55,
+      er20: 0.48,
+      clv: 0.35,
+      rvol20: 0.24,
+      volumeZ: -0.65,
+      czarVolZ: 1.25,
+    };
+    const breadth = computeMarketBreadth({ SPY: spyCandles, AVGO: candles }, 'AVGO');
+
+    const healthyClockDecision = evaluateModel(
+      'AVGO',
+      [...candles.slice(0, -1), baseBullCandle],
+      cfg,
+      DEFAULT_STRATEGY_WEIGHTS['neural-perceptron'],
+      false,
+      0,
+      breadth,
+      {
+        metaWeights: DEFAULT_STRATEGY_META_WEIGHTS['neural-perceptron'],
+        enforceMarketHours: true,
+      }
+    );
+    expect(healthyClockDecision.czarAttribution?.blockedStage).not.toBe('LIQUIDITY_CHOP_GUARD');
+
+    const genuinelyThinDecision = evaluateModel(
+      'AVGO',
+      [...candles.slice(0, -1), { ...baseBullCandle, czarVolZ: -1.45 }],
+      cfg,
+      DEFAULT_STRATEGY_WEIGHTS['neural-perceptron'],
+      false,
+      0,
+      breadth,
+      {
+        metaWeights: DEFAULT_STRATEGY_META_WEIGHTS['neural-perceptron'],
+        enforceMarketHours: true,
+      }
+    );
+    expect(genuinelyThinDecision.action).toBe('HOLD');
+    expect(genuinelyThinDecision.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
+  });
+
+  it('adaptMetaWeights for neural-perceptron uses intradayRelStrengthVsSpy consistently with extractMetaFeatures', () => {
+    const raw = generateRawSeries('NVDA', 120, 321).rawCandles;
+    const candles = enrichMarketIntelligence(raw);
+    const spyCandles = enrichMarketIntelligence(generateRawSeries('SPY', 120, 654).rawCandles);
+    const baseBreadth = computeMarketBreadth({ SPY: spyCandles, NVDA: candles }, 'NVDA');
+    const breadth = {
+      ...baseBreadth,
+      intradayRelStrengthVsSpy: 1.5,
+      corrToSpy: 0.4,
+      residualZScore20: 0.3,
+    };
+    const snap = extractModelFeatures(candles, breadth, 0.72, 0.65);
+    expect(snap.intradayRelStrengthVsSpy).toBe(1.5);
+
+    const liveMetaFeatures = extractMetaFeatures(
+      candles[candles.length - 1],
+      0.72,
+      breadth,
+      'neural-perceptron'
+    );
+    expect(liveMetaFeatures.residualSpread).toBe(1);
+
+    const initialMeta = DEFAULT_STRATEGY_META_WEIGHTS['neural-perceptron'];
+    const updatedPositive = adaptMetaWeights(
+      initialMeta,
+      snap,
+      1,
+      0.1,
+      200,
+      1,
+      'neural-perceptron'
+    );
+    expect(updatedPositive.residualSpread).not.toBe(
+      Number((initialMeta.residualSpread * (1 - 0.012) + initialMeta.residualSpread * 0.012).toFixed(3))
+    );
+    expect(updatedPositive.residualSpread).toBeGreaterThan(initialMeta.residualSpread);
+  });
 });
+

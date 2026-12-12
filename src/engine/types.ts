@@ -480,6 +480,7 @@ export interface EntryFeatureSnapshot {
   betaToSpy?: number;
   corrToSpy?: number;
   residualZScore20?: number;
+  intradayRelStrengthVsSpy?: number;
   breadthSupport?: number;
   clv?: number;
   rvol20?: number;

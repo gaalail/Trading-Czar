@@ -282,6 +282,7 @@ export function extractModelFeatures(
     betaToSpy: breadth?.betaToSpy,
     corrToSpy: breadth?.corrToSpy,
     residualZScore20: breadth?.residualZScore20,
+    intradayRelStrengthVsSpy: breadth?.intradayRelStrengthVsSpy,
     breadthSupport: breadth ? (breadth.aboveEma21Pct - 50) / 50 : undefined,
     clv,
     rvol20,
@@ -1392,7 +1393,7 @@ export function evaluateModel(
     current.volumeZ >= 0.8 ? Math.max(barRvol, 1 + current.volumeZ * 0.35) : barRvol;
   const clockVolZ = current.czarVolZ;
   const isChronicallyThin =
-    barRvol < 0.3 ||
+    (barRvol < 0.3 && (typeof clockVolZ === 'number' ? clockVolZ < -1.0 : true)) ||
     (effRvolForGuard < 0.45 &&
       (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
       (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28));
@@ -1797,7 +1798,10 @@ export function adaptMetaWeights(
           trendRegimeFit: clampValue(trendRegimeFit, -1.4, 1.4),
           vwapFairness,
           breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
-          residualSpread: 0,
+          residualSpread:
+            typeof s.intradayRelStrengthVsSpy === 'number'
+              ? clampValue(s.intradayRelStrengthVsSpy / 1.5, -1.0, 1.0)
+              : 0,
           volatilityPenalty,
         };
       }

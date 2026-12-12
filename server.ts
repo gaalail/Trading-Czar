@@ -32,6 +32,7 @@ import {
   executeOrder,
   flattenPortfolioPositions,
   markToMarketAndRecord,
+  resolveEodOpenTelemetry,
   stepDeskSleeves,
 } from './src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from './src/engine/risk';
@@ -416,6 +417,17 @@ async function startServer() {
     );
   }
 
+  function hasAnyOpenEodTelemetry(sleeves: Record<StrategyId, PortfolioState> | null): boolean {
+    if (!sleeves) return false;
+    return STRATEGY_LIST.some((strat) => {
+      const pf = sleeves[strat.id];
+      if (!pf) return false;
+      const hasOpenAttr = (pf.attributionLog ?? []).some((rec) => rec.status === 'OPEN');
+      const hasOpenShadow = (pf.shadowTrades?.length ?? 0) > 0;
+      return hasOpenAttr || hasOpenShadow;
+    });
+  }
+
   function buildInitialSleevesAndDecisions(
     candlesBySymbol: Record<SymbolId, Candle[]>,
     strategyConfigs: Record<StrategyId, StrategyConfig>
@@ -727,10 +739,13 @@ async function startServer() {
           liveState.riskLimits.flattenBeforeClose && liveState.riskLimits.enforceMarketHours;
         const inWallClockFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
         const inWallClockEntryCutoff = etClock.isWeekday && etClock.mins >= 15 * 60 + 40;
+        const needsEodPositionFlatten = hasAnyOpenPositions(nextSleeves);
+        const needsEodTelemetrySettlement =
+          nextFlattenDate !== etClock.dateKey && hasAnyOpenEodTelemetry(nextSleeves);
         if (
           preCloseGuardActive &&
           inWallClockFlattenWindow &&
-          hasAnyOpenPositions(nextSleeves)
+          (needsEodPositionFlatten || needsEodTelemetrySettlement)
         ) {
           const flattenMarket = buildPriceMarkedCandles(nextCandles, inProgressBySymbol);
           const preFlattenEquities = {} as Record<StrategyId, number>;
@@ -746,8 +761,15 @@ async function startServer() {
               `Server-side 15:45 ET EOD flatten (${etClock.formatted}; settled on latest regular bar) executed independently of browser session.`,
               readOnlyBenchmarkBars
             );
-            flattened[strat.id] = markToMarketAndRecord(
+            const eodResolvedPortfolio = resolveEodOpenTelemetry(
               closedPortfolio,
+              flattenMarket,
+              liveState.strategyConfigs[strat.id],
+              liveState.riskLimits,
+              1000
+            );
+            flattened[strat.id] = markToMarketAndRecord(
+              eodResolvedPortfolio,
               flattenMarket,
               canonicalSymbol
             );
@@ -2102,7 +2124,7 @@ async function startServer() {
       liveState.riskLimits.enforceMarketHours &&
       inFlattenWindow &&
       liveState.lastFlattenDateEt !== etClock.dateKey &&
-      hasAnyOpenPositions(liveState.sleeves);
+      (hasAnyOpenPositions(liveState.sleeves) || hasAnyOpenEodTelemetry(liveState.sleeves));
 
     if (liveState.active || needsEodFlatten) {
       void syncAndStepLiveServer({ forceStep: false }).catch((err) => {

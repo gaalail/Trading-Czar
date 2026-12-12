@@ -922,6 +922,131 @@ export function computeBarsHeld(candles: Candle[], pos: Position): number {
   return indexDelta;
 }
 
+function findLastRegularBarForSession(
+  candles: Candle[],
+  sessionDay: string,
+  enforceMarketHours: boolean
+): Candle | undefined {
+  for (let i = candles.length - 1; i >= 0; i--) {
+    const c = candles[i];
+    if (getSessionDateKey(c.timestamp) === sessionDay && (!enforceMarketHours || c.isRegularHours)) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
+function evaluateShadowCloseOnBar(
+  shadow: ShadowTrade,
+  bar: Candle,
+  config: StrategyConfig,
+  limits: RiskLimits,
+  forceEod = false
+): {
+  closed: boolean;
+  nextHeld: number;
+  virtualPnlPct: number;
+} {
+  const sameAsEntryBar = bar.timestamp === shadow.openedAtTimestamp;
+  const sameAsLastEval = bar.timestamp === shadow.lastEvaluatedTimestamp;
+  const nextHeld =
+    sameAsEntryBar || sameAsLastEval ? Math.max(1, shadow.barsHeld) : shadow.barsHeld + 1;
+  const feeDrag = (2 * config.feeBps) / 10000;
+  const shadowStopPrice = shadow.entryPrice * (1 - shadow.stopLossPct);
+  const validShadowLow =
+    !sameAsEntryBar &&
+    bar.low > 0 &&
+    bar.low <= bar.high &&
+    (bar.open <= 0 || bar.low <= bar.open);
+  const intrabarShadowStop = validShadowLow && bar.low <= shadowStopPrice;
+  const rawExitBase = intrabarShadowStop
+    ? bar.open > 0 && bar.open < shadowStopPrice
+      ? bar.open
+      : shadowStopPrice
+    : bar.close;
+  const exitFill = rawExitBase * (1 - 2.5 / 10000);
+  const virtualPnlPct = (exitFill - shadow.entryPrice) / Math.max(0.01, shadow.entryPrice) - feeDrag;
+
+  const hitSl = intrabarShadowStop || virtualPnlPct <= -shadow.stopLossPct;
+  const hitTp = !hitSl && virtualPnlPct >= shadow.takeProfitPct;
+  const { effectiveMaxBars: shadowDynamicMaxBars } = computeDynamicVerticalBarrier(
+    bar,
+    config.maxHoldingBars
+  );
+  const hitVertical = nextHeld >= shadowDynamicMaxBars;
+  const hitEod = forceEod || (limits.flattenBeforeClose && isPreCloseFlattenWindow(bar));
+
+  return {
+    closed: hitSl || hitTp || hitVertical || hitEod,
+    nextHeld,
+    virtualPnlPct,
+  };
+}
+
+function evaluateAttributionOnBar(
+  rec: CzarAttributionRecord,
+  bar: Candle,
+  config: StrategyConfig,
+  limits: RiskLimits,
+  forceEod = false
+): {
+  resolved: boolean;
+  nextHeld: number;
+  resolvedRecord?: CzarAttributionRecord;
+} {
+  const sameAsEntryBar = bar.timestamp === rec.openedAtTimestamp;
+  const sameAsLastEval = bar.timestamp === rec.lastEvaluatedTimestamp;
+  const nextHeld =
+    sameAsEntryBar || sameAsLastEval ? Math.max(1, rec.barsHeld) : rec.barsHeld + 1;
+  const feeDrag = (2 * config.feeBps) / 10000;
+  const attrStopPrice = rec.entryPrice * (1 - rec.stopLossPct);
+  const validAttrLow =
+    !sameAsEntryBar &&
+    bar.low > 0 &&
+    bar.low <= bar.high &&
+    (bar.open <= 0 || bar.low <= bar.open);
+  const intrabarAttrStop = validAttrLow && bar.low <= attrStopPrice;
+  const attrExitBase = intrabarAttrStop
+    ? bar.open > 0 && bar.open < attrStopPrice
+      ? bar.open
+      : attrStopPrice
+    : bar.close;
+  const exitFill = attrExitBase * (1 - 2.5 / 10000);
+  const virtualPnlPct = (exitFill - rec.entryPrice) / Math.max(0.01, rec.entryPrice) - feeDrag;
+
+  const hitSl = intrabarAttrStop || virtualPnlPct <= -rec.stopLossPct;
+  const hitTp = !hitSl && virtualPnlPct >= rec.takeProfitPct;
+  const { effectiveMaxBars } = computeDynamicVerticalBarrier(bar, config.maxHoldingBars);
+  const hitVertical = nextHeld >= Math.max(4, effectiveMaxBars);
+  const hitEod = forceEod || (limits.flattenBeforeClose && isPreCloseFlattenWindow(bar));
+
+  if (!(hitSl || hitTp || hitVertical || hitEod)) {
+    return { resolved: false, nextHeld };
+  }
+
+  const exitReason: CzarAttributionRecord['exitReason'] = hitSl
+    ? 'SL'
+    : hitTp
+      ? 'TP'
+      : hitEod
+        ? 'EOD'
+        : 'VERTICAL';
+  return {
+    resolved: true,
+    nextHeld,
+    resolvedRecord: {
+      ...rec,
+      status: 'RESOLVED',
+      barsHeld: nextHeld,
+      exitTimestamp: bar.timestamp,
+      exitPrice: Number(exitFill.toFixed(4)),
+      exitReason,
+      virtualNetPnlPct: Number((virtualPnlPct * 100).toFixed(3)),
+      outcomeLabel: virtualPnlPct > 0 ? 1 : 0,
+    },
+  };
+}
+
 function advanceAndRecordShadowTrades(
   portfolio: PortfolioState,
   marketBySymbol: Record<SymbolId, Candle[]>,
@@ -950,7 +1075,30 @@ function advanceAndRecordShadowTrades(
       continue;
     }
     const latestBar = candles[candles.length - 1];
-    if (
+    const openedDay = getSessionDateKey(shadow.openedAtTimestamp);
+    const latestDay = getSessionDateKey(latestBar.timestamp);
+    const crossedSession =
+      openedDay !== 'session' && latestDay !== 'session' && openedDay !== latestDay;
+
+    let evalBar: Candle | undefined = latestBar;
+    let forceCrossSessionEod = false;
+    if (crossedSession) {
+      const sameDayBar = findLastRegularBarForSession(
+        candles,
+        openedDay,
+        limits.enforceMarketHours
+      );
+      if (
+        !sameDayBar ||
+        sameDayBar.timestamp === shadow.openedAtTimestamp ||
+        sameDayBar.timestamp === shadow.lastEvaluatedTimestamp
+      ) {
+        // Never leak an overnight gap into intraday Meta/Perceptron weights
+        continue;
+      }
+      evalBar = sameDayBar;
+      forceCrossSessionEod = true;
+    } else if (
       latestBar.timestamp === shadow.openedAtTimestamp ||
       latestBar.timestamp === shadow.lastEvaluatedTimestamp ||
       (limits.enforceMarketHours && !latestBar.isRegularHours)
@@ -959,33 +1107,16 @@ function advanceAndRecordShadowTrades(
       continue;
     }
 
-    const nextHeld = shadow.barsHeld + 1;
-    const feeDrag = (2 * config.feeBps) / 10000;
-    const shadowStopPrice = shadow.entryPrice * (1 - shadow.stopLossPct);
-    const validShadowLow =
-      latestBar.low > 0 &&
-      latestBar.low <= latestBar.high &&
-      (latestBar.open <= 0 || latestBar.low <= latestBar.open);
-    const intrabarShadowStop = validShadowLow && latestBar.low <= shadowStopPrice;
-    const rawExitBase = intrabarShadowStop
-      ? latestBar.open > 0 && latestBar.open < shadowStopPrice
-        ? latestBar.open
-        : shadowStopPrice
-      : latestBar.close;
-    const exitFill = rawExitBase * (1 - 2.5 / 10000);
-    const virtualPnlPct = (exitFill - shadow.entryPrice) / Math.max(0.01, shadow.entryPrice) - feeDrag;
-
-    const hitSl = intrabarShadowStop || virtualPnlPct <= -shadow.stopLossPct;
-    const hitTp = !hitSl && virtualPnlPct >= shadow.takeProfitPct;
-    const { effectiveMaxBars: shadowDynamicMaxBars } = computeDynamicVerticalBarrier(
-      latestBar,
-      config.maxHoldingBars
+    const outcome = evaluateShadowCloseOnBar(
+      shadow,
+      evalBar,
+      config,
+      limits,
+      forceCrossSessionEod
     );
-    const hitVertical = nextHeld >= shadowDynamicMaxBars;
-    const hitEod = limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar);
 
-    if (hitSl || hitTp || hitVertical || hitEod) {
-      const label: 0 | 1 = virtualPnlPct > 0 ? 1 : 0;
+    if (outcome.closed) {
+      const label: 0 | 1 = outcome.virtualPnlPct > 0 ? 1 : 0;
       const brierInc = (shadow.predictedProb - label) ** 2;
       shadowEvaluated += 1;
       if (label === 1) shadowFalseNegatives += 1;
@@ -999,7 +1130,7 @@ function advanceAndRecordShadowTrades(
         dedupScale
       );
 
-      const virtualRealized = virtualPnlPct * 20000;
+      const virtualRealized = outcome.virtualPnlPct * 20000;
       if (config.useMetaLabeling) {
         metaWeights = adaptMetaWeights(
           metaWeights,
@@ -1025,8 +1156,8 @@ function advanceAndRecordShadowTrades(
     } else {
       remainingShadows.push({
         ...shadow,
-        barsHeld: nextHeld,
-        lastEvaluatedTimestamp: latestBar.timestamp,
+        barsHeld: outcome.nextHeld,
+        lastEvaluatedTimestamp: evalBar.timestamp,
       });
     }
   }
@@ -1120,7 +1251,6 @@ function advanceAndRecordCzarAttribution(
   resolvedSink?: CzarAttributionRecord[]
 ): CzarAttributionRecord[] {
   const updated: CzarAttributionRecord[] = [];
-  const feeDrag = (2 * config.feeBps) / 10000;
   const seenKeys = new Set<string>();
 
   for (const rec of portfolio.attributionLog ?? []) {
@@ -1140,6 +1270,46 @@ function advanceAndRecordCzarAttribution(
       continue;
     }
     const latestBar = candles[candles.length - 1];
+    const openedDay = getSessionDateKey(rec.openedAtTimestamp);
+    const latestDay = getSessionDateKey(latestBar.timestamp);
+    const crossedSession =
+      openedDay !== 'session' && latestDay !== 'session' && openedDay !== latestDay;
+
+    if (crossedSession) {
+      const sameDayBar = findLastRegularBarForSession(
+        candles,
+        openedDay,
+        limits.enforceMarketHours
+      );
+      let resolvedItem: CzarAttributionRecord;
+      if (
+        sameDayBar &&
+        sameDayBar.timestamp !== rec.openedAtTimestamp &&
+        sameDayBar.timestamp !== rec.lastEvaluatedTimestamp
+      ) {
+        const res = evaluateAttributionOnBar(rec, sameDayBar, config, limits, true);
+        resolvedItem = res.resolvedRecord!;
+      } else {
+        resolvedItem = {
+          ...rec,
+          status: 'RESOLVED',
+          barsHeld: Math.max(1, rec.barsHeld),
+          exitTimestamp: rec.lastEvaluatedTimestamp ?? rec.openedAtTimestamp,
+          exitPrice: Number(rec.entryPrice.toFixed(4)),
+          exitReason: 'EOD',
+          virtualNetPnlPct: 0,
+          outcomeLabel: 0,
+        };
+      }
+      if (resolvedSink) {
+        resolvedSink.push(resolvedItem);
+      } else {
+        seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
+        updated.push(resolvedItem);
+      }
+      continue;
+    }
+
     if (
       latestBar.timestamp === rec.openedAtTimestamp ||
       latestBar.timestamp === rec.lastEvaluatedTimestamp ||
@@ -1150,56 +1320,19 @@ function advanceAndRecordCzarAttribution(
       continue;
     }
 
-    const nextHeld = rec.barsHeld + 1;
-    const attrStopPrice = rec.entryPrice * (1 - rec.stopLossPct);
-    const validAttrLow =
-      latestBar.low > 0 &&
-      latestBar.low <= latestBar.high &&
-      (latestBar.open <= 0 || latestBar.low <= latestBar.open);
-    const intrabarAttrStop = validAttrLow && latestBar.low <= attrStopPrice;
-    const attrExitBase = intrabarAttrStop
-      ? latestBar.open > 0 && latestBar.open < attrStopPrice
-        ? latestBar.open
-        : attrStopPrice
-      : latestBar.close;
-    const exitFill = attrExitBase * (1 - 2.5 / 10000);
-    const virtualPnlPct = (exitFill - rec.entryPrice) / Math.max(0.01, rec.entryPrice) - feeDrag;
-
-    const hitSl = intrabarAttrStop || virtualPnlPct <= -rec.stopLossPct;
-    const hitTp = !hitSl && virtualPnlPct >= rec.takeProfitPct;
-    const { effectiveMaxBars } = computeDynamicVerticalBarrier(latestBar, config.maxHoldingBars);
-    const hitVertical = nextHeld >= Math.max(4, effectiveMaxBars);
-    const hitEod = limits.flattenBeforeClose && isPreCloseFlattenWindow(latestBar);
-
-    if (hitSl || hitTp || hitVertical || hitEod) {
-      const exitReason: CzarAttributionRecord['exitReason'] = hitSl
-        ? 'SL'
-        : hitTp
-          ? 'TP'
-          : hitEod
-            ? 'EOD'
-            : 'VERTICAL';
-      const resolvedItem: CzarAttributionRecord = {
-        ...rec,
-        status: 'RESOLVED',
-        barsHeld: nextHeld,
-        exitTimestamp: latestBar.timestamp,
-        exitPrice: Number(exitFill.toFixed(4)),
-        exitReason,
-        virtualNetPnlPct: Number((virtualPnlPct * 100).toFixed(3)),
-        outcomeLabel: virtualPnlPct > 0 ? 1 : 0,
-      };
+    const evalRes = evaluateAttributionOnBar(rec, latestBar, config, limits, false);
+    if (evalRes.resolved && evalRes.resolvedRecord) {
       if (resolvedSink) {
-        resolvedSink.push(resolvedItem);
+        resolvedSink.push(evalRes.resolvedRecord);
       } else {
         seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
-        updated.push(resolvedItem);
+        updated.push(evalRes.resolvedRecord);
       }
     } else {
       seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
       updated.push({
         ...rec,
-        barsHeld: nextHeld,
+        barsHeld: evalRes.nextHeld,
         lastEvaluatedTimestamp: latestBar.timestamp,
       });
     }
@@ -1293,6 +1426,181 @@ function advanceAndRecordCzarAttribution(
     .filter((r) => r.status === 'RESOLVED')
     .slice(-Math.max(1, maxResolvedRecords));
   return [...resolvedRecs, ...openRecs];
+}
+
+export function resolveEodOpenTelemetry(
+  portfolio: PortfolioState,
+  marketBySymbol: Record<SymbolId, Candle[]>,
+  config: StrategyConfig,
+  limits: RiskLimits = DEFAULT_RISK_LIMITS,
+  maxResolvedRecords = 240,
+  resolvedSink?: CzarAttributionRecord[]
+): PortfolioState {
+  const hasOpenAttr = (portfolio.attributionLog ?? []).some((r) => r.status === 'OPEN');
+  const hasOpenShadow = (portfolio.shadowTrades?.length ?? 0) > 0;
+  if (!hasOpenAttr && !hasOpenShadow) {
+    return portfolio;
+  }
+
+  let weights = portfolio.weights;
+  let metaWeights = portfolio.metaWeights;
+  let shadowUpdates = portfolio.shadowUpdates ?? 0;
+  let shadowEvaluated = portfolio.shadowEvaluated ?? 0;
+  let shadowFalseNegatives = portfolio.shadowFalseNegatives ?? 0;
+  let shadowBrierSum = portfolio.shadowBrierSum ?? 0;
+  let cusumState = {
+    brierCusum: portfolio.brierCusum ?? 0,
+    rollingBrierEma: portfolio.rollingBrierEma ?? 0.22,
+    cusumLocked: Boolean(portfolio.cusumLocked),
+    cusumLockTrips: portfolio.cusumLockTrips ?? 0,
+  };
+  const remainingShadows: ShadowTrade[] = [];
+
+  for (const shadow of portfolio.shadowTrades ?? []) {
+    const candles = marketBySymbol[shadow.symbol];
+    if (!candles || candles.length === 0) {
+      remainingShadows.push(shadow);
+      continue;
+    }
+    const openedDay = getSessionDateKey(shadow.openedAtTimestamp);
+    const latestRaw = candles[candles.length - 1];
+    const sameDayBar =
+      openedDay !== 'session'
+        ? findLastRegularBarForSession(candles, openedDay, limits.enforceMarketHours)
+        : undefined;
+    const settleBar =
+      sameDayBar ??
+      (!limits.enforceMarketHours || latestRaw.isRegularHours
+        ? latestRaw
+        : [...candles].reverse().find((c) => c.isRegularHours));
+
+    if (!settleBar) {
+      remainingShadows.push(shadow);
+      continue;
+    }
+
+    const settleDay = getSessionDateKey(settleBar.timestamp);
+    if (openedDay !== 'session' && settleDay !== 'session' && openedDay !== settleDay) {
+      // Stale cross-session shadow without a matching prior-day settle bar: drop without gap leak
+      continue;
+    }
+
+    const outcome = evaluateShadowCloseOnBar(shadow, settleBar, config, limits, true);
+    const label: 0 | 1 = outcome.virtualPnlPct > 0 ? 1 : 0;
+    const brierInc = (shadow.predictedProb - label) ** 2;
+    shadowEvaluated += 1;
+    if (label === 1) shadowFalseNegatives += 1;
+    shadowBrierSum += brierInc;
+
+    const dedupScale = 0.25 / Math.max(1, shadow.maxOverlap);
+    cusumState = updateBrierCusumState(
+      cusumState,
+      brierInc,
+      portfolio.metaTotalEvaluated + shadowEvaluated,
+      dedupScale
+    );
+
+    const virtualRealized = outcome.virtualPnlPct * 20000;
+    if (config.useMetaLabeling) {
+      metaWeights = adaptMetaWeights(
+        metaWeights,
+        shadow.entryFeatures,
+        label,
+        Math.max(0.05, config.learningRate),
+        virtualRealized,
+        dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
+        config.id
+      );
+    }
+    if (!cusumState.cusumLocked) {
+      weights = adaptPerceptronWeights(
+        weights,
+        shadow.entryFeatures,
+        virtualRealized,
+        config.learningRate,
+        dedupScale,
+        config.id
+      );
+    }
+    shadowUpdates += 1;
+  }
+
+  const nextAttrLog: CzarAttributionRecord[] = [];
+  for (const rec of portfolio.attributionLog ?? []) {
+    if (rec.status === 'RESOLVED') {
+      if (resolvedSink) {
+        resolvedSink.push(rec);
+      } else {
+        nextAttrLog.push(rec);
+      }
+      continue;
+    }
+
+    const candles = marketBySymbol[rec.symbol];
+    if (!candles || candles.length === 0) {
+      nextAttrLog.push(rec);
+      continue;
+    }
+
+    const openedDay = getSessionDateKey(rec.openedAtTimestamp);
+    const latestRaw = candles[candles.length - 1];
+    const sameDayBar =
+      openedDay !== 'session'
+        ? findLastRegularBarForSession(candles, openedDay, limits.enforceMarketHours)
+        : undefined;
+    const settleBar =
+      sameDayBar ??
+      (!limits.enforceMarketHours || latestRaw.isRegularHours
+        ? latestRaw
+        : [...candles].reverse().find((c) => c.isRegularHours));
+
+    if (!settleBar) {
+      nextAttrLog.push(rec);
+      continue;
+    }
+
+    const settleDay = getSessionDateKey(settleBar.timestamp);
+    let resolvedItem: CzarAttributionRecord;
+    if (openedDay !== 'session' && settleDay !== 'session' && openedDay !== settleDay) {
+      resolvedItem = {
+        ...rec,
+        status: 'RESOLVED',
+        barsHeld: Math.max(1, rec.barsHeld),
+        exitTimestamp: rec.lastEvaluatedTimestamp ?? rec.openedAtTimestamp,
+        exitPrice: Number(rec.entryPrice.toFixed(4)),
+        exitReason: 'EOD',
+        virtualNetPnlPct: 0,
+        outcomeLabel: 0,
+      };
+    } else {
+      const res = evaluateAttributionOnBar(rec, settleBar, config, limits, true);
+      resolvedItem = res.resolvedRecord!;
+    }
+
+    if (resolvedSink) {
+      resolvedSink.push(resolvedItem);
+    } else {
+      nextAttrLog.push(resolvedItem);
+    }
+  }
+
+  const openRecs = nextAttrLog.filter((r) => r.status === 'OPEN');
+  const resolvedRecs = nextAttrLog
+    .filter((r) => r.status === 'RESOLVED')
+    .slice(-Math.max(1, maxResolvedRecords));
+
+  return {
+    ...portfolio,
+    weights,
+    metaWeights,
+    ...cusumState,
+    shadowTrades: remainingShadows.slice(-60),
+    shadowUpdates,
+    shadowEvaluated,
+    shadowFalseNegatives,
+    shadowBrierSum: Number(shadowBrierSum.toFixed(6)),
+    attributionLog: [...resolvedRecs, ...openRecs],
+  };
 }
 
 export function flattenPortfolioPositions(
@@ -1461,29 +1769,27 @@ export function stepAISignals(
     return { symbol: sym, candles, decision, breadth };
   });
 
-  if (entriesEnabled) {
-    nextPortfolio = advanceAndRecordShadowTrades(
-      nextPortfolio,
-      marketBySymbol,
-      config,
-      evaluated,
-      limits
-    );
-    if (options?.recordAttributionLog !== false) {
-      nextPortfolio = {
-        ...nextPortfolio,
-        attributionLog: advanceAndRecordCzarAttribution(
-          nextPortfolio,
-          marketBySymbol,
-          config,
-          evaluated,
-          limits,
-          options?.benchmarkBarsBySymbol,
-          options?.maxResolvedAttributionRecords,
-          options?.attributionResolvedSink
-        ),
-      };
-    }
+  nextPortfolio = advanceAndRecordShadowTrades(
+    nextPortfolio,
+    marketBySymbol,
+    config,
+    entriesEnabled ? evaluated : [],
+    limits
+  );
+  if (options?.recordAttributionLog !== false) {
+    nextPortfolio = {
+      ...nextPortfolio,
+      attributionLog: advanceAndRecordCzarAttribution(
+        nextPortfolio,
+        marketBySymbol,
+        config,
+        entriesEnabled ? evaluated : [],
+        limits,
+        options?.benchmarkBarsBySymbol,
+        options?.maxResolvedAttributionRecords,
+        options?.attributionResolvedSink
+      ),
+    };
   }
 
   if (autoExecute) {
