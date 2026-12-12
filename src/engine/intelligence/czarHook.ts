@@ -232,9 +232,12 @@ export function evaluateCzarAdvisory(
     czarFactor >= CZAR_SHADOW_THRESHOLDS.extendedRally &&
     czarYield < CZAR_SHADOW_THRESHOLDS.rallyBreakoutYield;
 
+  const isTurnedOrFlatDip = czarTrendDelta >= -CZAR_SHADOW_THRESHOLDS.turnDeltaEps;
   const wouldFavorDip =
-    (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && !wouldFlagDipFracture && !isDipTension) ||
-    pullbackInUptrend;
+    (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip &&
+      !wouldFlagFallingKnife &&
+      isTurnedOrFlatDip) ||
+    (pullbackInUptrend && !wouldFlagFallingKnife);
   const wouldFlagThinTape = thinTape;
 
   const isQuietModerateDip =
@@ -273,21 +276,28 @@ export function evaluateCzarAdvisory(
       rawDelta -= 0.38;
       thresholdShift += 0.04;
       rawSizeScale *= 0.82;
+    } else if (wouldFlagFallingKnife) {
+      // Uncurled dip with sharply falling trend acceleration (ΔT <= -0.10): defend against knife catches
+      rawDelta -= 0.26;
+      thresholdShift += 0.03;
+      rawSizeScale *= 0.86;
     } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
       if (czarTrendDelta > 0) {
         rawDelta += 0.32;
         rawSizeScale *= 1.08;
-      } else if (czarPriceZ < 0 && czarYield >= CZAR_SHADOW_THRESHOLDS.dipElasticPeakYield) {
-        // Peak elastic stress band (0.05 <= Y < 0.15): historically strongest snapback w/ lowest MAE
-        rawDelta += 0.28;
-        rawSizeScale *= 1.06;
-      } else {
-        rawDelta += 0.16;
+      } else if (isTurnedOrFlatDip) {
+        if (czarPriceZ < 0 && czarYield >= CZAR_SHADOW_THRESHOLDS.dipElasticPeakYield) {
+          // Peak elastic stress band (0.05 <= Y < 0.15) once downward curl has stabilized
+          rawDelta += 0.24;
+          rawSizeScale *= 1.05;
+        } else {
+          rawDelta += 0.16;
+        }
       }
-      if (isQuietModerateDip) {
+      if (isQuietModerateDip && isTurnedOrFlatDip) {
         rawDelta += 0.1;
       }
-    } else if (isQuietModerateDip) {
+    } else if (isQuietModerateDip && isTurnedOrFlatDip) {
       rawDelta += 0.1;
     } else if (wouldFlagChasing) {
       rawDelta -= 0.4;
@@ -310,6 +320,10 @@ export function evaluateCzarAdvisory(
       rawDelta -= 0.45;
       thresholdShift += 0.05;
       rawSizeScale *= 0.78;
+    } else if (wouldFlagFallingKnife) {
+      rawDelta -= 0.24;
+      thresholdShift += 0.03;
+      rawSizeScale *= 0.88;
     } else if (pullbackInUptrend) {
       rawDelta += czarTrendDelta >= 0 ? 0.34 : 0.22;
       rawSizeScale *= 1.08;
@@ -357,6 +371,11 @@ export function evaluateCzarAdvisory(
   } else if (isDipTension) {
     stance = 'caution';
     notes.push(`dip tension (CF₂ ${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
+  } else if (wouldFlagFallingKnife) {
+    stance = 'caution';
+    notes.push(
+      `falling dip (CF₂ ${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta.toFixed(2)})`
+    );
   } else if (pullbackInUptrend) {
     stance = 'supportive';
     notes.push(
@@ -368,19 +387,17 @@ export function evaluateCzarAdvisory(
   } else if (isMildElasticStall) {
     stance = 'caution';
     notes.push(`mild stall (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
-  } else if (wouldFlagFallingKnife) {
-    stance = 'caution';
-    notes.push(
-      `falling dip (CF₂ ${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta.toFixed(2)})`
-    );
-  } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
+  } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && isTurnedOrFlatDip) {
     stance = 'supportive';
     notes.push(
       czarTrendDelta > 0
         ? `elastic dip curling (CF₂ ${czarFactor.toFixed(2)}, ΔT +${czarTrendDelta.toFixed(2)})`
-        : `elastic dip (CF₂ ${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`
+        : `elastic dip stabilized (CF₂ ${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta.toFixed(2)})`
     );
-  } else if (isQuietModerateDip) {
+  } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
+    stance = 'neutral';
+    notes.push(`un-curled dip (CF₂ ${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta.toFixed(2)})`);
+  } else if (isQuietModerateDip && isTurnedOrFlatDip) {
     stance = 'supportive';
     notes.push(`quiet dip pocket (Zp ${czarPriceZ.toFixed(2)}, logV ${czarVolZ.toFixed(2)})`);
   }

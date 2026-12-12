@@ -4402,5 +4402,141 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
     );
     expect(updatedPositive.residualSpread).toBeGreaterThan(initialMeta.residualSpread);
   });
+
+  it('Czar 2.1 blocks falling-knife dip bonuses when ΔT <= -0.10 while preserving stabilized/curling elastic dips', () => {
+    const { rawCandles } = generateRawSeries('META', 90, 919);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const base = candles[candles.length - 1];
+
+    // 1. 12-09 style falling-knife dip (CF2 = -1.46, ΔT = -0.169, Y = 0.0997) receives negative score delta, not +0.28
+    const fallingKnifeBar: Candle = {
+      ...base,
+      isRegularHours: true,
+      timestamp: '12-09 11:30',
+      czarFactor: -1.459,
+      czarPriceZ: -2.774,
+      czarTrend: -0.35,
+      czarTrendDelta: -0.169,
+      czarYield: 0.0997,
+      czarVolZ: -0.718,
+      czarElasticState: 'elastic-dip',
+    };
+    const knifeAdv = evaluateCzarAdvisory(fallingKnifeBar, 'mean-reversion', 'BUY', 'active');
+    expect(knifeAdv.wouldFlagFallingKnife).toBe(true);
+    expect(knifeAdv.wouldFavorDip).toBe(false);
+    expect(knifeAdv.shadowScoreDelta).toBeLessThan(0);
+    expect(knifeAdv.sizeScale).toBeLessThan(1);
+
+    // 2. Actively sliding moderate dip (-0.10 < ΔT < -0.02) gets no positive dip bonus
+    const slidingBar: Candle = {
+      ...fallingKnifeBar,
+      czarFactor: -1.386,
+      czarPriceZ: -1.836,
+      czarTrendDelta: -0.055,
+      czarYield: 0.0054,
+      czarVolZ: -0.611,
+    };
+    const slidingAdv = evaluateCzarAdvisory(slidingBar, 'mean-reversion', 'BUY', 'active');
+    expect(slidingAdv.wouldFavorDip).toBe(false);
+    expect(slidingAdv.shadowScoreDelta).toBeLessThanOrEqual(0);
+
+    // 3. Stabilized/flat quiet dip (12-11 TSLA-style ΔT = -0.017 inside turnDeltaEps = 0.02) keeps supportive dip credit
+    const stabilizedBar: Candle = {
+      ...fallingKnifeBar,
+      timestamp: '12-11 11:45',
+      czarFactor: -1.276,
+      czarPriceZ: -1.434,
+      czarTrendDelta: -0.017,
+      czarYield: 0.0017,
+      czarVolZ: -0.039,
+    };
+    const stabilizedAdv = evaluateCzarAdvisory(stabilizedBar, 'mean-reversion', 'BUY', 'active');
+    expect(stabilizedAdv.wouldFavorDip).toBe(true);
+    expect(stabilizedAdv.shadowScoreDelta).toBeGreaterThan(0.2);
+  });
+
+  it('Regime-Ensemble avoids Z-score dead-zone starvation on orderly uptrend continuations and early Trend Down turnarounds', () => {
+    const { rawCandles } = generateRawSeries('AMD', 90, 5050);
+    const candles = enrichMarketIntelligence(rawCandles);
+    const spyCandles = enrichMarketIntelligence(generateRawSeries('SPY', 90, 6060).rawCandles);
+    const tail = candles[candles.length - 1];
+    const ensCfg = {
+      ...STRATEGIES['regime-ensemble'],
+      useCzarFactor: false,
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+    };
+
+    const orderlyCont: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-11 12:30',
+      regime: 'Trend Up',
+      adx14: 28,
+      plusDi14: 30,
+      minusDi14: 14,
+      ema9: tail.ema21 * 1.009,
+      macdHist: tail.atr14 * 0.7,
+      zScore20: 0.8,
+      rsi14: 60,
+      vwapDistancePct: 0.7,
+      clv: 0.45,
+      rvol20: 1.25,
+      er5: 0.54,
+      er20: 0.48,
+    };
+    const chaseTop: Candle = {
+      ...orderlyCont,
+      zScore20: 2.25,
+      rsi14: 78,
+      vwapDistancePct: 1.9,
+      ema9: tail.ema21 * 1.024,
+    };
+    const contEval = evaluateModel(
+      'AMD',
+      [...candles.slice(0, -1), orderlyCont],
+      ensCfg,
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    const chaseEval = evaluateModel(
+      'AMD',
+      [...candles.slice(0, -1), chaseTop],
+      ensCfg,
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0
+    );
+    expect(contEval.score).toBeGreaterThan(chaseEval.score + 0.6);
+
+    // Early turnaround in Trend Down (curling ΔT >= 0.08, MACD > 0, strong CLV, no bearish EMA/DI breakdown) avoids heavy Meta penalty
+    const breadth = computeMarketBreadth({ SPY: spyCandles, AMD: candles }, 'AMD');
+    const turnaroundBar: Candle = {
+      ...tail,
+      regime: 'Trend Down',
+      adx14: 29,
+      ema9: tail.ema21 * 0.9985,
+      plusDi14: 24,
+      minusDi14: 25,
+      macdHist: tail.atr14 * 0.25,
+      clv: 0.5,
+      czarTrendDelta: 0.178,
+    };
+    const stalledTrendDown: Candle = {
+      ...turnaroundBar,
+      ema9: tail.ema21 * 0.99,
+      plusDi14: 14,
+      minusDi14: 32,
+      macdHist: -tail.atr14 * 0.4,
+      clv: -0.4,
+      czarTrendDelta: -0.1,
+    };
+    const turnMeta = extractMetaFeatures(turnaroundBar, 0.6, breadth, 'regime-ensemble');
+    const bearMeta = extractMetaFeatures(stalledTrendDown, 0.6, breadth, 'regime-ensemble');
+    expect(turnMeta.trendRegimeFit).toBeGreaterThanOrEqual(0);
+    expect(bearMeta.trendRegimeFit).toBeLessThan(-0.5);
+  });
 });
+
 

@@ -549,11 +549,21 @@ export function extractMetaFeatures(
 
   if (strategyId === 'regime-ensemble') {
     const inUptrend = emaSpreadPct > 0.1 && candle.plusDi14 >= candle.minusDi14;
+    const earlyTurnaround =
+      !isBearishTrend &&
+      (candle.vwapReclaim ||
+        candle.liquiditySweepReclaim ||
+        ((candle.czarTrendDelta ?? 0) >= 0.08 &&
+          clv >= 0.2 &&
+          candle.macdHist > 0 &&
+          candle.plusDi14 >= candle.minusDi14 - 4));
     let trendRegimeFit = 0;
-    if (isBearishTrend || candle.regime === 'Trend Down') {
+    if (earlyTurnaround && candle.regime === 'Trend Down') {
+      trendRegimeFit = 0.05;
+    } else if (isBearishTrend || candle.regime === 'Trend Down') {
       trendRegimeFit = -clampValue(0.4 + Math.max(0, candle.adx14 - 16) / 15, 0.4, 1.3);
     } else if (inUptrend) {
-      const healthyPullback = candle.zScore20 >= -1.5 && candle.zScore20 <= 0.45 && clv >= -0.1;
+      const healthyPullback = candle.zScore20 >= -1.5 && candle.zScore20 <= 1.15 && clv >= -0.1;
       const extendedChase = candle.zScore20 > 1.7;
       trendRegimeFit =
         clampValue((candle.adx14 - 18) / 16, 0, 0.9) +
@@ -1185,20 +1195,24 @@ export function evaluateModel(
     let ensembleCore = 0;
     const ensZWeight = weights.zScore < 0 ? Math.abs(weights.zScore) : weights.zScore;
     if (isUptrend) {
-      // Uptrend Pullback Mode: reward healthy pullbacks (-1.6 <= Z <= 0.4), reject parabolic Z > 1.65 blowoff chases
+      // Uptrend Mode: reward healthy pullbacks (-1.6 <= Z <= 0.25) and orderly continuations (0.25 < Z <= 1.25), reject Z > 1.65 blowoff chases
       const pullbackZ =
-        zScore20 <= 0.45
-          ? clampValue(-zScore20, -0.3, 1.8) * ensZWeight * 0.75
-          : zScore20 <= 1.65
-            ? -clampValue((zScore20 - 0.85) * 0.55, 0, 0.5)
-            : -clampValue(0.5 + (zScore20 - 1.65) * 1.45, 0.5, 2.0);
+        zScore20 <= 0.25
+          ? clampValue(-zScore20, -0.1, 1.8) * ensZWeight * 0.75
+          : zScore20 <= 1.25
+            ? barClv >= 0.15
+              ? 0.16
+              : 0.04
+            : zScore20 <= 1.65
+              ? -clampValue((zScore20 - 1.25) * 0.65, 0, 0.35)
+              : -clampValue(0.5 + (zScore20 - 1.65) * 1.45, 0.5, 2.0);
       const extDamp = zScore20 > 1.65 ? clampValue(1 - (zScore20 - 1.65) * 0.75, 0.15, 1) : 1;
       const trendBase = clampValue(emaSpread * weights.emaCross * 0.65, 0, 1.3) * extDamp;
       const macdLift = clampValue(macdNorm * weights.macd * 0.3, -0.5, 0.7) * extDamp;
       const vwapSweetSpot =
-        current.vwapDistancePct >= -0.85 && current.vwapDistancePct <= 0.6
+        current.vwapDistancePct >= -0.85 && current.vwapDistancePct <= 0.95
           ? 0.35
-          : current.vwapDistancePct > 1.1
+          : current.vwapDistancePct > 1.45
             ? -0.35
             : 0;
       const pullbackAbsorptionGuard =
