@@ -204,6 +204,7 @@ function readLiveStateFromDisk(): LiveDeskServerState {
           ...savedPf,
           ...defaultCal,
           cooldownUntilIndexBySymbol: savedPf.cooldownUntilIndexBySymbol ?? {},
+          cooldownTriggeredAtTimestampBySymbol: savedPf.cooldownTriggeredAtTimestampBySymbol ?? {},
           ...(upgradingVersion
             ? {
                 weights:
@@ -444,6 +445,7 @@ async function startServer() {
           {
             metaWeights: sleeves[strat.id].metaWeights,
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
+            enforceMarketHours: liveState.riskLimits.enforceMarketHours,
             assumedEquity: INITIAL_CAPITAL,
           }
         );
@@ -509,6 +511,7 @@ async function startServer() {
             avgEntryPrice: pos.avgEntryPrice,
             cusumLocked: pf.cusumLocked,
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
+            enforceMarketHours: liveState.riskLimits.enforceMarketHours,
             assumedEquity: eq,
             calibration: {
               winRate: pf.emaWinRate,
@@ -778,6 +781,7 @@ async function startServer() {
               activeSymbol: canonicalSymbol,
               metaAllocator: nextAllocator,
               macroExposureScale,
+              maxResolvedAttributionRecords: 1000,
               benchmarkBarsBySymbol: readOnlyBenchmarkBars,
             }
           );
@@ -1067,6 +1071,7 @@ async function startServer() {
           'APCA-API-KEY-ID': cfg.apiKey,
           'APCA-API-SECRET-KEY': cfg.apiSecret,
         },
+        signal: AbortSignal.timeout(12000),
       });
       if (!response.ok) {
         const text = await response.text();
@@ -1141,6 +1146,7 @@ async function startServer() {
         'APCA-API-KEY-ID': cfg.apiKey,
         'APCA-API-SECRET-KEY': cfg.apiSecret,
       },
+      signal: AbortSignal.timeout(12000),
     });
     if (!response.ok) {
       const text = await response.text();
@@ -1322,8 +1328,14 @@ async function startServer() {
 
     try {
       const [moversRes, activesRes] = await Promise.all([
-        fetch(`${DATA_BASE_URL}/v1beta1/screener/stocks/movers?top=25`, { headers }),
-        fetch(`${DATA_BASE_URL}/v1beta1/screener/stocks/most-actives?by=volume&top=25`, { headers }),
+        fetch(`${DATA_BASE_URL}/v1beta1/screener/stocks/movers?top=25`, {
+          headers,
+          signal: AbortSignal.timeout(12000),
+        }),
+        fetch(`${DATA_BASE_URL}/v1beta1/screener/stocks/most-actives?by=volume&top=25`, {
+          headers,
+          signal: AbortSignal.timeout(12000),
+        }),
       ]);
 
       const activeExcluded = new Set<string>(getActiveSymbols());
@@ -1398,7 +1410,7 @@ async function startServer() {
       const snapUrl = `${DATA_BASE_URL}/v2/stocks/snapshots?symbols=${encodeURIComponent(
         candidateSymbols.join(',')
       )}&feed=${cfg.feed}`;
-      const snapRes = await fetch(snapUrl, { headers });
+      const snapRes = await fetch(snapUrl, { headers, signal: AbortSignal.timeout(12000) });
       if (!snapRes.ok) {
         const text = await snapRes.text();
         throw new Error(`Alpaca snapshots error (${snapRes.status}): ${text.slice(0, 160)}`);
@@ -1587,6 +1599,7 @@ async function startServer() {
           time_in_force: 'day',
           client_order_id: clientOrderId || `czar-${sym}-${Date.now()}`,
         }),
+        signal: AbortSignal.timeout(12000),
       });
 
       const data = await readUpstreamJson<Record<string, unknown>>(response, 'Alpaca paper order API');
@@ -2052,12 +2065,21 @@ async function startServer() {
     }
   );
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: {
+          ignored: ['**/knowledge/**'],
+        },
+      },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
@@ -2083,14 +2105,39 @@ async function startServer() {
       hasAnyOpenPositions(liveState.sleeves);
 
     if (liveState.active || needsEodFlatten) {
-      void syncAndStepLiveServer({ forceStep: false });
+      void syncAndStepLiveServer({ forceStep: false }).catch((err) => {
+        console.error('Background live sync error:', err);
+      });
     }
   }, 30000);
   timer.unref();
 
-  app.listen(PORT, HOST, () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     console.log(`Trading-Czar server listening on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    clearInterval(timer);
+    console.log(`Trading-Czar server shutting down on ${signal}`);
+    void Promise.resolve(viteServer?.close())
+      .catch(() => {})
+      .finally(() => {
+        httpServer.close(() => {
+          process.exit(0);
+        });
+        setTimeout(() => process.exit(0), 1500).unref();
+      });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection in Trading-Czar server:', reason);
+});
+
+startServer().catch((err) => {
+  console.error('Failed to start Trading-Czar server:', err);
+  process.exit(1);
+});

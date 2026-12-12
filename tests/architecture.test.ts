@@ -4045,4 +4045,142 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
     const yahooSlice = diag.thinTapeAttribution.find((r) => r.id === 'feed-yahoo-consolidated');
     expect(yahooSlice?.count).toBe(1);
   });
+
+  it('expires losing-exit cooldowns cleanly across sliding 140-bar live windows and prevents barsHeld double-counting on staggered or off-hours polls', () => {
+    const { rawCandles: spyRaw } = generateRawSeries('SPY', 155, 707);
+    const { rawCandles: nvdaRaw } = generateRawSeries('NVDA', 155, 708);
+    const reindexWindow = (arr: RawCandle[]): Candle[] =>
+      enrichMarketIntelligence(arr.map((b, idx) => ({ ...b, index: idx })));
+
+    const cfg = {
+      ...STRATEGIES['neural-perceptron'],
+      confidenceThreshold: 0.52,
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+      useTimeOfDayFilter: false,
+      useAdxRegimeGate: false,
+      useBreadthFilter: false,
+      useCzarFactor: false,
+    };
+
+    // Base 140-bar window ending at index 139 on a regular-hours bar
+    const makeWindow = (endSlice: number, bullBoost = false): Record<SymbolId, Candle[]> => {
+      const s = reindexWindow(spyRaw.slice(endSlice - 140, endSlice)).map((c) => ({
+        ...c,
+        isRegularHours: true,
+      }));
+      const nBase = reindexWindow(nvdaRaw.slice(endSlice - 140, endSlice)).map((c) => ({
+        ...c,
+        isRegularHours: true,
+      }));
+      if (bullBoost) {
+        const last = nBase[nBase.length - 1];
+        nBase[nBase.length - 1] = {
+          ...last,
+          ema9: last.close * 1.02,
+          ema21: last.close * 0.99,
+          macdHist: 0.55,
+          rsi14: 61,
+          clv: 0.7,
+          volumeZ: 1.5,
+        };
+      }
+      return { SPY: s, NVDA: nBase };
+    };
+
+    const w0 = makeWindow(140);
+    let pf = createInitialPortfolio('neural-perceptron', 100000, w0);
+    // Simulate a losing AI SELL exit at w0's last bar (index 139) -> sets cooldownUntilIndex = 142 AND timestamp
+    pf = {
+      ...pf,
+      positions: {
+        ...pf.positions,
+        NVDA: {
+          ...pf.positions.NVDA,
+          quantity: 100,
+          avgEntryPrice: w0.NVDA[139].close * 1.05,
+          marketPrice: w0.NVDA[139].close,
+          openedAtIndex: 135,
+          openedAtTimestamp: w0.NVDA[135].timestamp,
+        },
+      },
+      attributionLog: [
+        {
+          id: 'open-attr-1',
+          strategyId: 'neural-perceptron',
+          symbol: 'NVDA',
+          openedAtTimestamp: w0.NVDA[138].timestamp,
+          openedAtIndex: 138,
+          status: 'OPEN',
+          finalAction: 'HOLD',
+          blockedStage: 'NONE',
+          admissionEffect: 'pass-unchanged',
+          preCzarBuyProb: 0.6,
+          postCzarBuyProb: 0.6,
+          buyProbDelta: 0,
+          preCzarGate: 0.55,
+          postCzarGate: 0.55,
+          gateShift: 0,
+          czarScoreDelta: 0,
+          czarSizeScale: 1,
+          entryPrice: w0.NVDA[138].close,
+          stopLossPct: 0.03,
+          takeProfitPct: 0.06,
+          maxHoldingBars: 8,
+          barsHeld: 0,
+        },
+      ],
+    };
+
+    const stopped = executeOrder(
+      pf,
+      'NVDA',
+      'SELL',
+      w0.NVDA,
+      w0,
+      cfg,
+      'AI',
+      0.95,
+      'Stop loss',
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false }
+    );
+    expect(stopped.cooldownUntilIndexBySymbol?.NVDA).toBe(142);
+    expect(stopped.cooldownTriggeredAtTimestampBySymbol?.NVDA).toBe(w0.NVDA[139].timestamp);
+
+    // Step 1 on bar 141 (sliding index STILL 139): cooldown active (1 bar elapsed <= 3), attr barsHeld increments 0 -> 1
+    const w1 = makeWindow(141, true);
+    const step1 = stepAISignals(stopped, w1, cfg, true, { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: false });
+    expect(step1.portfolio.positions.NVDA.quantity).toBe(0);
+    expect(step1.portfolio.attributionLog?.[0]?.barsHeld).toBe(1);
+
+    // Duplicate poll on exact SAME w1 bar timestamp (staggered close): barsHeld MUST remain 1, NOT 2!
+    const step1Dup = stepAISignals(step1.portfolio, w1, cfg, true, { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: false });
+    expect(step1Dup.portfolio.attributionLog?.[0]?.barsHeld).toBe(1);
+
+    // Extended-hours bar when enforceMarketHours is true: barsHeld MUST NOT advance off-hours!
+    const w1Ext: Record<SymbolId, Candle[]> = {
+      SPY: w1.SPY,
+      NVDA: [
+        ...w1.NVDA.slice(0, -1),
+        { ...w1.NVDA[139], timestamp: '12-11 08:45', isRegularHours: false },
+      ],
+    };
+    const stepExt = stepAISignals(step1Dup.portfolio, w1Ext, cfg, true, {
+      ...DEFAULT_RISK_LIMITS,
+      enforceMarketHours: true,
+      flattenBeforeClose: false,
+    });
+    expect(stepExt.portfolio.attributionLog?.[0]?.barsHeld).toBe(1);
+
+    // Advance 3 more bars (bars 142, 143, 144 -> 4 bars since cooldown triggered at 140; latest index STILL 139!)
+    const w2 = makeWindow(142, true);
+    const w3 = makeWindow(143, true);
+    const w4 = makeWindow(144, true);
+    const s2 = stepAISignals(step1Dup.portfolio, w2, cfg, true, { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: false });
+    const s3 = stepAISignals(s2.portfolio, w3, cfg, true, { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: false });
+    const s4 = stepAISignals(s3.portfolio, w4, cfg, true, { ...DEFAULT_RISK_LIMITS, flattenBeforeClose: false });
+    // On the 4th bar (144, > 3 bars elapsed), NVDA is unblocked despite latestBar.index === 139 < 142!
+    expect(s4.decisions.NVDA.action).toBe('BUY');
+    expect(s4.portfolio.positions.NVDA.quantity).toBeGreaterThan(0);
+  });
 });

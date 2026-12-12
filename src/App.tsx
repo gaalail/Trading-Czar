@@ -186,6 +186,7 @@ function createWorkspace(
             metaWeights: sleeves[strat.id].metaWeights,
             cusumLocked: sleeves[strat.id].cusumLocked,
             flattenBeforeClose: limits.flattenBeforeClose,
+            enforceMarketHours: limits.enforceMarketHours,
             assumedEquity: INITIAL_CAPITAL,
           }
         );
@@ -720,6 +721,7 @@ export function App() {
               avgEntryPrice: pos?.avgEntryPrice ?? 0,
               cusumLocked: nextSleeves[strat.id].cusumLocked,
               flattenBeforeClose: riskLimits.flattenBeforeClose,
+              enforceMarketHours: riskLimits.enforceMarketHours,
               assumedEquity: eq,
             }
           );
@@ -855,6 +857,7 @@ export function App() {
                   avgEntryPrice: existingPos.avgEntryPrice,
                   cusumLocked: updatedPf.cusumLocked,
                   flattenBeforeClose: riskLimits.flattenBeforeClose,
+                  enforceMarketHours: riskLimits.enforceMarketHours,
                   assumedEquity: eq,
                 }
               ),
@@ -890,6 +893,7 @@ export function App() {
       resetSalt,
       strategyConfigs,
       riskLimits.flattenBeforeClose,
+      riskLimits.enforceMarketHours,
     ]
   );
 
@@ -1007,6 +1011,7 @@ export function App() {
           avgEntryPrice: pos.avgEntryPrice,
           cusumLocked: marked.cusumLocked,
           flattenBeforeClose: riskLimits.flattenBeforeClose,
+          enforceMarketHours: riskLimits.enforceMarketHours,
           assumedEquity: eq,
         }
       );

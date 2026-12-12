@@ -151,6 +151,7 @@ export function createInitialPortfolio(
     sessionDateKey: getSessionDateKey(activeCandle?.timestamp),
     sessionStartEquity: initialCapital,
     cooldownUntilIndexBySymbol: {},
+    cooldownTriggeredAtTimestampBySymbol: {},
     positions,
     trades: [],
     riskEvents: [],
@@ -780,6 +781,13 @@ export function executeOrder(
           [symbol]: latest.index + 3,
         }
       : portfolio.cooldownUntilIndexBySymbol;
+  const nextCooldownTimestamps =
+    origin === 'AI' && realized < 0
+      ? {
+          ...(portfolio.cooldownTriggeredAtTimestampBySymbol ?? {}),
+          [symbol]: latest.timestamp,
+        }
+      : portfolio.cooldownTriggeredAtTimestampBySymbol;
 
   return {
     ...portfolio,
@@ -791,6 +799,9 @@ export function executeOrder(
       [symbol]: updatedPos,
     },
     ...(nextCooldowns ? { cooldownUntilIndexBySymbol: nextCooldowns } : {}),
+    ...(nextCooldownTimestamps
+      ? { cooldownTriggeredAtTimestampBySymbol: nextCooldownTimestamps }
+      : {}),
     trades: [fill, ...portfolio.trades],
     riskEvents: updatedRiskEvents,
     weights: nextWeights,
@@ -939,7 +950,11 @@ function advanceAndRecordShadowTrades(
       continue;
     }
     const latestBar = candles[candles.length - 1];
-    if (latestBar.timestamp === shadow.openedAtTimestamp) {
+    if (
+      latestBar.timestamp === shadow.openedAtTimestamp ||
+      latestBar.timestamp === shadow.lastEvaluatedTimestamp ||
+      (limits.enforceMarketHours && !latestBar.isRegularHours)
+    ) {
       remainingShadows.push(shadow);
       continue;
     }
@@ -1008,7 +1023,11 @@ function advanceAndRecordShadowTrades(
       }
       shadowUpdates += 1;
     } else {
-      remainingShadows.push({ ...shadow, barsHeld: nextHeld });
+      remainingShadows.push({
+        ...shadow,
+        barsHeld: nextHeld,
+        lastEvaluatedTimestamp: latestBar.timestamp,
+      });
     }
   }
 
@@ -1121,7 +1140,11 @@ function advanceAndRecordCzarAttribution(
       continue;
     }
     const latestBar = candles[candles.length - 1];
-    if (latestBar.timestamp === rec.openedAtTimestamp) {
+    if (
+      latestBar.timestamp === rec.openedAtTimestamp ||
+      latestBar.timestamp === rec.lastEvaluatedTimestamp ||
+      (limits.enforceMarketHours && !latestBar.isRegularHours)
+    ) {
       seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
       updated.push(rec);
       continue;
@@ -1174,7 +1197,11 @@ function advanceAndRecordCzarAttribution(
       }
     } else {
       seenKeys.add(`${rec.symbol}|${rec.openedAtTimestamp}`);
-      updated.push({ ...rec, barsHeld: nextHeld });
+      updated.push({
+        ...rec,
+        barsHeld: nextHeld,
+        lastEvaluatedTimestamp: latestBar.timestamp,
+      });
     }
   }
 
@@ -1510,6 +1537,20 @@ export function stepAISignals(
         .filter((item) => {
           if (item.decision.action !== 'BUY') return false;
           const latestBar = item.candles[item.candles.length - 1];
+          const cooldownTs = nextPortfolio.cooldownTriggeredAtTimestampBySymbol?.[item.symbol];
+          if (cooldownTs) {
+            let triggeredPos = -1;
+            for (let k = item.candles.length - 1; k >= 0; k--) {
+              if (item.candles[k].timestamp === cooldownTs) {
+                triggeredPos = k;
+                break;
+              }
+            }
+            if (triggeredPos >= 0) {
+              return (item.candles.length - 1) - triggeredPos > 3;
+            }
+            return true;
+          }
           const cooldownUntil = nextPortfolio.cooldownUntilIndexBySymbol?.[item.symbol] ?? -1;
           return latestBar.index > cooldownUntil;
         })
@@ -1586,6 +1627,7 @@ export function stepDeskSleeves(
     activeSymbol?: SymbolId;
     metaAllocator?: DeskMetaAllocatorState | null;
     macroExposureScale?: number;
+    maxResolvedAttributionRecords?: number;
     /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
   }
@@ -1651,6 +1693,7 @@ export function stepDeskSleeves(
         deskExposures,
         allocatorSizeScale,
         macroExposureScale: options?.macroExposureScale,
+        maxResolvedAttributionRecords: options?.maxResolvedAttributionRecords,
         benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
       }
     );

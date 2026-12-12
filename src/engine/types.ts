@@ -430,6 +430,7 @@ export interface CzarAttributionRecord {
   takeProfitPct: number;
   maxHoldingBars: number;
   barsHeld: number;
+  lastEvaluatedTimestamp?: string;
   exitTimestamp?: string;
   exitPrice?: number;
   exitReason?: 'TP' | 'SL' | 'VERTICAL' | 'EOD';
@@ -505,6 +506,7 @@ export interface ShadowTrade {
   openedAtTimestamp: string;
   openedAtIndex: number;
   barsHeld: number;
+  lastEvaluatedTimestamp?: string;
   entryPrice: number;
   stopLossPct: number;
   takeProfitPct: number;
@@ -687,6 +689,8 @@ export interface PortfolioState {
   attributionLog?: CzarAttributionRecord[];
   /** Per-symbol bar index until which autonomous AI re-entry is paused after a losing exit. */
   cooldownUntilIndexBySymbol?: Record<SymbolId, number>;
+  /** Per-symbol bar timestamp when the losing-exit cooldown started (handles sliding-window live feeds cleanly). */
+  cooldownTriggeredAtTimestampBySymbol?: Record<SymbolId, string>;
   /** Current session date key & equity snapshot for intraday daily drawdown circuit-breaker. */
   sessionDateKey?: string;
   sessionStartEquity?: number;
