@@ -42,6 +42,7 @@ import {
   CORE_SYMBOL_IDS,
   generateRawSeries,
   normalizeUsTicker,
+  RESEARCH_EQUITY_IDS,
   RESEARCH_UNIVERSE_IDS,
   resolveSymbolProfile,
 } from './engine/data/marketData';
@@ -280,6 +281,7 @@ export function App() {
   const [tickerInput, setTickerInput] = useState('');
   const [watchlistQuery, setWatchlistQuery] = useState('');
   const [promotingSymbol, setPromotingSymbol] = useState<string | null>(null);
+  const [activatingEligible, setActivatingEligible] = useState(false);
   const [universeNotice, setUniverseNotice] = useState<string | null>(null);
   const [scannerFilter, setScannerFilter] = useState<'all' | 'actionable'>('all');
 
@@ -941,6 +943,147 @@ export function App() {
     ]
   );
 
+  const handleActivateEligibleUniverse = useCallback(async () => {
+    setActivatingEligible(true);
+    setUniverseNotice(null);
+    setDiscoveryError(null);
+    try {
+      if (feedMode === 'alpaca') {
+        const ok = await callLiveEndpoint(
+          '/api/live/universe/activate-eligible',
+          'POST',
+          undefined,
+          (msg) => {
+            setUniverseNotice(msg);
+          }
+        );
+        if (ok) {
+          const targetPool = Array.from(
+            new Set([
+              ...universeSymbols,
+              ...(liveResearchState.researchEligibility?.tradableEquitySymbols ?? RESEARCH_EQUITY_IDS),
+            ])
+          );
+          setUniverseNotice(
+            `Activated all eligible research equities (${targetPool.length} total active symbols).`
+          );
+          void scanMarketMovers('alpaca', true, targetPool);
+        }
+        return;
+      }
+
+      const simPanel: Record<SymbolId, Candle[]> = {};
+      for (const sym of RESEARCH_UNIVERSE_IDS) {
+        if (workspace.candlesBySymbol[sym] && workspace.candlesBySymbol[sym].length > 0) {
+          simPanel[sym] = workspace.candlesBySymbol[sym];
+        } else {
+          const { rawCandles } = generateRawSeries(sym, 160, resetSalt);
+          simPanel[sym] = enrichMarketIntelligence(rawCandles);
+        }
+      }
+      const simElig = evaluateUniverseEligibility(simPanel).tradableEquitySymbols;
+      const toAdd = simElig.filter((sym) => !workspace.candlesBySymbol[sym]);
+      if (toAdd.length === 0) {
+        setUniverseNotice('All eligible research equities are already active.');
+        return;
+      }
+
+      const nextCandles: Record<SymbolId, Candle[]> = { ...workspace.candlesBySymbol };
+      const nextSeeds: Record<SymbolId, number> = { ...workspace.seedsBySymbol };
+      for (const sym of toAdd) {
+        if (simPanel[sym]?.length) {
+          nextCandles[sym] = simPanel[sym];
+          nextSeeds[sym] = resetSalt;
+        } else {
+          const { rawCandles, nextSeed } = generateRawSeries(sym, 82, resetSalt);
+          nextCandles[sym] = enrichMarketIntelligence(rawCandles);
+          nextSeeds[sym] = nextSeed;
+        }
+      }
+
+      const panelQuant = computeCrossSectionalQuantSignals(nextCandles).symbols;
+      setWorkspace((prev) => {
+        const nextSleeves = { ...prev.sleeves };
+        const nextDecisions = { ...prev.decisionsByStrategy };
+        for (const strat of STRATEGY_LIST) {
+          const pf = prev.sleeves[strat.id];
+          const updatedPositions = { ...pf.positions };
+          for (const sym of toAdd) {
+            const candles = nextCandles[sym];
+            const latestPrice = candles[candles.length - 1]?.close ?? 100;
+            if (!updatedPositions[sym]) {
+              updatedPositions[sym] = {
+                symbol: sym,
+                quantity: 0,
+                avgEntryPrice: 0,
+                marketPrice: latestPrice,
+                openedAtIndex: 0,
+                unrealizedPnl: 0,
+                unrealizedPnlPct: 0,
+              };
+            }
+          }
+          const updatedPf: PortfolioState = { ...pf, positions: updatedPositions };
+          nextSleeves[strat.id] = updatedPf;
+          const eq = computeTotalEquity(updatedPf, nextCandles);
+          const stratDec = { ...prev.decisionsByStrategy[strat.id] };
+          for (const sym of Object.keys(nextCandles)) {
+            const candles = nextCandles[sym];
+            const pos = updatedPositions[sym];
+            stratDec[sym] = evaluateModel(
+              sym,
+              candles,
+              strategyConfigs[strat.id],
+              updatedPf.weights,
+              (pos?.quantity ?? 0) > 0,
+              pos?.unrealizedPnlPct ?? 0,
+              computeMarketBreadth(nextCandles, sym),
+              {
+                metaWeights: updatedPf.metaWeights,
+                barsHeld: pos ? computeBarsHeld(candles, pos) : 0,
+                highWaterPrice: pos?.highWaterPrice ?? pos?.avgEntryPrice ?? 0,
+                avgEntryPrice: pos?.avgEntryPrice ?? 0,
+                cusumLocked: updatedPf.cusumLocked,
+                flattenBeforeClose: riskLimits.flattenBeforeClose,
+                enforceMarketHours: riskLimits.enforceMarketHours,
+                assumedEquity: eq,
+                quantSignal: panelQuant[sym],
+              }
+            );
+          }
+          nextDecisions[strat.id] = stratDec;
+        }
+        return {
+          ...prev,
+          candlesBySymbol: nextCandles,
+          seedsBySymbol: nextSeeds,
+          sleeves: nextSleeves,
+          decisionsByStrategy: nextDecisions,
+        };
+      });
+
+      const nextExclusions = Array.from(new Set([...universeSymbols, ...toAdd]));
+      setDiscoveryMovers((prev) => prev.filter((m) => !nextExclusions.includes(m.symbol)));
+      setUniverseNotice(
+        `Activated ${toAdd.length} eligible research equities (${nextExclusions.length} total active symbols).`
+      );
+    } finally {
+      setActivatingEligible(false);
+    }
+  }, [
+    feedMode,
+    callLiveEndpoint,
+    universeSymbols,
+    liveResearchState.researchEligibility?.tradableEquitySymbols,
+    scanMarketMovers,
+    workspace.candlesBySymbol,
+    workspace.seedsBySymbol,
+    resetSalt,
+    strategyConfigs,
+    riskLimits.flattenBeforeClose,
+    riskLimits.enforceMarketHours,
+  ]);
+
   const handleRemoveTicker = useCallback(
     async (symbol: SymbolId) => {
       if (symbol === 'SPY') {
@@ -1422,6 +1565,12 @@ export function App() {
       : (simResearchBundle?.informationTheory ?? null);
   const activeLiveQuant =
     feedMode === 'alpaca' ? liveResearchState.liveQuant : simLiveQuant;
+  const eligibleTargetEquities =
+    activeResearchEligibility?.tradableEquitySymbols ?? RESEARCH_EQUITY_IDS;
+  const pendingEligibleCount = useMemo(
+    () => eligibleTargetEquities.filter((sym) => !workspace.candlesBySymbol[sym]).length,
+    [eligibleTargetEquities, workspace.candlesBySymbol]
+  );
 
   const handleSnapshotActiveSleeve = () => {
     const cfg = currentStrategyConfig;
@@ -3271,6 +3420,19 @@ export function App() {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={activatingEligible || pendingEligibleCount === 0}
+                      onClick={() => void handleActivateEligibleUniverse()}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {activatingEligible
+                        ? 'Activating...'
+                        : pendingEligibleCount > 0
+                          ? `Activate All Eligible (+${pendingEligibleCount})`
+                          : `All ${eligibleTargetEquities.length} Eligible Active`}
+                    </Button>
                     <SegmentedControl<'all' | 'actionable'>
                       ariaLabel="Filter scanner setups"
                       value={scannerFilter}

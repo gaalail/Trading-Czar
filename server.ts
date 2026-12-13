@@ -6,6 +6,7 @@ import {
   CORE_SYMBOL_IDS,
   generateRawSeries,
   normalizeUsTicker,
+  RESEARCH_EQUITY_IDS,
   RESEARCH_UNIVERSE_IDS,
   resolveSymbolProfile,
 } from './src/engine/data/marketData';
@@ -137,7 +138,7 @@ function createEmptyLiveState(): LiveDeskServerState {
     initialized: false,
     active: false,
     autoExecuteAI: true,
-    activeSymbols: [...CORE_SYMBOL_IDS],
+    activeSymbols: normalizeSymbolList([...CORE_SYMBOL_IDS, ...RESEARCH_EQUITY_IDS]),
     researchSymbols: [...RESEARCH_UNIVERSE_IDS],
     researchEligibility: null,
     spectralControl: null,
@@ -2383,6 +2384,166 @@ async function startServer() {
       liveState = {
         ...liveState,
         activeSymbols: nextActive,
+      };
+      if (liveState.initialized) {
+        writeLiveStateToDisk(liveState);
+      }
+    }
+
+    return res.json(formatLiveStateResponse());
+  });
+
+  app.post('/api/live/universe/activate-eligible', async (_req, res) => {
+    const cfg = getAlpacaPaperConfig();
+    if (!cfg.isPaperUrl) {
+      return res.status(403).json({
+        error: 'Fail-closed guard: non-paper Alpaca URLs are prohibited.',
+      });
+    }
+
+    if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
+      await syncAndStepLiveServer({ initializeOnly: true });
+    }
+
+    const baseCandles = liveState.candlesBySymbol ?? {};
+    const preAnalytics =
+      liveState.researchEligibility && Object.keys(researchCandlesCache).length >= 10
+        ? {
+            researchEligibility: liveState.researchEligibility,
+            spectralControl: liveState.spectralControl,
+            informationTheory: liveState.informationTheory,
+            liveQuant: liveState.liveQuant,
+          }
+        : await refreshResearchUniverseAnalytics(
+            baseCandles,
+            cfg,
+            liveState.lastNewBarTimestamp,
+            liveState.sleeves,
+            false
+          );
+
+    const eligibleEquities =
+      preAnalytics.researchEligibility?.tradableEquitySymbols &&
+      preAnalytics.researchEligibility.tradableEquitySymbols.length > 0
+        ? preAnalytics.researchEligibility.tradableEquitySymbols
+        : RESEARCH_EQUITY_IDS;
+
+    const targetSymbols = normalizeSymbolList([...getActiveSymbols(), ...eligibleEquities]);
+
+    if (liveState.candlesBySymbol && liveState.sleeves) {
+      try {
+        const nextCandles: Record<SymbolId, Candle[]> = { ...liveState.candlesBySymbol };
+        const missingFetch: SymbolId[] = [];
+        for (const sym of targetSymbols) {
+          if (nextCandles[sym]?.length >= 30) continue;
+          const cached = researchCandlesCache[sym];
+          if (cached && cached.length >= 30) {
+            nextCandles[sym] = cached;
+          } else {
+            missingFetch.push(sym);
+          }
+        }
+
+        if (missingFetch.length > 0) {
+          if (cfg.configured) {
+            const fetchedMulti = await fetchMultiSymbolBars(missingFetch, 140, cfg);
+            let consolidated = fetchedMulti;
+            if (cfg.feed === 'iex' && Object.keys(fetchedMulti).length > 0) {
+              const overlay = await enrichUniverseWithConsolidatedVolume(fetchedMulti).catch(
+                () => ({ barsBySymbol: fetchedMulti, overlaidSymbols: 0 })
+              );
+              consolidated = overlay.barsBySymbol ?? fetchedMulti;
+            }
+            for (const [sym, rawBars] of Object.entries(consolidated)) {
+              if (rawBars.length >= 30) {
+                const enriched = enrichMarketIntelligence(rawBars);
+                nextCandles[sym] = enriched;
+                researchCandlesCache[sym] = enriched;
+              }
+            }
+          } else {
+            for (const sym of missingFetch) {
+              const enriched = enrichMarketIntelligence(generateRawSeries(sym, 160).rawCandles);
+              nextCandles[sym] = enriched;
+              researchCandlesCache[sym] = enriched;
+            }
+          }
+        }
+
+        const loadedActive = normalizeSymbolList(
+          targetSymbols.filter((sym) => (nextCandles[sym]?.length ?? 0) >= 30)
+        );
+        const nextSleeves = { ...liveState.sleeves };
+        for (const strat of STRATEGY_LIST) {
+          const pf = nextSleeves[strat.id];
+          if (!pf) continue;
+          let pfPositions = pf.positions;
+          let added = false;
+          for (const sym of loadedActive) {
+            if (!pfPositions[sym] && nextCandles[sym]?.length) {
+              if (!added) {
+                pfPositions = { ...pfPositions };
+                added = true;
+              }
+              const latestPx = nextCandles[sym][nextCandles[sym].length - 1].close;
+              pfPositions[sym] = {
+                symbol: sym,
+                quantity: 0,
+                avgEntryPrice: 0,
+                marketPrice: latestPx,
+                openedAtIndex: 0,
+                unrealizedPnl: 0,
+                unrealizedPnlPct: 0,
+              };
+            }
+          }
+          if (added) {
+            nextSleeves[strat.id] = { ...pf, positions: pfPositions };
+          }
+        }
+
+        const analytics = await refreshResearchUniverseAnalytics(
+          nextCandles,
+          cfg,
+          liveState.lastNewBarTimestamp,
+          nextSleeves,
+          false
+        );
+
+        liveState = {
+          ...liveState,
+          activeSymbols: loadedActive,
+          researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+          researchEligibility: analytics.researchEligibility,
+          spectralControl: analytics.spectralControl,
+          informationTheory: analytics.informationTheory,
+          liveQuant: analytics.liveQuant,
+          candlesBySymbol: nextCandles,
+          sleeves: nextSleeves,
+          decisionsByStrategy: evaluateAllDecisions(
+            nextSleeves,
+            nextCandles,
+            liveState.strategyConfigs,
+            analytics.liveQuant?.symbols
+          ),
+        };
+        writeLiveStateToDisk(liveState);
+      } catch (err) {
+        return res.status(502).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to activate eligible research equities.',
+        });
+      }
+    } else {
+      liveState = {
+        ...liveState,
+        activeSymbols: targetSymbols,
+        researchEligibility: preAnalytics.researchEligibility,
+        spectralControl: preAnalytics.spectralControl,
+        informationTheory: preAnalytics.informationTheory,
+        liveQuant: preAnalytics.liveQuant,
       };
       if (liveState.initialized) {
         writeLiveStateToDisk(liveState);
