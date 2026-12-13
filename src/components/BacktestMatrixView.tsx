@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, BookmarkPlus, Check, Download, RefreshCw, Upload, X } from 'lucide-react';
 import {
   CORE_SYMBOL_IDS,
+  generateRawSeries,
   generateSampleScenarioSeries,
   parseHistoricalOhlcvCsv,
   RESEARCH_EQUITY_IDS,
   type SampleScenarioId,
 } from '../engine/data/marketData';
+import { getSectorBenchmarkCandidates } from '../engine/intelligence/observationalTelemetry';
 import { downloadTextFile } from '../lib/download';
 import { parseJsonResponse } from '../lib/safeJson';
 import {
@@ -244,27 +246,73 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     setDatasetError(null);
   };
 
+  const timestampMismatchNotice = useMemo(() => {
+    const customEntries = Object.entries(customDatasets).filter(([, ds]) => Boolean(ds));
+    if (customEntries.length === 0) return null;
+    const spyBars =
+      customDatasets['SPY']?.rawCandles ?? generateRawSeries('SPY', horizonBars, 409).rawCandles;
+    const spyDays = new Set(spyBars.map((b) => b.timestamp.split(' ')[0]));
+    const mismatched: string[] = [];
+    for (const [sym, ds] of customEntries) {
+      if (!ds || sym === 'SPY') continue;
+      const days = ds.rawCandles.map((b) => b.timestamp.split(' ')[0]);
+      const overlap = days.filter((d) => spyDays.has(d)).length;
+      if (days.length > 0 && overlap === 0) {
+        const rangeLabel = `${days[0]}..${days[days.length - 1]}`;
+        mismatched.push(`${sym} (${rangeLabel})`);
+      }
+    }
+    if (mismatched.length === 0) return null;
+    return `Timestamp mismatch with SPY benchmark: ${mismatched.join(', ')} — cross-sectional RLE/beta overlays are muted for unaligned tickers.`;
+  }, [customDatasets, horizonBars]);
+
+  const fetchAlpacaDataset = async (sym: SymbolId) => {
+    const resp = await fetch(
+      `/api/alpaca/bars?symbol=${encodeURIComponent(sym)}&limit=${horizonBars}`
+    );
+    const data = await parseJsonResponse<{
+      bars?: RawCandle[];
+      fingerprint?: string;
+      error?: string;
+    }>(resp, 'Alpaca Bars API');
+    if (!resp.ok || !data.bars || data.bars.length < 60) {
+      throw new Error(data.error || `Insufficient historical bars returned from Alpaca for ${sym}.`);
+    }
+    return {
+      rawCandles: data.bars,
+      fingerprint: data.fingerprint || `alpaca-${sym.toLowerCase()}`,
+    };
+  };
+
   const handleLoadAlpacaBars = async () => {
     setLoadingAlpaca(true);
     setDatasetError(null);
     try {
-      const resp = await fetch(
-        `/api/alpaca/bars?symbol=${encodeURIComponent(csvTargetSymbol)}&limit=${horizonBars}`
+      const sectorBench = getSectorBenchmarkCandidates(csvTargetSymbol).find(
+        (id) => id !== 'SPY' && id !== csvTargetSymbol
       );
-      const data = await parseJsonResponse<{
-        bars?: RawCandle[];
-        fingerprint?: string;
-        error?: string;
-      }>(resp, 'Alpaca Bars API');
-      if (!resp.ok || !data.bars || data.bars.length < 60) {
-        throw new Error(data.error || 'Insufficient historical bars returned from Alpaca.');
+      const targetsToFetch: SymbolId[] = [csvTargetSymbol];
+      if (csvTargetSymbol !== 'SPY') targetsToFetch.push('SPY');
+      if (sectorBench) targetsToFetch.push(sectorBench as SymbolId);
+
+      const results = await Promise.allSettled(
+        targetsToFetch.map(async (sym) => ({ sym, dataset: await fetchAlpacaDataset(sym) }))
+      );
+
+      const primaryResult = results[0];
+      if (primaryResult.status !== 'fulfilled') {
+        throw primaryResult.reason;
+      }
+
+      const updates: CustomDatasetMap = {};
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          updates[r.value.sym] = r.value.dataset;
+        }
       }
       setCustomDatasets((prev) => ({
         ...prev,
-        [csvTargetSymbol]: {
-          rawCandles: data.bars!,
-          fingerprint: data.fingerprint || `alpaca-${csvTargetSymbol.toLowerCase()}`,
-        },
+        ...updates,
       }));
     } catch (err) {
       setDatasetError(err instanceof Error ? err.message : 'Failed to fetch Alpaca bars.');
@@ -563,6 +611,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             {datasetError && (
               <div role="alert" aria-live="polite" className="text-xs text-rose-600 dark:text-rose-400">
                 {datasetError}
+              </div>
+            )}
+            {!datasetError && timestampMismatchNotice && (
+              <div role="status" aria-live="polite" className="text-xs text-amber-600 dark:text-amber-400">
+                {timestampMismatchNotice}
               </div>
             )}
           </div>

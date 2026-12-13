@@ -607,7 +607,17 @@ export function computeCausalQuantSeriesForPanel(
 
   // Cross-sectional standardization on latest bar across live universe
   const peerSymbols = symbols.filter((sym) => resolveSymbolProfile(sym).assetClass === 'Equity');
-  const normSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
+  const rawNormSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
+  const spyLatestDay = spySeries && spySeries.length > 0 ? spySeries[spySeries.length - 1].timestamp.split(' ')[0] : null;
+  const alignedNormSymbols = spyLatestDay
+    ? rawNormSymbols.filter((sym) => {
+        const sArr = seriesBySymbol[sym];
+        const sDay = sArr && sArr.length > 0 ? sArr[sArr.length - 1].timestamp.split(' ')[0] : null;
+        return sDay === spyLatestDay;
+      })
+    : rawNormSymbols;
+  const normSymbols = alignedNormSymbols.length >= 4 ? alignedNormSymbols : rawNormSymbols;
+  const alignedSet = new Set(normSymbols);
 
   const latestPoints = normSymbols
     .map((sym) => ({ sym, pt: seriesBySymbol[sym]?.[seriesBySymbol[sym].length - 1] }))
@@ -632,11 +642,11 @@ export function computeCausalQuantSeriesForPanel(
     const pt = arr[arr.length - 1];
     if (!pt) continue;
     const profile = resolveSymbolProfile(sym);
+    const isPeerAligned = profile.assetClass !== 'Equity' || alignedSet.has(sym);
 
     const rleZ = Number(clamp((pt.rleRaw - rleStats.med) / rleStats.scale, -3.5, 3.5).toFixed(3));
     const laaZ = Number(clamp((pt.laaRaw - laaStats.med) / laaStats.scale, -3.5, 3.5).toFixed(3));
 
-    // Cross-sectional Information Surprise (CIS): robust RMS z-distance across 4-D peer innovation vector
     const uEps = clamp((pt.eps1BarBps - epsStats.med) / epsStats.scale, -4, 4);
     const uDv = clamp((pt.logRelDv - dvStats.med) / dvStats.scale, -4, 4);
     const uRle = clamp((pt.rleRaw - rleStats.med) / rleStats.scale, -4, 4);
@@ -649,36 +659,22 @@ export function computeCausalQuantSeriesForPanel(
     const cisDirection = Math.abs(dirWeighted) > 0.08 ? Math.sign(dirWeighted) : 0;
     const cisScore = Number(clamp(cisDirection * cisMagnitude, -4, 4).toFixed(3));
 
-    // Fallback percentile rank if benchmark ETF wasn't in equity peer array
     let rleRankPct = rankPctBySym.get(sym);
     if (rleRankPct === undefined) {
       const belowCount = rankedRle.filter((r) => r.pt.rleRaw <= pt.rleRaw).length;
       rleRankPct = rankedRle.length > 0 ? Number(((belowCount / rankedRle.length) * 100).toFixed(1)) : 50;
     }
 
-    // Bounded active overlay composite & sizing adjustments (applied to BUY evaluation)
-    // Rewards high-persistence, high-RLE leaders with positive absorption asymmetry & clean VTP release;
-    // gently penalizes negative RLE laggards and negative-LAA churn without overpowering core model gates.
-    const quantCompositeScore = Number(
-      clamp(0.46 * (rleZ / 1.8) + 0.28 * pt.laaRaw + 0.16 * (pt.vtpScore / 1.8) + 0.1 * (cisScore / 2.2), -2.5, 2.5).toFixed(3)
-    );
-    const rawDelta =
-      0.13 * clamp(rleZ / 1.8, -1, 1) +
-      0.07 * clamp(pt.laaRaw, -1, 1) +
-      0.04 * clamp(pt.vtpScore / 2.0, -1, 1) +
-      (cisMagnitude >= 1.5 && cisDirection > 0 ? 0.02 : cisMagnitude >= 1.5 && cisDirection < 0 ? -0.02 : 0);
-    const quantScoreDelta = Number(clamp(rawDelta, -0.25, 0.25).toFixed(3));
-
-    const rawSizeScale =
-      1.0 +
-      0.09 * clamp(rleZ / 2.0, -1, 1) +
-      0.05 * clamp(pt.laaRaw, -1, 1) +
-      (pt.isSqueezeRelease && pt.vtpScore > 0 ? 0.03 : 0);
-    const quantSizeScale = Number(clamp(rawSizeScale, 0.8, 1.15).toFixed(3));
-
-    const quantConvictionNudge = Number(
-      clamp(0.05 * ((rleRankPct - 50) / 50) + 0.025 * clamp(pt.laaRaw, -1, 1), -0.08, 0.08).toFixed(4)
-    );
+    const overlay = computeQuantOverlayAdjustments({
+      rleZ,
+      laaRaw: pt.laaRaw,
+      vtpScore: pt.vtpScore,
+      cisScore,
+      cisMagnitude,
+      rleRankPct,
+      isSqueezeRelease: pt.isSqueezeRelease,
+      isPeerAligned,
+    });
 
     snapshotBySymbol[sym] = {
       symbol: sym,
@@ -700,15 +696,120 @@ export function computeCausalQuantSeriesForPanel(
       vtpScore: pt.vtpScore,
       vtpCompressionRatio: pt.vtpCompressionRatio,
       isSqueezeRelease: pt.isSqueezeRelease,
-      quantCompositeScore,
-      quantScoreDelta,
-      quantSizeScale,
-      quantConvictionNudge,
+      quantCompositeScore: overlay.quantCompositeScore,
+      quantScoreDelta: overlay.quantScoreDelta,
+      quantSizeScale: overlay.quantSizeScale,
+      quantConvictionNudge: overlay.quantConvictionNudge,
       sampleBars: arr.length,
     };
   }
 
   return { seriesBySymbol, snapshotBySymbol };
+}
+
+function computeQuantOverlayAdjustments(params: {
+  rleZ: number;
+  laaRaw: number;
+  vtpScore: number;
+  cisScore: number;
+  cisMagnitude: number;
+  rleRankPct: number;
+  isSqueezeRelease: boolean;
+  isPeerAligned: boolean;
+}): {
+  quantCompositeScore: number;
+  quantScoreDelta: number;
+  quantSizeScale: number;
+  quantConvictionNudge: number;
+} {
+  const { rleZ, laaRaw, vtpScore, cisScore, cisMagnitude, rleRankPct, isSqueezeRelease, isPeerAligned } = params;
+  if (!isPeerAligned) {
+    return {
+      quantCompositeScore: 0,
+      quantScoreDelta: 0,
+      quantSizeScale: 1,
+      quantConvictionNudge: 0,
+    };
+  }
+
+  // Non-monotonic RLE curve: reward early/steady leaders ([0.2, 1.15]) and damp/penalize stretched spikes (>= 1.45) & negative laggards
+  let rleBandDelta = 0;
+  if (rleZ < 0) {
+    rleBandDelta = -0.15 * clamp(-rleZ / 1.4, 0, 1);
+  } else if (rleZ <= 0.65) {
+    rleBandDelta = 0.13 * (rleZ / 0.65);
+  } else if (rleZ <= 1.25) {
+    rleBandDelta = 0.13 * (1 - (rleZ - 0.65) / 0.6);
+  } else {
+    rleBandDelta = -0.14 * clamp((rleZ - 1.25) / 1.25, 0, 1);
+  }
+
+  // LAA sweet spot: moderate positive absorption [0, 0.25] supportive; heavy overhead absorption (< -0.08) or exhaustion spike (> 0.30) penalized
+  let laaDelta = 0;
+  if (laaRaw < -0.08) {
+    laaDelta = -0.05 * clamp((-0.08 - laaRaw) / 0.45, 0, 1);
+  } else if (laaRaw <= 0.26) {
+    laaDelta = 0.045 * clamp(laaRaw / 0.2, 0, 1);
+  } else {
+    laaDelta = 0.045 - 0.085 * clamp((laaRaw - 0.26) / 0.3, 0, 1);
+  }
+
+  // VTP sweet spot: controlled compression release (0, 0.35] helps; extreme expansion (> 0.42) is post-move climax
+  let vtpDelta = 0;
+  if (vtpScore > 0 && vtpScore <= 0.36) {
+    vtpDelta = 0.045 * clamp(vtpScore / 0.24, 0, 1);
+  } else if (vtpScore > 0.36) {
+    vtpDelta = -0.085 * clamp((vtpScore - 0.38) / 0.85, 0, 1);
+  } else if (vtpScore < -0.25) {
+    vtpDelta = -0.03 * clamp((-0.25 - vtpScore) / 0.75, 0, 1);
+  }
+
+  // CIS sweet spot: emerging positive surprise [0.15, 1.35] adds mild lift; extreme outlier spikes (|CIS| >= 1.5) are climax warnings
+  const cisDelta =
+    cisMagnitude >= 1.5
+      ? -0.05
+      : cisScore >= 0.15 && cisScore <= 1.35
+        ? 0.025
+        : 0;
+
+  const quantCompositeScore = Number(
+    clamp(
+      0.46 * (rleBandDelta / 0.13) +
+        0.28 * (laaDelta / 0.045) +
+        0.16 * (vtpDelta / 0.045) +
+        0.1 * (cisDelta / 0.05),
+      -2.5,
+      2.5
+    ).toFixed(3)
+  );
+  const quantScoreDelta = Number(
+    clamp(rleBandDelta + laaDelta + vtpDelta + cisDelta, -0.25, 0.22).toFixed(3)
+  );
+
+  const inRleSweetSpot = rleZ >= 0.2 && rleZ <= 1.15;
+  const rawSizeScale =
+    1.0 +
+    (inRleSweetSpot ? 0.07 : rleZ < -0.35 || rleZ >= 1.5 ? -0.09 : 0) +
+    (laaRaw >= 0 && laaRaw <= 0.28 ? 0.03 : laaRaw < -0.1 || laaRaw >= 0.38 ? -0.05 : 0) +
+    (isSqueezeRelease && vtpScore > 0 && vtpScore <= 0.36 ? 0.03 : vtpScore > 0.45 ? -0.05 : 0);
+  const quantSizeScale = Number(clamp(rawSizeScale, 0.8, 1.12).toFixed(3));
+
+  const sweetRankNudge =
+    rleZ >= 0.2 && rleZ <= 1.2
+      ? 0.045 * clamp((rleRankPct - 45) / 45, 0, 1)
+      : rleZ >= 1.5 || rleZ < -0.3
+        ? -0.045
+        : 0;
+  const quantConvictionNudge = Number(
+    clamp(sweetRankNudge + (laaDelta >= 0 ? 0.015 : -0.02), -0.08, 0.08).toFixed(4)
+  );
+
+  return {
+    quantCompositeScore,
+    quantScoreDelta,
+    quantSizeScale,
+    quantConvictionNudge,
+  };
 }
 
 /**
@@ -723,7 +824,14 @@ export function extractQuantSnapshotsAtBarPos(
     (s) => (seriesBySymbol[s]?.length ?? 0) > barPos && barPos >= 0
   );
   const peerSymbols = symbols.filter((s) => resolveSymbolProfile(s).assetClass === 'Equity');
-  const normSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
+  const rawNormSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
+  const spyPt = seriesBySymbol['SPY']?.[barPos];
+  const spyDay = spyPt ? spyPt.timestamp.split(' ')[0] : null;
+  const alignedNorm = spyDay
+    ? rawNormSymbols.filter((s) => seriesBySymbol[s]?.[barPos]?.timestamp.split(' ')[0] === spyDay)
+    : rawNormSymbols;
+  const normSymbols = alignedNorm.length >= 4 ? alignedNorm : rawNormSymbols;
+  const alignedSet = new Set(normSymbols);
   const pts = normSymbols.map((sym) => ({ sym, pt: seriesBySymbol[sym][barPos] }));
 
   const rleStats = robustLocationScale(pts.map((x) => x.pt.rleRaw));
@@ -743,6 +851,7 @@ export function extractQuantSnapshotsAtBarPos(
   for (const sym of symbols) {
     const pt = seriesBySymbol[sym][barPos];
     const profile = resolveSymbolProfile(sym);
+    const isPeerAligned = profile.assetClass !== 'Equity' || alignedSet.has(sym);
     const rleZ = Number(clamp((pt.rleRaw - rleStats.med) / rleStats.scale, -3.5, 3.5).toFixed(3));
     const laaZ = Number(clamp((pt.laaRaw - laaStats.med) / laaStats.scale, -3.5, 3.5).toFixed(3));
     const uEps = clamp((pt.eps1BarBps - epsStats.med) / epsStats.scale, -4, 4);
@@ -763,24 +872,16 @@ export function extractQuantSnapshotsAtBarPos(
       rleRankPct = rankedRle.length > 0 ? Number(((belowCount / rankedRle.length) * 100).toFixed(1)) : 50;
     }
 
-    const quantCompositeScore = Number(
-      clamp(0.46 * (rleZ / 1.8) + 0.28 * pt.laaRaw + 0.16 * (pt.vtpScore / 1.8) + 0.1 * (cisScore / 2.2), -2.5, 2.5).toFixed(3)
-    );
-    const rawDelta =
-      0.13 * clamp(rleZ / 1.8, -1, 1) +
-      0.07 * clamp(pt.laaRaw, -1, 1) +
-      0.04 * clamp(pt.vtpScore / 2.0, -1, 1) +
-      (cisMagnitude >= 1.5 && cisDirection > 0 ? 0.02 : cisMagnitude >= 1.5 && cisDirection < 0 ? -0.02 : 0);
-    const quantScoreDelta = Number(clamp(rawDelta, -0.25, 0.25).toFixed(3));
-    const rawSizeScale =
-      1.0 +
-      0.09 * clamp(rleZ / 2.0, -1, 1) +
-      0.05 * clamp(pt.laaRaw, -1, 1) +
-      (pt.isSqueezeRelease && pt.vtpScore > 0 ? 0.03 : 0);
-    const quantSizeScale = Number(clamp(rawSizeScale, 0.8, 1.15).toFixed(3));
-    const quantConvictionNudge = Number(
-      clamp(0.05 * ((rleRankPct - 50) / 50) + 0.025 * clamp(pt.laaRaw, -1, 1), -0.08, 0.08).toFixed(4)
-    );
+    const overlay = computeQuantOverlayAdjustments({
+      rleZ,
+      laaRaw: pt.laaRaw,
+      vtpScore: pt.vtpScore,
+      cisScore,
+      cisMagnitude,
+      rleRankPct,
+      isSqueezeRelease: pt.isSqueezeRelease,
+      isPeerAligned,
+    });
 
     out[sym] = {
       symbol: sym,
@@ -802,10 +903,10 @@ export function extractQuantSnapshotsAtBarPos(
       vtpScore: pt.vtpScore,
       vtpCompressionRatio: pt.vtpCompressionRatio,
       isSqueezeRelease: pt.isSqueezeRelease,
-      quantCompositeScore,
-      quantScoreDelta,
-      quantSizeScale,
-      quantConvictionNudge,
+      quantCompositeScore: overlay.quantCompositeScore,
+      quantScoreDelta: overlay.quantScoreDelta,
+      quantSizeScale: overlay.quantSizeScale,
+      quantConvictionNudge: overlay.quantConvictionNudge,
       sampleBars: barPos + 1,
     };
   }

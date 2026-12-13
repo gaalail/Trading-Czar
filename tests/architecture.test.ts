@@ -4945,6 +4945,78 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(info!.metrics.some((m) => m.id === 'cmi-rle-r4-given-x-cf2')).toBe(true);
     expect(info!.metrics.some((m) => m.id === 'cmi-laa-vtp-r4-given-x')).toBe(true);
   });
+
+  it('enforces non-monotonic RLE/VTP sweet-spot scoring, mutes date-mismatched peers, and avoids upside-breakout chasing boosts', () => {
+    const { rawCandles: spyBase } = generateRawSeries('SPY', 90, 501);
+    const makePeer = (_sym: string, seedOffset: number, driftFromBar70: number) => {
+      let px = 100;
+      return enrichMarketIntelligence(
+        spyBase.map((b, idx) => {
+          const prev = idx > 0 ? spyBase[idx - 1].close : b.close;
+          const mkt = prev > 0 ? (b.close - prev) / prev : 0;
+          const idio = idx >= 70 ? driftFromBar70 : ((idx + seedOffset) % 5 - 2) * 0.0005;
+          const next = Math.max(10, px * (1 + 1.05 * mkt + idio));
+          const raw: RawCandle = {
+            index: idx,
+            timestamp: b.timestamp,
+            barEpochMs: b.barEpochMs,
+            isRegularHours: true,
+            open: px,
+            high: Math.max(px, next) * 1.0025,
+            low: Math.min(px, next) * 0.9975,
+            close: next,
+            volume: 100000,
+            volumeSource: 'sim',
+          };
+          px = next;
+          return raw;
+        })
+      );
+    };
+
+    const mismatchedNvda = enrichMarketIntelligence(
+      generateRawSeries('NVDA', 90, 777).rawCandles.map((b, idx) => ({
+        ...b,
+        timestamp: `12-${String(10 + Math.floor(idx / 26)).padStart(2, '0')} ${b.timestamp.split(' ')[1] ?? '10:00'}`,
+      }))
+    );
+
+    const panel: Record<string, Candle[]> = {
+      SPY: enrichMarketIntelligence(spyBase),
+      AAPL: makePeer('AAPL', 1, 0.0014),
+      MSFT: makePeer('MSFT', 2, 0.0004),
+      GOOGL: makePeer('GOOGL', 3, 0.0001),
+      META: makePeer('META', 4, -0.0002),
+      AMZN: makePeer('AMZN', 5, 0.0085), // extreme parabolic outlier -> stretched RLE_Z
+      NVDA: mismatchedNvda, // unaligned date -> must be muted cleanly
+    };
+
+    const summary = computeCrossSectionalQuantSignals(panel, { skipHorizonValidation: true });
+    expect(summary.symbols.NVDA.quantScoreDelta).toBe(0);
+    expect(summary.symbols.NVDA.quantSizeScale).toBe(1);
+    expect(summary.symbols.AMZN.rleZ).toBeGreaterThan(1.4);
+    expect(summary.symbols.AMZN.quantScoreDelta).toBeLessThanOrEqual(summary.symbols.AAPL.quantScoreDelta);
+
+    // Czar upside-breakout should NOT add a positive chasing delta in active mode
+    const lastBar = panel.AAPL[panel.AAPL.length - 1];
+    const breakoutEval = evaluateCzarAdvisory(
+      {
+        ...lastBar,
+        czarFactor: 1.65,
+        czarPriceZ: 2.8,
+        czarTrendDelta: 0.2,
+        czarYield: 0.12,
+        czarElasticState: 'upside-breakout',
+        czarVolZ: 0.5,
+      },
+      'neural-perceptron',
+      'BUY',
+      'active'
+    );
+    expect(breakoutEval.wouldFlagUpsideBreakout).toBe(true);
+    expect(breakoutEval.wouldVetoBuy).toBe(false);
+    expect(breakoutEval.shadowScoreDelta).toBeLessThanOrEqual(0);
+  });
 });
 
 

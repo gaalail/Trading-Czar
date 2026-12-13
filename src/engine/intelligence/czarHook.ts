@@ -330,9 +330,8 @@ export function evaluateCzarAdvisory(
       rawDelta += czarTrendDelta >= 0 ? 0.34 : 0.22;
       rawSizeScale *= 1.08;
     } else if (wouldFlagUpsideBreakout) {
-      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto; mildly confirm
-      rawDelta += strategyId === 'regime-ensemble' ? 0.2 : 0.18;
-      rawSizeScale *= 1.04;
+      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto, but do not chase with positive score/size boost
+      rawSizeScale *= 0.96;
     } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && czarTrendDelta > 0 && !isDipTension) {
       rawDelta += 0.2;
       rawSizeScale *= 1.04;
