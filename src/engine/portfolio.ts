@@ -22,6 +22,10 @@ import {
   computeCausalSectorResiduals,
   snapshotObservationalTelemetry,
 } from './intelligence/observationalTelemetry';
+import {
+  computeSpectralControlSummary,
+  computeSpectralOrderAdjustments,
+} from './intelligence/spectral';
 import { summarizeWalkForwardCzarDiagnostics } from './intelligence/czarHook';
 import {
   createRiskEvent,
@@ -56,6 +60,7 @@ import type {
   RawCandle,
   RiskLimits,
   ShadowTrade,
+  SpectralControlSummary,
   StrategyConfig,
   StrategyId,
   SymbolId,
@@ -391,6 +396,10 @@ export function executeOrder(
     czarAppliedDelta?: number;
     allocatorSizeScale?: number;
     macroExposureScale?: number;
+    spectralSizeScale?: number;
+    spectralClusterId?: number | null;
+    spectralClusterLabel?: string;
+    spectralClusterOpenValue?: number;
     /** Optional intrabar stop-loss execution price override (used for SELL stops only). */
     executionPriceOverride?: number;
     /** Strictly passive read-only benchmark ETF bars (never alters sizing, risk, or fills). */
@@ -431,9 +440,16 @@ export function executeOrder(
       origin === 'AI' && typeof extraContext?.macroExposureScale === 'number'
         ? Math.max(0.55, Math.min(1.05, extraContext.macroExposureScale))
         : 1;
+    const spectralMult =
+      origin === 'AI' && typeof extraContext?.spectralSizeScale === 'number'
+        ? Math.max(0.6, Math.min(1.12, extraContext.spectralSizeScale))
+        : 1;
     const combinedNonAtrMult = Math.max(
       0.35,
-      Math.min(1.08, metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult)
+      Math.min(
+        1.08,
+        metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult
+      )
     );
     // Risk-parity weight normalizes equity-at-stop (~38 bps) across volatile vs calm tickers
     const riskParityBasePct =
@@ -511,6 +527,9 @@ export function executeOrder(
     symbolCorrToSpy: spyCorrs[symbol] ?? 0,
     correlatedOpenValue,
     sectorOpenValue,
+    spectralClusterId: extraContext?.spectralClusterId,
+    spectralClusterLabel: extraContext?.spectralClusterLabel,
+    spectralClusterOpenValue: extraContext?.spectralClusterOpenValue,
     deskAggregateInvestedRatio: extraContext?.deskAggregateInvestedRatio,
     deskSymbolStackRatio: extraContext?.deskSymbolStackRatio,
     forceExit: extraContext?.forceExit,
@@ -1647,6 +1666,7 @@ export function stepAISignals(
     attributionResolvedSink?: CzarAttributionRecord[];
     allocatorSizeScale?: number;
     macroExposureScale?: number;
+    spectralSummary?: SpectralControlSummary | null;
     deskExposures?: {
       totalInvestedRatio: number;
       symbolStackRatio: Record<SymbolId, number>;
@@ -1865,8 +1885,25 @@ export function stepAISignals(
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
         });
 
+      const spectralSummaryForBuys =
+        buyCandidates.length > 0 && limits.enableSpectralControl !== false
+          ? options?.spectralSummary !== undefined
+            ? options.spectralSummary
+            : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 })
+          : null;
+
       for (const item of buyCandidates) {
         const beforeTrades = nextPortfolio.trades.length;
+        const eqForSpec = Math.max(1, computeTotalEquity(nextPortfolio, marketBySymbol));
+        const spectralAdj = spectralSummaryForBuys
+          ? computeSpectralOrderAdjustments(
+              spectralSummaryForBuys,
+              nextPortfolio.positions,
+              eqForSpec,
+              item.symbol,
+              marketBySymbol
+            )
+          : null;
         nextPortfolio = executeOrder(
           nextPortfolio,
           item.symbol,
@@ -1895,6 +1932,10 @@ export function stepAISignals(
               : 0,
             allocatorSizeScale: options?.allocatorSizeScale,
             macroExposureScale: options?.macroExposureScale,
+            spectralSizeScale: spectralAdj?.spectralSizeScale,
+            spectralClusterId: spectralAdj?.clusterId,
+            spectralClusterLabel: spectralAdj?.clusterLabel,
+            spectralClusterOpenValue: spectralAdj?.clusterOpenValue,
             benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
             ...(options?.deskExposures
               ? {
@@ -1933,6 +1974,7 @@ export function stepDeskSleeves(
     activeSymbol?: SymbolId;
     metaAllocator?: DeskMetaAllocatorState | null;
     macroExposureScale?: number;
+    spectralSummary?: SpectralControlSummary | null;
     maxResolvedAttributionRecords?: number;
     /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
@@ -1978,6 +2020,11 @@ export function stepDeskSleeves(
       ? options.activeSymbol
       : fallbackSymbol;
 
+  const sharedSpectralSummary =
+    options?.spectralSummary !== undefined
+      ? options.spectralSummary
+      : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
+
   // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
   const priorityOrder = getRegimeSleevePriorityOrder(options?.metaAllocator);
   const postEquities = {} as Record<StrategyId, number>;
@@ -1999,6 +2046,7 @@ export function stepDeskSleeves(
         deskExposures,
         allocatorSizeScale,
         macroExposureScale: options?.macroExposureScale,
+        spectralSummary: sharedSpectralSummary,
         maxResolvedAttributionRecords: options?.maxResolvedAttributionRecords,
         benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
       }
@@ -2016,7 +2064,11 @@ export function stepDeskSleeves(
     nextSleeves,
     postEquities,
     marketBySymbol,
-    activeSymbol
+    activeSymbol,
+    {
+      spectralSummary: sharedSpectralSummary,
+      enableSpectralControl: limits.enableSpectralControl !== false,
+    }
   );
 
   return {

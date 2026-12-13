@@ -7,6 +7,8 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   maxSinglePositionPct: 0.35,
   maxCorrelatedExposurePct: 0.55,
   maxSectorExposurePct: 0.45,
+  enableSpectralControl: true,
+  maxSpectralClusterExposurePct: 0.50,
   maxDailyLossPct: 0.025,
   enableMacroRegimeThrottle: true,
   maxDeskAggregateExposurePct: 2.1,
@@ -52,6 +54,9 @@ export function evaluateRiskGate(params: {
   symbolCorrToSpy?: number;
   correlatedOpenValue?: number;
   sectorOpenValue?: number;
+  spectralClusterId?: number | null;
+  spectralClusterLabel?: string;
+  spectralClusterOpenValue?: number;
   deskAggregateInvestedRatio?: number;
   deskSymbolStackRatio?: number;
   forceExit?: boolean;
@@ -70,6 +75,9 @@ export function evaluateRiskGate(params: {
     symbolCorrToSpy = 0,
     correlatedOpenValue = 0,
     sectorOpenValue = 0,
+    spectralClusterId = null,
+    spectralClusterLabel,
+    spectralClusterOpenValue = 0,
     deskAggregateInvestedRatio,
     deskSymbolStackRatio,
     forceExit = false,
@@ -269,6 +277,23 @@ export function evaluateRiskGate(params: {
         approved: false,
         rule: 'SECTOR_CONCENTRATION_CAP',
         detail: `${targetSector} sector exposure would reach ${(projectedSectorPct * 100).toFixed(1)}% of equity (limit ${(limits.maxSectorExposurePct * 100).toFixed(0)}%).`,
+      };
+    }
+  }
+
+  if (
+    limits.enableSpectralControl !== false &&
+    typeof spectralClusterId === 'number' &&
+    typeof limits.maxSpectralClusterExposurePct === 'number' &&
+    limits.maxSpectralClusterExposurePct > 0 &&
+    totalEquity > 0
+  ) {
+    const projectedClusterPct = (spectralClusterOpenValue + notional) / totalEquity;
+    if (projectedClusterPct > limits.maxSpectralClusterExposurePct) {
+      return {
+        approved: false,
+        rule: 'SPECTRAL_CLUSTER_CAP',
+        detail: `Spectral cluster ${spectralClusterLabel ?? `#${spectralClusterId + 1}`} exposure would reach ${(projectedClusterPct * 100).toFixed(1)}% of equity (limit ${(limits.maxSpectralClusterExposurePct * 100).toFixed(0)}%).`,
       };
     }
   }

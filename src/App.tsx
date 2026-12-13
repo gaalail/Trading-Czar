@@ -42,6 +42,7 @@ import {
   CORE_SYMBOL_IDS,
   generateRawSeries,
   normalizeUsTicker,
+  RESEARCH_UNIVERSE_IDS,
   resolveSymbolProfile,
 } from './engine/data/marketData';
 import { computeMarketBreadth } from './engine/intelligence/breadth';
@@ -57,7 +58,10 @@ import {
   createInitialMetaAllocator,
 } from './engine/intelligence/allocator';
 import { enrichMarketIntelligence } from './engine/intelligence/indicators';
+import { computeInformationTheoryDiagnostics } from './engine/intelligence/informationTheory';
 import { rankMarketOpportunities } from './engine/intelligence/scanner';
+import { computeSpectralControlSummary } from './engine/intelligence/spectral';
+import { evaluateUniverseEligibility } from './engine/intelligence/universe';
 import {
   computeBarsHeld,
   computePortfolioStats,
@@ -82,6 +86,7 @@ import type {
   Candle,
   DeskMetaAllocatorState,
   ExperimentRecord,
+  InformationTheoryDiagnostics,
   LiveDeskServerState,
   MacroRegimeContext,
   ModelDecision,
@@ -89,9 +94,11 @@ import type {
   PortfolioState,
   RawCandle,
   RiskLimits,
+  SpectralControlSummary,
   StrategyConfig,
   StrategyId,
   SymbolId,
+  UniverseEligibilitySummary,
 } from './engine/types';
 
 type NavTab = 'desk' | 'strategy' | 'ledger' | 'risk' | 'backtest' | 'experiments';
@@ -240,6 +247,15 @@ export function App() {
     heartbeatAlert: null,
   });
   const [macroContext, setMacroContext] = useState<MacroRegimeContext | null>(null);
+  const [liveResearchState, setLiveResearchState] = useState<{
+    researchEligibility: UniverseEligibilitySummary | null;
+    spectralControl: SpectralControlSummary | null;
+    informationTheory: InformationTheoryDiagnostics | null;
+  }>({
+    researchEligibility: null,
+    spectralControl: null,
+    informationTheory: null,
+  });
   const [volumeFeedMode, setVolumeFeedMode] =
     useState<LiveDeskServerState['volumeFeedMode']>('alpaca-iex');
   const [discoveryMovers, setDiscoveryMovers] = useState<RankedDiscoveryMover[]>(() =>
@@ -381,6 +397,22 @@ export function App() {
     setAutoExecuteAI(Boolean(data.autoExecuteAI));
     if (data.macroContext !== undefined) {
       setMacroContext(data.macroContext);
+    }
+    if (
+      data.researchEligibility !== undefined ||
+      data.spectralControl !== undefined ||
+      data.informationTheory !== undefined
+    ) {
+      setLiveResearchState((prev) => ({
+        researchEligibility:
+          data.researchEligibility !== undefined
+            ? data.researchEligibility
+            : prev.researchEligibility,
+        spectralControl:
+          data.spectralControl !== undefined ? data.spectralControl : prev.spectralControl,
+        informationTheory:
+          data.informationTheory !== undefined ? data.informationTheory : prev.informationTheory,
+      }));
     }
     if (data.volumeFeedMode) {
       setVolumeFeedMode(data.volumeFeedMode);
@@ -1298,6 +1330,57 @@ export function App() {
     () => computeAllocatorStats(workspace.metaAllocator),
     [workspace.metaAllocator]
   );
+
+  const simResearchMarket = useMemo(() => {
+    if (feedMode === 'alpaca') return null;
+    const panel: Record<SymbolId, Candle[]> = {};
+    for (const sym of RESEARCH_UNIVERSE_IDS) {
+      if (workspace.candlesBySymbol[sym] && workspace.candlesBySymbol[sym].length > 0) {
+        panel[sym] = workspace.candlesBySymbol[sym];
+      } else {
+        const { rawCandles } = generateRawSeries(sym, 160, resetSalt);
+        panel[sym] = enrichMarketIntelligence(rawCandles);
+      }
+    }
+    return panel;
+  }, [feedMode, resetSalt, workspace.candlesBySymbol]);
+
+  const simResearchBundle = useMemo(() => {
+    if (!simResearchMarket || (activeTab !== 'risk' && activeTab !== 'backtest')) {
+      return null;
+    }
+    const researchEligibility = evaluateUniverseEligibility(simResearchMarket);
+    const spectralControl = computeSpectralControlSummary(simResearchMarket, {
+      lookbackBars: 120,
+      positions: activePortfolio.positions,
+      totalEquity,
+    });
+    const informationTheory = computeInformationTheoryDiagnostics({
+      marketBySymbol: simResearchMarket,
+      attributionRecords: activePortfolio.attributionLog,
+      maxBarsPerSymbol: 160,
+    });
+    return { researchEligibility, spectralControl, informationTheory };
+  }, [
+    simResearchMarket,
+    activeTab,
+    activePortfolio.positions,
+    activePortfolio.attributionLog,
+    totalEquity,
+  ]);
+
+  const activeSpectralSummary =
+    feedMode === 'alpaca'
+      ? (liveResearchState.spectralControl ?? workspace.metaAllocator.spectralSummary ?? null)
+      : (simResearchBundle?.spectralControl ?? workspace.metaAllocator.spectralSummary ?? null);
+  const activeResearchEligibility =
+    feedMode === 'alpaca'
+      ? liveResearchState.researchEligibility
+      : (simResearchBundle?.researchEligibility ?? null);
+  const activeInformationTheory =
+    feedMode === 'alpaca'
+      ? liveResearchState.informationTheory
+      : (simResearchBundle?.informationTheory ?? null);
 
   const handleSnapshotActiveSleeve = () => {
     const cfg = currentStrategyConfig;
@@ -2277,6 +2360,13 @@ export function App() {
                       <span className="inline-block w-2 h-2 rounded-xs bg-emerald-500 dark:bg-emerald-400" />
                       Ens {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
                     </span>
+                    {activeSpectralSummary && (
+                      <span className="text-slate-500 dark:text-slate-400 border-l border-slate-200 dark:border-slate-700 pl-3">
+                        N_eff {activeSpectralSummary.effectiveIndependentBets.toFixed(1)}/{activeSpectralSummary.symbolCount} ·{' '}
+                        H_spec {activeSpectralSummary.spectralEntropy.toFixed(2)} ·{' '}
+                        {activeSpectralSummary.diversificationScale.toFixed(2)}x
+                      </span>
+                    )}
                   </div>
                 </div>
               </Surface>
@@ -2897,6 +2987,7 @@ export function App() {
               alpacaStatus={alpacaStatus}
               serverMeta={feedMode === 'alpaca' ? liveServerMeta : undefined}
               macroContext={macroContext}
+              spectralControl={activeSpectralSummary}
               volumeFeedMode={volumeFeedMode}
               hasAnyOpenPositions={hasAnyOpenPositions}
               onEmergencyFlatten={handleEmergencyFlatten}
@@ -2912,6 +3003,9 @@ export function App() {
               initialCapital={INITIAL_CAPITAL}
               alpacaConfigured={alpacaStatus.configured}
               activeSymbols={universeSymbols}
+              researchEligibility={activeResearchEligibility}
+              spectralControl={activeSpectralSummary}
+              informationTheory={activeInformationTheory}
               strategyConfigs={strategyConfigs}
               riskLimits={riskLimits}
               onToggleGlobalFilter={handleToggleGlobalFilter}

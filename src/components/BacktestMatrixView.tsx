@@ -4,6 +4,7 @@ import {
   CORE_SYMBOL_IDS,
   generateSampleScenarioSeries,
   parseHistoricalOhlcvCsv,
+  RESEARCH_EQUITY_IDS,
   type SampleScenarioId,
 } from '../engine/data/marketData';
 import { downloadTextFile } from '../lib/download';
@@ -18,12 +19,15 @@ import type {
   BacktestRow,
   CzarAttributionRecord,
   CzarWalkForwardDiagnostics,
+  InformationTheoryDiagnostics,
   PortfolioBacktestSummary,
   RawCandle,
   RiskLimits,
+  SpectralControlSummary,
   StrategyConfig,
   StrategyId,
   SymbolId,
+  UniverseEligibilitySummary,
 } from '../engine/types';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
@@ -33,6 +37,9 @@ interface BacktestMatrixViewProps {
   initialCapital: number;
   alpacaConfigured: boolean;
   activeSymbols?: SymbolId[];
+  researchEligibility?: UniverseEligibilitySummary | null;
+  spectralControl?: SpectralControlSummary | null;
+  informationTheory?: InformationTheoryDiagnostics | null;
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   onToggleGlobalFilter: (
@@ -63,6 +70,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   initialCapital,
   alpacaConfigured,
   activeSymbols,
+  researchEligibility,
+  spectralControl,
+  informationTheory,
   strategyConfigs,
   riskLimits,
   onToggleGlobalFilter,
@@ -70,10 +80,16 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   onSaveExperiment,
   onSavePortfolioExperiment,
 }) => {
-  const universeSymbols = useMemo(
-    () => (activeSymbols && activeSymbols.length > 0 ? activeSymbols : CORE_SYMBOL_IDS),
-    [activeSymbols]
-  );
+  const [universeScope, setUniverseScope] = useState<'core' | 'research-equities'>('core');
+  const universeSymbols = useMemo(() => {
+    if (universeScope === 'research-equities') {
+      const eligible = researchEligibility?.tradableEquitySymbols;
+      return eligible && eligible.length >= 10
+        ? ['SPY', ...eligible.filter((s) => s !== 'SPY')]
+        : ['SPY', ...RESEARCH_EQUITY_IDS];
+    }
+    return activeSymbols && activeSymbols.length > 0 ? activeSymbols : CORE_SYMBOL_IDS;
+  }, [activeSymbols, researchEligibility, universeScope]);
 
   const [horizonBars, setHorizonBars] = useState<number>(240);
   const [inSamplePct, setInSamplePct] = useState<number>(65);
@@ -1081,6 +1097,146 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* 5. Observational Information Theory Quality (Zero Trade Impact) */}
+            {(czarDiagnostics.informationTheory || informationTheory) && (
+              <div>
+                {(() => {
+                  const info = czarDiagnostics.informationTheory ?? informationTheory!;
+                  return (
+                    <>
+                      <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          5. Observational Information Theory Quality (Zero Trade Impact)
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {info.symbolCount} symbols · {info.observationCount.toLocaleString()} bar samples ·{' '}
+                          Mean H_norm(4)={info.meanPermutationEntropy4.toFixed(3)}
+                          {info.meanPermutationEntropy5 !== null
+                            ? ` · H_norm(5)=${info.meanPermutationEntropy5.toFixed(3)}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Conditional Information Test</th>
+                              <th scope="col" className="py-2 px-4 text-right">N</th>
+                              <th scope="col" className="py-2 px-4 text-right">H(T|X)</th>
+                              <th scope="col" className="py-2 px-4 text-right">H(T|X,Z)</th>
+                              <th scope="col" className="py-2 px-4 text-right">CMI Bias-Adj</th>
+                              <th scope="col" className="py-2 px-4 text-right">Shuffle p95</th>
+                              <th scope="col" className="py-2 px-4 text-right">ΔH %</th>
+                              <th scope="col" className="py-2 px-4 text-right">Incremental</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                            {[...info.metrics, ...(info.metaErrorInfoMetric ? [info.metaErrorInfoMetric] : [])].map(
+                              (m) => (
+                                <tr key={m.id}>
+                                  <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">
+                                    {m.label}
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400">
+                                    {m.sampleCount}
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                                    {m.baseEntropyBits.toFixed(3)}b
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                                    {m.fullEntropyBits.toFixed(3)}b
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                                    {m.cmiBiasCorrectedBits.toFixed(4)}b
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right text-slate-500 dark:text-slate-400">
+                                    {m.shuffleNullP95Bits.toFixed(4)}b
+                                  </td>
+                                  <td className="py-1.5 px-4 text-right text-sky-600 dark:text-sky-400">
+                                    {m.entropyReductionPct.toFixed(2)}%
+                                  </td>
+                                  <td
+                                    className={`py-1.5 px-4 text-right font-semibold ${
+                                      m.incrementalSignalDetected
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {m.incrementalSignalDetected ? 'Yes (>p95)' : 'Null'}
+                                  </td>
+                                </tr>
+                              )
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* 6. Spectral Correlation Control Snapshot */}
+            {(czarDiagnostics.spectralControl || spectralControl) && (
+              <div>
+                {(() => {
+                  const spec = czarDiagnostics.spectralControl ?? spectralControl!;
+                  return (
+                    <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
+                      <span className="font-sans font-semibold text-slate-900 dark:text-slate-100">
+                        6. Spectral Correlation Control ({spec.rmtReliability})
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-300">
+                        N={spec.symbolCount} · T_eff={spec.effectiveObservations.toFixed(1)} · q={spec.qRatio.toFixed(2)} ·{' '}
+                        N_eff={spec.effectiveIndependentBets.toFixed(1)} · H_spec={spec.spectralEntropy.toFixed(3)} ·{' '}
+                        λ1={(spec.topEigenvalueShare * 100).toFixed(1)}% ·{' '}
+                        v1 Stab={spec.eigenvectorStability !== null ? `${(spec.eigenvectorStability * 100).toFixed(0)}%` : '--'} ·{' '}
+                        Hedge Credit {spec.signedHedgeReductionPct >= 0 ? '-' : '+'}{Math.abs(spec.signedHedgeReductionPct).toFixed(1)}% ·{' '}
+                        Scale {spec.diversificationScale.toFixed(2)}x
+                      </span>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+        </Surface>
+      )}
+
+      {researchEligibility && (
+        <Surface>
+          <SurfaceHeader>
+            <div>
+              <SurfaceTitle className="text-base">
+                Phase 1 Equity-Only Research Universe &amp; Eligibility Gate
+              </SurfaceTitle>
+              <SurfaceDescription className="font-mono tabular-nums">
+                Research: {researchEligibility.researchCount} symbols ({researchEligibility.researchEquityCount} US equities) ·{' '}
+                Eligible Equities: {researchEligibility.eligibleEquityCount} ·{' '}
+                Cap Tiers: Mega {researchEligibility.capTierDistribution.Mega} / Large {researchEligibility.capTierDistribution.Large} / Mid {researchEligibility.capTierDistribution.Mid} ·{' '}
+                Vol Tiers: Low {researchEligibility.volatilityTierDistribution.Low} / Mod {researchEligibility.volatilityTierDistribution.Moderate} / High {researchEligibility.volatilityTierDistribution.High}
+              </SurfaceDescription>
+            </div>
+            <SegmentedControl
+              ariaLabel="Walk-Forward Universe Scope"
+              value={universeScope}
+              onChange={(val) => setUniverseScope(val as 'core' | 'research-equities')}
+              options={[
+                { value: 'core', label: `Core (${activeSymbols?.length ?? CORE_SYMBOL_IDS.length})` },
+                {
+                  value: 'research-equities',
+                  label: `Eligible Equities (${researchEligibility.eligibleEquityCount})`,
+                },
+              ]}
+            />
+          </SurfaceHeader>
+          <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap gap-x-5 gap-y-1.5 text-xs">
+            {researchEligibility.sectorDistribution.map((sec) => (
+              <span key={sec.sector} className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                {sec.sector}: {sec.eligibleCount}/{sec.researchCount}
+              </span>
+            ))}
           </div>
         </Surface>
       )}

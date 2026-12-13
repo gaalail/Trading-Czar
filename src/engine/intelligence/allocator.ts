@@ -1,8 +1,10 @@
+import { computeSpectralControlSummary } from './spectral';
 import type {
   Candle,
   DeskMetaAllocatorState,
   DeskRegime,
   PortfolioState,
+  SpectralControlSummary,
   StrategyId,
   SymbolId,
 } from '../types';
@@ -107,11 +109,16 @@ export function createInitialMetaAllocator(
   initialCapital: number,
   marketBySymbol: Record<SymbolId, Candle[]>,
   sleeves?: Record<StrategyId, PortfolioState> | null,
-  activeSymbol: SymbolId = 'NVDA'
+  activeSymbol: SymbolId = 'NVDA',
+  spectralSummaryOverride?: SpectralControlSummary | null
 ): DeskMetaAllocatorState {
   const regimeWeights = cloneRegimeWeights();
   const activeRegime = detectDeskRegime(marketBySymbol);
   const currentWeights = computeParityWeights(regimeWeights[activeRegime], sleeves);
+  const spectralSummary =
+    spectralSummaryOverride !== undefined
+      ? spectralSummaryOverride
+      : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
 
   const activeCandle =
     marketBySymbol[activeSymbol]?.[marketBySymbol[activeSymbol].length - 1] ??
@@ -138,6 +145,7 @@ export function createInitialMetaAllocator(
       },
     ],
     updates: 0,
+    spectralSummary,
   };
 }
 
@@ -147,7 +155,11 @@ export function stepMetaAllocator(
   postSleeves: Record<StrategyId, PortfolioState>,
   postEquities: Record<StrategyId, number>,
   marketBySymbol: Record<SymbolId, Candle[]>,
-  activeSymbol: SymbolId = 'NVDA'
+  activeSymbol: SymbolId = 'NVDA',
+  options?: {
+    spectralSummary?: SpectralControlSummary | null;
+    enableSpectralControl?: boolean;
+  }
 ): DeskMetaAllocatorState {
   const base =
     prevState ??
@@ -155,7 +167,8 @@ export function stepMetaAllocator(
       postSleeves['neural-perceptron']?.initialCapital ?? 100000,
       marketBySymbol,
       postSleeves,
-      activeSymbol
+      activeSymbol,
+      options?.spectralSummary
     );
 
   // Strictly causal: multiply pre-bar weights w_t by realized sleeve returns r_{t+1}
@@ -189,6 +202,8 @@ export function stepMetaAllocator(
   let nextRegime = base.activeRegime;
   let nextCurrentWeights = base.currentWeights;
   let nextUpdates = base.updates;
+  let nextSpectralSummary =
+    options?.spectralSummary !== undefined ? options.spectralSummary : (base.spectralSummary ?? null);
 
   if (!sameBarUpdate) {
     const eta = 0.45;
@@ -222,6 +237,27 @@ export function stepMetaAllocator(
 
     nextRegime = detectDeskRegime(marketBySymbol);
     nextCurrentWeights = computeParityWeights(nextRegimeWeights[nextRegime], postSleeves);
+    if (options?.spectralSummary === undefined) {
+      nextSpectralSummary = computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
+    }
+    if (
+      options?.enableSpectralControl !== false &&
+      nextSpectralSummary &&
+      nextSpectralSummary.diversificationScale < 0.92
+    ) {
+      // Under elevated correlation crowding, pull sleeve weights gently toward balanced parity
+      const blendAlpha = Math.min(0.25, (0.92 - nextSpectralSummary.diversificationScale) * 0.9);
+      const smoothed = {} as Record<StrategyId, number>;
+      let sSum = 0;
+      for (const sid of STRATEGY_IDS) {
+        const val = nextCurrentWeights[sid] * (1 - blendAlpha) + (1 / STRATEGY_IDS.length) * blendAlpha;
+        smoothed[sid] = val;
+        sSum += val;
+      }
+      for (const sid of STRATEGY_IDS) {
+        nextCurrentWeights[sid] = Number((smoothed[sid] / Math.max(1e-8, sSum)).toFixed(4));
+      }
+    }
     const hasNonZeroReturn = Object.values(realizedReturns).some((r) => Math.abs(r) > 1e-8);
     if (hasNonZeroReturn) {
       nextUpdates = base.updates + 1;
@@ -250,6 +286,7 @@ export function stepMetaAllocator(
     currentWeights: nextCurrentWeights,
     equityCurve: nextCurve,
     updates: nextUpdates,
+    spectralSummary: nextSpectralSummary,
   };
 }
 

@@ -6,6 +6,8 @@ import {
   computeCzarVolumeMultiplier,
   computeCzarYieldIndex,
 } from './indicators';
+import { computeInformationTheoryDiagnostics } from './informationTheory';
+import { computeSpectralControlSummary } from './spectral';
 import type {
   Candle,
   CzarAdvisoryAssessment,
@@ -1045,6 +1047,13 @@ export function summarizeWalkForwardCzarDiagnostics(params: {
       .filter((row) => row.count > 0),
   ];
 
+  const spectralControl = computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
+  const informationTheory = computeInformationTheoryDiagnostics({
+    marketBySymbol,
+    attributionRecords: scopedAttr,
+    scopeStartIndex: scope === 'OOS' ? splitIndex : 25,
+  });
+
   return {
     scopeLabel: scope,
     splitIndex,
@@ -1055,6 +1064,8 @@ export function summarizeWalkForwardCzarDiagnostics(params: {
     scoreDeltaByRegime,
     stateStability,
     thinTapeAttribution,
+    spectralControl,
+    informationTheory,
   };
 }
 

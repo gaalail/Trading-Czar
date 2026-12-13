@@ -4,6 +4,9 @@ import {
   generateSampleScenarioSeries,
   normalizeUsTicker,
   parseHistoricalOhlcvCsv,
+  RESEARCH_EQUITY_IDS,
+  RESEARCH_EQUITY_LIST,
+  RESEARCH_UNIVERSE_IDS,
   resolveSymbolProfile,
   SYMBOL_LIST,
 } from '../src/engine/data/marketData';
@@ -61,7 +64,17 @@ import {
   computeCausalSectorResiduals,
   computeCrossSectionalResidualDispersion,
 } from '../src/engine/intelligence/observationalTelemetry';
+import {
+  computePermutationEntropy,
+  evaluateConditionalMutualInformation,
+} from '../src/engine/intelligence/informationTheory';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
+import {
+  computeSpectralControlSummary,
+  computeSpectralOrderAdjustments,
+  jacobiEigenSymmetric,
+} from '../src/engine/intelligence/spectral';
+import { evaluateUniverseEligibility } from '../src/engine/intelligence/universe';
 import {
   computePortfolioStats,
   computeTotalEquity,
@@ -4536,6 +4549,248 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
     const bearMeta = extractMetaFeatures(stalledTrendDown, 0.6, breadth, 'regime-ensemble');
     expect(turnMeta.trendRegimeFit).toBeGreaterThanOrEqual(0);
     expect(bearMeta.trendRegimeFit).toBeLessThan(-0.5);
+  });
+});
+
+describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control & Observational Information Theory', () => {
+  it('defines a 50-stock equity-only Research Universe spanning sectors, caps, and vol tiers plus causal eligibility filtering', () => {
+    expect(RESEARCH_EQUITY_IDS.length).toBe(50);
+    expect(RESEARCH_EQUITY_LIST.every((p) => p.assetClass === 'Equity')).toBe(true);
+    expect(RESEARCH_UNIVERSE_IDS.length).toBe(55);
+
+    const sectors = new Set(RESEARCH_EQUITY_LIST.map((p) => p.sector));
+    const caps = new Set(RESEARCH_EQUITY_LIST.map((p) => p.marketCapTier));
+    const vols = new Set(RESEARCH_EQUITY_LIST.map((p) => p.volatilityTier));
+    expect(sectors.size).toBeGreaterThanOrEqual(10);
+    expect(caps.has('Mega') && caps.has('Large') && caps.has('Mid')).toBe(true);
+    expect(vols.has('Low') && vols.has('Moderate') && vols.has('High')).toBe(true);
+
+    // Causal eligibility filters out short-history, low-price, and illiquid series while separating SPY
+    const market: Record<string, RawCandle[]> = {
+      SPY: generateRawSeries('SPY', 120, 11).rawCandles,
+      NVDA: generateRawSeries('NVDA', 120, 12).rawCandles,
+      JNJ: generateRawSeries('JNJ', 120, 13).rawCandles,
+      THIN: generateRawSeries('PG', 120, 14).rawCandles.map((b) => ({ ...b, volume: 5 })),
+      PENNY: generateRawSeries('KO', 120, 15).rawCandles.map((b) => ({
+        ...b,
+        open: 4.5,
+        high: 4.6,
+        low: 4.4,
+        close: 4.5,
+      })),
+      SHORT: generateRawSeries('DE', 25, 16).rawCandles,
+    };
+
+    const summary = evaluateUniverseEligibility(market);
+    expect(summary.tradableEquitySymbols).toContain('NVDA');
+    expect(summary.tradableEquitySymbols).toContain('JNJ');
+    expect(summary.tradableEquitySymbols).not.toContain('SPY');
+    expect(summary.tradableEquitySymbols).not.toContain('THIN');
+    expect(summary.tradableEquitySymbols).not.toContain('PENNY');
+    expect(summary.tradableEquitySymbols).not.toContain('SHORT');
+  });
+
+  it('computes signed residual correlation eigenspectrum, negative-corr hedge credit, Laplacian clustering, stability, and SPECTRAL_CLUSTER_CAP', () => {
+    // Symmetric Jacobi test
+    const eig = jacobiEigenSymmetric([
+      [2, 1],
+      [1, 2],
+    ]);
+    expect(eig.eigenvalues[0]).toBeCloseTo(3, 6);
+    expect(eig.eigenvalues[1]).toBeCloseTo(1, 6);
+
+    // Synthetic 2-cluster negatively correlated residual returns (Cluster A: NVDA/AMD, Cluster B: JNJ/PG)
+    const barsCount = 110;
+    const baseSpy = generateRawSeries('SPY', barsCount, 901).rawCandles;
+    const makeFactorSeries = (_sym: string, seedPx: number, factorSign: number): RawCandle[] => {
+      let px = seedPx;
+      return baseSpy.map((b, idx) => {
+        const prevSpy = idx > 0 ? baseSpy[idx - 1].close : b.close;
+        const mktRet = prevSpy > 0 ? (b.close - prevSpy) / prevSpy : 0;
+        const factorPulse = ((idx % 4 === 0 ? 1 : idx % 4 === 2 ? -1 : 0.25) * 0.008) * factorSign;
+        const noise = ((idx % 3) - 1) * 0.0005;
+        const ret = mktRet + factorPulse + noise;
+        const nextPx = Math.max(10, px * (1 + ret));
+        const candle: RawCandle = {
+          index: idx,
+          timestamp: b.timestamp,
+          isRegularHours: true,
+          open: px,
+          high: Math.max(px, nextPx) * 1.001,
+          low: Math.min(px, nextPx) * 0.999,
+          close: nextPx,
+          volume: 120000,
+        };
+        px = nextPx;
+        return candle;
+      });
+    };
+
+    const market: Record<string, RawCandle[]> = {
+      SPY: baseSpy,
+      NVDA: makeFactorSeries('NVDA', 120, 1),
+      AMD: makeFactorSeries('AMD', 110, 1),
+      JNJ: makeFactorSeries('JNJ', 150, -1),
+      PG: makeFactorSeries('PG', 160, -1),
+    };
+
+    const spectral = computeSpectralControlSummary(market, {
+      lookbackBars: 100,
+      positions: {
+        NVDA: {
+          symbol: 'NVDA',
+          quantity: 100,
+          avgEntryPrice: 120,
+          marketPrice: 120,
+          openedAtIndex: 10,
+          unrealizedPnl: 0,
+          unrealizedPnlPct: 0,
+        },
+        JNJ: {
+          symbol: 'JNJ',
+          quantity: 80,
+          avgEntryPrice: 150,
+          marketPrice: 150,
+          openedAtIndex: 10,
+          unrealizedPnl: 0,
+          unrealizedPnlPct: 0,
+        },
+      },
+      totalEquity: 100000,
+    });
+
+    expect(spectral).not.toBeNull();
+    expect(spectral!.symbolCount).toBe(4);
+    expect(spectral!.effectiveIndependentBets).toBeGreaterThanOrEqual(1);
+    expect(spectral!.effectiveIndependentBets).toBeLessThanOrEqual(4);
+    expect(spectral!.portfolioVolBps).toBeLessThan(spectral!.positiveOnlyVolBps);
+    expect(spectral!.signedHedgeReductionPct).toBeGreaterThan(0);
+    expect(spectral!.eigenvectorStability).not.toBeNull();
+    expect(spectral!.eigenvectorStability!).toBeGreaterThan(0.75);
+    expect(spectral!.symbolMetrics.NVDA.clusterId).toBe(spectral!.symbolMetrics.AMD.clusterId);
+    expect(spectral!.symbolMetrics.JNJ.clusterId).toBe(spectral!.symbolMetrics.PG.clusterId);
+    expect(spectral!.symbolMetrics.NVDA.clusterId).not.toBe(spectral!.symbolMetrics.JNJ.clusterId);
+    expect(spectral!.symbolMetrics.NVDA.minSignedCorr).toBeLessThan(-0.5);
+
+    const adjDiv = computeSpectralOrderAdjustments(
+      spectral!,
+      {
+        NVDA: {
+          symbol: 'NVDA',
+          quantity: 200,
+          avgEntryPrice: 120,
+          marketPrice: 120,
+          openedAtIndex: 10,
+          unrealizedPnl: 0,
+          unrealizedPnlPct: 0,
+        },
+      },
+      100000,
+      'JNJ',
+      market
+    );
+    const adjCrowd = computeSpectralOrderAdjustments(
+      spectral!,
+      {
+        NVDA: {
+          symbol: 'NVDA',
+          quantity: 200,
+          avgEntryPrice: 120,
+          marketPrice: 120,
+          openedAtIndex: 10,
+          unrealizedPnl: 0,
+          unrealizedPnlPct: 0,
+        },
+      },
+      100000,
+      'AMD',
+      market
+    );
+    expect(adjDiv.spectralSizeScale).toBeGreaterThan(adjCrowd.spectralSizeScale);
+
+    // Risk Gateway enforces SPECTRAL_CLUSTER_CAP cleanly
+    const pf = createInitialPortfolio('neural-perceptron', 100000, {
+      AMD: enrichMarketIntelligence(market.AMD),
+    });
+    const blocked = evaluateRiskGate({
+      portfolio: pf,
+      symbol: 'AMD',
+      side: 'BUY',
+      quantity: 100,
+      price: 110,
+      fee: 1,
+      totalEquity: 100000,
+      limits: {
+        ...DEFAULT_RISK_LIMITS,
+        enableSpectralControl: true,
+        maxSpectralClusterExposurePct: 0.35,
+        enforceMarketHours: false,
+        flattenBeforeClose: false,
+        maxBarAgeMinutes: 0,
+      },
+      latestCandle: enrichMarketIntelligence(market.AMD).slice(-1)[0],
+      spectralClusterId: 0,
+      spectralClusterLabel: 'C1: Semiconductors',
+      spectralClusterOpenValue: 30000,
+    });
+    expect(blocked.approved).toBe(false);
+    expect(blocked.rule).toBe('SPECTRAL_CLUSTER_CAP');
+  });
+
+  it('computes normalized permutation entropy, incremental conditional MI I(CF2,Y; MAE | X), and maintains strict zero-drift WFO parity', () => {
+    const ramp = Array.from({ length: 80 }, (_, i) => i * 0.001 + 0.01);
+    const noisy = Array.from({ length: 80 }, (_, i) => Math.sin(i * 1.93) * 0.01 + ((i * 37) % 11) * 0.0007);
+    const peRamp = computePermutationEntropy(ramp, 4, 60);
+    const peNoisy = computePermutationEntropy(noisy, 4, 60);
+    expect(peRamp).not.toBeNull();
+    expect(peNoisy).not.toBeNull();
+    expect(peRamp!.hNorm).toBeCloseTo(0, 4);
+    expect(peNoisy!.hNorm).toBeGreaterThan(0.5);
+
+    // Conditional MI detects true incremental structural relationship beyond X
+    const xBins: number[] = [];
+    const zBins: number[] = [];
+    const targetBins: number[] = [];
+    for (let i = 0; i < 400; i++) {
+      const x = i % 4;
+      const z = (Math.floor(i / 4) * 3 + (i % 7)) % 4;
+      // Target depends on BOTH x and z (specifically z === 0 -> high MAE bin 2, z === 2 -> low bin 0)
+      const t = z === 0 ? (i % 10 === 0 ? 1 : 2) : z === 2 ? (i % 10 === 0 ? 1 : 0) : x >= 2 ? 1 : 0;
+      xBins.push(x);
+      zBins.push(z);
+      targetBins.push(t);
+    }
+    const cmiRes = evaluateConditionalMutualInformation({
+      id: 'test-cmi',
+      label: 'Test CMI',
+      targetLabel: 'MAE',
+      conditioningLabel: 'X',
+      xBins,
+      zBins,
+      targetBins,
+    });
+    expect(cmiRes.cmiRawBits).toBeGreaterThan(0.2);
+    expect(cmiRes.cmiBiasCorrectedBits).toBeGreaterThan(cmiRes.shuffleNullP95Bits);
+    expect(cmiRes.incrementalSignalDetected).toBe(true);
+
+    // Zero-drift WFO parity check (with diagnostics & informationTheory ON vs OFF)
+    const coreSyms = SYMBOL_LIST.map((s) => s.id);
+    const plain = runPortfolioWalkForward(100000, 180, 65, undefined, undefined, undefined, DEFAULT_RISK_LIMITS, coreSyms);
+    const withDiag = runPortfolioWalkForwardWithDiagnostics(
+      100000,
+      180,
+      65,
+      undefined,
+      undefined,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      coreSyms,
+      'OOS'
+    );
+    expect(withDiag.summaries).toEqual(plain);
+    expect(withDiag.diagnostics.spectralControl).not.toBeNull();
+    expect(withDiag.diagnostics.informationTheory?.observationalOnly).toBe(true);
+    expect(withDiag.diagnostics.informationTheory?.metrics.length).toBeGreaterThanOrEqual(4);
   });
 });
 

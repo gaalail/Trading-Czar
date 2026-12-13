@@ -4,7 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CORE_SYMBOL_IDS,
+  generateRawSeries,
   normalizeUsTicker,
+  RESEARCH_UNIVERSE_IDS,
   resolveSymbolProfile,
 } from './src/engine/data/marketData';
 import {
@@ -24,7 +26,10 @@ import {
   partitionCompletedRawCandles,
   stripCandleToRaw,
 } from './src/engine/intelligence/indicators';
+import { computeInformationTheoryDiagnostics } from './src/engine/intelligence/informationTheory';
 import { READ_ONLY_SECTOR_ETFS } from './src/engine/intelligence/observationalTelemetry';
+import { computeSpectralControlSummary } from './src/engine/intelligence/spectral';
+import { evaluateUniverseEligibility } from './src/engine/intelligence/universe';
 import {
   computeBarsHeld,
   computeTotalEquity,
@@ -46,15 +51,20 @@ import {
 } from './src/engine/strategies';
 import type {
   Candle,
+  CzarAttributionRecord,
   DeskMetaAllocatorState,
+  InformationTheoryDiagnostics,
   LiveDeskServerState,
   ModelDecision,
   PortfolioState,
+  Position,
   RawCandle,
   RiskLimits,
+  SpectralControlSummary,
   StrategyConfig,
   StrategyId,
   SymbolId,
+  UniverseEligibilitySummary,
 } from './src/engine/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -121,6 +131,10 @@ function createEmptyLiveState(): LiveDeskServerState {
     active: false,
     autoExecuteAI: true,
     activeSymbols: [...CORE_SYMBOL_IDS],
+    researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+    researchEligibility: null,
+    spectralControl: null,
+    informationTheory: null,
     strategyConfigs: cloneDefaultStrategyConfigs(),
     riskLimits: { ...DEFAULT_RISK_LIMITS },
     candlesBySymbol: null,
@@ -363,6 +377,218 @@ async function startServer() {
   // Isolated read-only sector benchmark ETFs for passive Week 2 residual telemetry.
   // NEVER added to activeSymbols, candlesBySymbol, workspace.json, positions, or breadth.
   const readOnlyBenchmarkBars: Record<SymbolId, RawCandle[]> = {};
+  const researchCandlesCache: Record<SymbolId, Candle[]> = {};
+  let lastResearchRefreshBarTs: string | null = null;
+
+  function mapAlpacaRawBars(
+    rawBars: ReadonlyArray<{ t: string; o: number; h: number; l: number; c: number; v: number }>
+  ): RawCandle[] {
+    return rawBars.map((b, idx) => {
+      const d = new Date(b.t);
+      const parts = Object.fromEntries(
+        etFormatter.formatToParts(d).map((p) => [p.type, p.value])
+      );
+      const hhNum = Number(parts.hour === '24' ? '00' : parts.hour);
+      const minNum = Number(parts.minute);
+      const mins = hhNum * 60 + minNum;
+      const isRegularHours = mins >= 9 * 60 + 30 && mins < 16 * 60;
+      const hhStr = String(hhNum).padStart(2, '0');
+      const minStr = String(minNum).padStart(2, '0');
+      return {
+        index: idx,
+        timestamp: `${parts.month}-${parts.day} ${hhStr}:${minStr}`,
+        barEpochMs: d.getTime(),
+        isRegularHours,
+        open: b.o,
+        high: b.h,
+        low: b.l,
+        close: b.c,
+        volume: b.v,
+      };
+    });
+  }
+
+  async function fetchMultiSymbolBars(
+    symbolsToFetch: ReadonlyArray<SymbolId>,
+    limitPerSymbol: number,
+    cfg: ReturnType<typeof getAlpacaPaperConfig>
+  ): Promise<Record<SymbolId, RawCandle[]>> {
+    const out: Record<SymbolId, RawCandle[]> = {};
+    if (symbolsToFetch.length === 0 || !cfg.configured) return out;
+    const startIso = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString();
+    const chunkSize = 15;
+    for (let i = 0; i < symbolsToFetch.length; i += chunkSize) {
+      const chunk = symbolsToFetch.slice(i, i + chunkSize);
+      const bucket = new Map<string, Array<{ t: string; o: number; h: number; l: number; c: number; v: number }>>();
+      let pageToken: string | null = null;
+      let pages = 0;
+      do {
+        const tokenParam: string = pageToken
+          ? `&page_token=${encodeURIComponent(pageToken)}`
+          : '';
+        const url: string = `${DATA_BASE_URL}/v2/stocks/bars?symbols=${encodeURIComponent(chunk.join(','))}&timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=10000&adjustment=split&feed=${cfg.feed}${tokenParam}`;
+        const response: Response = await fetch(url, {
+          headers: {
+            'APCA-API-KEY-ID': cfg.apiKey,
+            'APCA-API-SECRET-KEY': cfg.apiSecret,
+          },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) break;
+        const payload = (await readUpstreamJson<{
+          bars?: Record<string, Array<{ t: string; o: number; h: number; l: number; c: number; v: number }>>;
+          next_page_token?: string | null;
+        }>(response, 'Alpaca multi-symbol bars'));
+        if (payload.bars) {
+          for (const [sym, arr] of Object.entries(payload.bars)) {
+            if (!Array.isArray(arr) || arr.length === 0) continue;
+            const list = bucket.get(sym) ?? [];
+            list.push(...arr);
+            bucket.set(sym, list);
+          }
+        }
+        pageToken = payload.next_page_token ?? null;
+        pages += 1;
+      } while (pageToken && pages < 5);
+
+      const nowMs = Date.now();
+      for (const [sym, bars] of bucket.entries()) {
+        bars.sort((a, b) => a.t.localeCompare(b.t));
+        const mapped = mapAlpacaRawBars(bars);
+        const { completed } = partitionCompletedRawCandles(mapped, nowMs);
+        out[sym] =
+          completed.length > limitPerSymbol
+            ? completed.slice(-limitPerSymbol).map((bar, idx) => ({ ...bar, index: idx }))
+            : completed;
+      }
+    }
+    return out;
+  }
+
+  function aggregateDeskHoldings(
+    sleeves: Record<StrategyId, PortfolioState> | null | undefined,
+    marketBySymbol: Record<SymbolId, Candle[]>
+  ): { positions: Record<SymbolId, Position>; totalEquity: number } {
+    const agg: Record<SymbolId, Position> = {};
+    let totalEquity = 0;
+    if (!sleeves) return { positions: agg, totalEquity: 0 };
+    for (const strat of STRATEGY_LIST) {
+      const pf = sleeves[strat.id];
+      if (!pf) continue;
+      totalEquity += computeTotalEquity(pf, marketBySymbol);
+      for (const [sym, pos] of Object.entries(pf.positions)) {
+        if (!pos || pos.quantity <= 0) continue;
+        const px =
+          marketBySymbol[sym]?.[marketBySymbol[sym].length - 1]?.close ?? pos.marketPrice;
+        const existing = agg[sym];
+        if (!existing) {
+          agg[sym] = { ...pos, marketPrice: px };
+        } else {
+          const qty = existing.quantity + pos.quantity;
+          agg[sym] = {
+            ...existing,
+            quantity: qty,
+            marketPrice: px,
+            avgEntryPrice:
+              (existing.avgEntryPrice * existing.quantity + pos.avgEntryPrice * pos.quantity) /
+              Math.max(1, qty),
+          };
+        }
+      }
+    }
+    return { positions: agg, totalEquity };
+  }
+
+  async function refreshResearchUniverseAnalytics(
+    activeCandles: Record<SymbolId, Candle[]>,
+    cfg: ReturnType<typeof getAlpacaPaperConfig>,
+    barTimestamp: string | null,
+    sleeves: Record<StrategyId, PortfolioState> | null,
+    forceRefresh = false
+  ): Promise<{
+    researchEligibility: UniverseEligibilitySummary | null;
+    spectralControl: SpectralControlSummary | null;
+    informationTheory: InformationTheoryDiagnostics | null;
+  }> {
+    const needsFetch =
+      forceRefresh ||
+      Object.keys(researchCandlesCache).length < RESEARCH_UNIVERSE_IDS.length - 5 ||
+      (barTimestamp !== null && barTimestamp !== lastResearchRefreshBarTs);
+
+    if (needsFetch) {
+      for (const [sym, arr] of Object.entries(activeCandles)) {
+        if (arr && arr.length > 0) {
+          researchCandlesCache[sym] = arr;
+        }
+      }
+      const missingSyms = RESEARCH_UNIVERSE_IDS.filter(
+        (sym) => !activeCandles[sym] || activeCandles[sym].length === 0
+      );
+      if (cfg.configured && missingSyms.length > 0) {
+        try {
+          const fetchedMulti = await fetchMultiSymbolBars(missingSyms, 140, cfg);
+          for (const [sym, rawBars] of Object.entries(fetchedMulti)) {
+            if (rawBars.length > 0) {
+              researchCandlesCache[sym] = enrichMarketIntelligence(rawBars);
+            }
+          }
+        } catch {
+          // Non-fatal: continue with cached / available symbols
+        }
+      } else if (!cfg.configured) {
+        for (const sym of missingSyms) {
+          if (!researchCandlesCache[sym] || researchCandlesCache[sym].length === 0) {
+            researchCandlesCache[sym] = enrichMarketIntelligence(
+              generateRawSeries(sym, 160).rawCandles
+            );
+          }
+        }
+      }
+      lastResearchRefreshBarTs = barTimestamp;
+    } else {
+      for (const [sym, arr] of Object.entries(activeCandles)) {
+        if (arr && arr.length > 0) {
+          researchCandlesCache[sym] = arr;
+        }
+      }
+    }
+
+    const panel =
+      Object.keys(researchCandlesCache).length >= 10 ? researchCandlesCache : activeCandles;
+    if (Object.keys(panel).length === 0) {
+      return {
+        researchEligibility: liveState.researchEligibility ?? null,
+        spectralControl: liveState.spectralControl ?? null,
+        informationTheory: liveState.informationTheory ?? null,
+      };
+    }
+
+    const researchEligibility = evaluateUniverseEligibility(panel);
+    const { positions, totalEquity } = aggregateDeskHoldings(sleeves, panel);
+    const spectralControl = computeSpectralControlSummary(panel, {
+      lookbackBars: 120,
+      positions,
+      totalEquity,
+    });
+    const attrRecords: CzarAttributionRecord[] = [];
+    if (sleeves) {
+      for (const strat of STRATEGY_LIST) {
+        const log = sleeves[strat.id]?.attributionLog;
+        if (log) attrRecords.push(...log);
+      }
+    }
+    const informationTheory = computeInformationTheoryDiagnostics({
+      marketBySymbol: panel,
+      attributionRecords: attrRecords,
+      maxBarsPerSymbol: 160,
+    });
+
+    return {
+      researchEligibility,
+      spectralControl,
+      informationTheory,
+    };
+  }
 
   async function refreshReadOnlySectorBenchmarks(
     nextCandles: Record<SymbolId, Candle[]>,
@@ -648,13 +874,26 @@ async function startServer() {
             nextCandles,
             liveState.strategyConfigs
           );
+          const researchAnalytics = await refreshResearchUniverseAnalytics(
+            nextCandles,
+            cfg,
+            latestBarTs,
+            sleeves,
+            true
+          );
           liveState = {
             ...liveState,
             initialized: true,
             activeSymbols: symbols,
+            researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+            researchEligibility: researchAnalytics.researchEligibility,
+            spectralControl: researchAnalytics.spectralControl,
+            informationTheory: researchAnalytics.informationTheory,
             candlesBySymbol: nextCandles,
             sleeves,
-            metaAllocator,
+            metaAllocator: researchAnalytics.spectralControl
+              ? { ...metaAllocator, spectralSummary: researchAnalytics.spectralControl }
+              : metaAllocator,
             decisionsByStrategy,
             lastPollAtIso: new Date().toISOString(),
             lastNewBarTimestamp: latestBarTs,
@@ -691,8 +930,15 @@ async function startServer() {
             );
           });
 
-        // Refresh missing read-only sector ETF benchmarks only on finalized bar closes or cache miss
+        // Refresh missing read-only sector ETF benchmarks & research universe diagnostics on bar close or cache miss
         await refreshReadOnlySectorBenchmarks(nextCandles, cfg, isNewBar);
+        const researchAnalytics = await refreshResearchUniverseAnalytics(
+          nextCandles,
+          cfg,
+          latestBarTs,
+          liveState.sleeves,
+          isNewBar
+        );
 
         // Ensure all loaded symbols have initialized position slots in every sleeve
         let nextSleeves = { ...liveState.sleeves };
@@ -729,7 +975,13 @@ async function startServer() {
 
         let nextAllocator =
           liveState.metaAllocator ??
-          createInitialMetaAllocator(INITIAL_CAPITAL, nextCandles, nextSleeves, canonicalSymbol);
+          createInitialMetaAllocator(
+            INITIAL_CAPITAL,
+            nextCandles,
+            nextSleeves,
+            canonicalSymbol,
+            researchAnalytics.spectralControl
+          );
         let nextDecisions = liveState.decisionsByStrategy;
         let nextFlattenDate = liveState.lastFlattenDateEt;
 
@@ -783,7 +1035,11 @@ async function startServer() {
             nextSleeves,
             postFlattenEquities,
             nextCandles,
-            canonicalSymbol
+            canonicalSymbol,
+            {
+              spectralSummary: researchAnalytics.spectralControl ?? undefined,
+              enableSpectralControl: liveState.riskLimits.enableSpectralControl !== false,
+            }
           );
           nextFlattenDate = etClock.dateKey;
         } else if (!options?.initializeOnly && (options?.forceStep || isNewBar || hasChanged)) {
@@ -803,6 +1059,7 @@ async function startServer() {
               activeSymbol: canonicalSymbol,
               metaAllocator: nextAllocator,
               macroExposureScale,
+              spectralSummary: researchAnalytics.spectralControl ?? undefined,
               maxResolvedAttributionRecords: 1000,
               benchmarkBarsBySymbol: readOnlyBenchmarkBars,
             }
@@ -1008,6 +1265,10 @@ async function startServer() {
           ...liveState,
           initialized: true,
           activeSymbols: symbols,
+          researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+          researchEligibility: researchAnalytics.researchEligibility,
+          spectralControl: researchAnalytics.spectralControl,
+          informationTheory: researchAnalytics.informationTheory,
           candlesBySymbol: nextCandles,
           sleeves: nextSleeves,
           metaAllocator: nextAllocator,
@@ -1698,6 +1959,35 @@ async function startServer() {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
     res.json(formatLiveStateResponse());
+  });
+
+  app.get('/api/research/state', async (req, res) => {
+    const cfg = getAlpacaPaperConfig();
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const analytics = await refreshResearchUniverseAnalytics(
+      liveState.candlesBySymbol ?? {},
+      cfg,
+      liveState.lastNewBarTimestamp,
+      liveState.sleeves,
+      force
+    );
+    liveState = {
+      ...liveState,
+      researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+      researchEligibility: analytics.researchEligibility,
+      spectralControl: analytics.spectralControl,
+      informationTheory: analytics.informationTheory,
+    };
+    res.json({
+      researchSymbols: liveState.researchSymbols,
+      researchEligibility: analytics.researchEligibility,
+      spectralControl: analytics.spectralControl,
+      informationTheory: analytics.informationTheory,
+      asOfTimestamp:
+        analytics.spectralControl?.asOfTimestamp ??
+        analytics.researchEligibility?.evaluatedAtTimestamp ??
+        liveState.lastNewBarTimestamp,
+    });
   });
 
   app.post('/api/live/start', async (req, res) => {

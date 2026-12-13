@@ -14,10 +14,151 @@ export interface SymbolProfile {
   name: string;
   assetClass: 'Equity' | 'Index ETF' | 'Sector ETF';
   sector: string;
+  industry?: string;
+  marketCapTier?: 'Mega' | 'Large' | 'Mid';
+  volatilityTier?: 'Low' | 'Moderate' | 'High';
+  liquidityTier?: 'Core' | 'Standard' | 'Selective';
   initialPrice: number;
   annualDrift: number;
   baseVolatility: number;
   tickDecimals: number;
+}
+
+export interface UniverseEligibilityRecord {
+  symbol: SymbolId;
+  name: string;
+  assetClass: SymbolProfile['assetClass'];
+  sector: string;
+  industry: string;
+  marketCapTier: 'Mega' | 'Large' | 'Mid';
+  volatilityTier: 'Low' | 'Moderate' | 'High';
+  liquidityTier: 'Core' | 'Standard' | 'Selective';
+  inResearchUniverse: boolean;
+  eligibleForTrading: boolean;
+  isBenchmark: boolean;
+  exclusionReasons: string[];
+  barCount: number;
+  rthBarCount: number;
+  latestClose: number;
+  medianBarDollarVol: number;
+  realizedBarVolBps: number;
+  zeroRangePct: number;
+}
+
+export interface UniverseEligibilitySummary {
+  evaluatedAtTimestamp: string;
+  researchCount: number;
+  researchEquityCount: number;
+  eligibleCount: number;
+  eligibleEquityCount: number;
+  excludedCount: number;
+  eligibleSymbols: SymbolId[];
+  tradableEquitySymbols: SymbolId[];
+  sectorDistribution: Array<{ sector: string; researchCount: number; eligibleCount: number }>;
+  capTierDistribution: Record<'Mega' | 'Large' | 'Mid', number>;
+  volatilityTierDistribution: Record<'Low' | 'Moderate' | 'High', number>;
+  records: UniverseEligibilityRecord[];
+}
+
+export interface SpectralClusterInfo {
+  clusterId: number;
+  label: string;
+  members: SymbolId[];
+  meanInternalCorr: number;
+  portfolioExposurePct: number;
+}
+
+export interface SpectralSymbolMetrics {
+  symbol: SymbolId;
+  clusterId: number;
+  clusterLabel: string;
+  eigenvectorCentrality: number;
+  pc1Loading: number;
+  avgSignedCorr: number;
+  avgPositiveCorr: number;
+  minSignedCorr: number;
+  mostDiversifyingPeer: SymbolId | null;
+}
+
+export interface SpectralPortfolioContribution {
+  symbol: SymbolId;
+  weightPct: number;
+  standaloneVolBps: number;
+  marginalRiskBps: number;
+  componentRiskBps: number;
+  riskContributionPct: number;
+  clusterId: number;
+}
+
+export interface SpectralControlSummary {
+  asOfTimestamp: string;
+  symbolCount: number;
+  sampleObservations: number;
+  effectiveObservations: number;
+  meanLag1Autocorr: number;
+  qRatio: number;
+  rmtReliability: 'Reliable' | 'Cautionary' | 'Low-Sample / Noisy';
+  stationarityRatio: number;
+  stationarityWarning: boolean;
+  mpUpperEdge: number;
+  mpLowerEdge: number;
+  signalEigenvalueCount: number;
+  topEigenvalue: number;
+  topEigenvalueShare: number;
+  top3EigenvalueShare: number;
+  spectralEntropy: number;
+  effectiveIndependentBets: number;
+  participationRatioBets: number;
+  diversificationRatio: number;
+  eigenvectorStability: number | null;
+  subspaceOverlapTop2: number | null;
+  fiedlerValue: number;
+  diversificationScale: number;
+  portfolioVolBps: number;
+  positiveOnlyVolBps: number;
+  signedHedgeReductionPct: number;
+  clusters: SpectralClusterInfo[];
+  symbolMetrics: Record<SymbolId, SpectralSymbolMetrics>;
+  contributions: SpectralPortfolioContribution[];
+}
+
+export interface SymbolPermutationEntropy {
+  symbol: SymbolId;
+  sector: string;
+  hNorm4: number;
+  hNorm5: number | null;
+  windowBars: number;
+  sampleAdequate4: boolean;
+  sampleAdequate5: boolean;
+}
+
+export interface ConditionalInformationMetric {
+  id: string;
+  label: string;
+  targetLabel: string;
+  conditioningLabel: string;
+  sampleCount: number;
+  baseEntropyBits: number;
+  fullEntropyBits: number;
+  cmiRawBits: number;
+  cmiBiasCorrectedBits: number;
+  shuffleNullMeanBits: number;
+  shuffleNullP95Bits: number;
+  entropyReductionPct: number;
+  incrementalSignalDetected: boolean;
+}
+
+export interface InformationTheoryDiagnostics {
+  observationalOnly: true;
+  asOfTimestamp: string;
+  symbolCount: number;
+  observationCount: number;
+  meanPermutationEntropy4: number;
+  meanPermutationEntropy5: number | null;
+  lowestEntropySymbols: SymbolPermutationEntropy[];
+  highestEntropySymbols: SymbolPermutationEntropy[];
+  metrics: ConditionalInformationMetric[];
+  metaErrorInfoMetric: ConditionalInformationMetric | null;
 }
 
 export interface RawCandle {
@@ -131,6 +272,7 @@ export interface DeskMetaAllocatorState {
   currentWeights: Record<StrategyId, number>;
   equityCurve: EquityPoint[];
   updates: number;
+  spectralSummary?: SpectralControlSummary | null;
 }
 
 export interface StrategyWeights {
@@ -335,6 +477,8 @@ export interface CzarWalkForwardDiagnostics {
   scoreDeltaByRegime: CzarScoreDeltaRegimeRow[];
   stateStability: CzarStateTransitionStats;
   thinTapeAttribution: CzarThinTapeAttributionRow[];
+  spectralControl?: SpectralControlSummary | null;
+  informationTheory?: InformationTheoryDiagnostics | null;
 }
 
 export type MacroStance = 'Calm' | 'Elevated' | 'Stress';
@@ -619,6 +763,8 @@ export interface RiskLimits {
   maxSinglePositionPct: number;
   maxCorrelatedExposurePct: number;
   maxSectorExposurePct?: number;
+  enableSpectralControl?: boolean;
+  maxSpectralClusterExposurePct?: number;
   maxDailyLossPct?: number;
   enableMacroRegimeThrottle?: boolean;
   maxDeskAggregateExposurePct?: number;
@@ -702,6 +848,10 @@ export interface LiveDeskServerState {
   active: boolean;
   autoExecuteAI: boolean;
   activeSymbols?: SymbolId[];
+  researchSymbols?: SymbolId[];
+  researchEligibility?: UniverseEligibilitySummary | null;
+  spectralControl?: SpectralControlSummary | null;
+  informationTheory?: InformationTheoryDiagnostics | null;
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;
