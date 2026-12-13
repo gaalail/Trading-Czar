@@ -161,6 +161,84 @@ export interface InformationTheoryDiagnostics {
   metaErrorInfoMetric: ConditionalInformationMetric | null;
 }
 
+export interface QuantSignalSnapshot {
+  symbol: SymbolId;
+  timestamp: string;
+  sector: string;
+  /** Orthogonalized 2-factor Residual Leadership Efficiency RLE = sign(R) * P * log(1 + E_res). */
+  rleRaw: number;
+  /** Cross-sectionally standardized RLE z-score across live peer equities. */
+  rleZ: number;
+  /** Cross-sectional RLE percentile rank [0, 100] (100 = strongest leader). */
+  rleRankPct: number;
+  /** Trailing 16-bar cumulative 2-factor residual return in bps. */
+  rleCumulativeResBps: number;
+  /** Directional persistence P_i in [0, 1] across trailing residual returns. */
+  rlePersistence: number;
+  /** Scale-invariant residual efficiency (idiosyncratic IR = |R_i| / (sqrt(n) * sigma_eps)). */
+  rleInfoRatio: number;
+  /** Causal market beta to SPY estimated strictly on prior bars. */
+  rleMarketBeta: number;
+  /** Causal orthogonalized sector beta estimated strictly on prior bars. */
+  rleSectorBeta: number;
+  /** Factor source used for sector residualization (e.g. 'XLK' or 'PeerBasket'). */
+  rleSectorSource: string;
+  /** Signed Liquidity Absorption Asymmetry [-1, +1] (up-move per ClockAdjDV vs down-move). */
+  laaScore: number;
+  laaZ: number;
+  /** Cross-Sectional Information Surprise (signed outlier surprise vs peers, [-4, +4]). */
+  cisScore: number;
+  cisMagnitude: number;
+  /** Volatility Transition Pressure (signed compression -> expansion release [-3, +3]). */
+  vtpScore: number;
+  vtpCompressionRatio: number;
+  isSqueezeRelease: boolean;
+  /** Combined bounded live adjustment applied when strategy useLiveQuantSignals !== false. */
+  quantCompositeScore: number;
+  quantScoreDelta: number;
+  quantSizeScale: number;
+  quantConvictionNudge: number;
+  sampleBars: number;
+}
+
+export interface QuantHorizonValidationRow {
+  horizonBars: 1 | 2 | 4 | 8;
+  sampleObservations: number;
+  icRle: number | null;
+  icLaa: number | null;
+  icCis: number | null;
+  icVtp: number | null;
+  rleTopQuintileNetBps: number | null;
+  rleBottomQuintileNetBps: number | null;
+  rleQ5MinusQ1Bps: number | null;
+  rleLeaderHitRatePct: number | null;
+}
+
+export interface QuantOutcomeBucket {
+  id: string;
+  label: string;
+  tradeCount: number;
+  winCount: number;
+  winRatePct: number | null;
+  totalNetPnl: number | null;
+  avgNetPnlPct: number | null;
+  diagnosticNote: string;
+}
+
+export interface LiveQuantControlSummary {
+  asOfTimestamp: string;
+  universeCount: number;
+  equityCount: number;
+  meanRle: number;
+  meanPersistence: number;
+  squeezeReleaseCount: number;
+  symbols: Record<SymbolId, QuantSignalSnapshot>;
+  topLeaders: QuantSignalSnapshot[];
+  weakestLaggards: QuantSignalSnapshot[];
+  horizonValidation: QuantHorizonValidationRow[];
+  liveOutcomeAttribution: QuantOutcomeBucket[];
+}
+
 export interface RawCandle {
   index: number;
   timestamp: string;
@@ -315,6 +393,8 @@ export interface StrategyConfig {
   useEvKellyGate?: boolean;
   /** Enables active Czar Factor 2.1 (CF₂ + Yield/Fracture Y_t) scoring, veto, and sizing adjustments. */
   useCzarFactor?: boolean;
+  /** Enables live cross-sectional RLE, LAA, CIS, and VTP overlay adjustments in live & WFO paper evaluation. */
+  useLiveQuantSignals?: boolean;
   metaThreshold: number;
   maxHoldingBars: number;
   /**
@@ -479,6 +559,7 @@ export interface CzarWalkForwardDiagnostics {
   thinTapeAttribution: CzarThinTapeAttributionRow[];
   spectralControl?: SpectralControlSummary | null;
   informationTheory?: InformationTheoryDiagnostics | null;
+  liveQuant?: LiveQuantControlSummary | null;
 }
 
 export type MacroStance = 'Calm' | 'Elevated' | 'Stress';
@@ -569,6 +650,19 @@ export interface CzarAttributionRecord {
   obsReturnImpactZ?: number;
   obsSectorBench?: string;
   obsSectorRes4Bps?: number;
+  rleRaw?: number;
+  rleZ?: number;
+  rleRankPct?: number;
+  rlePersistence?: number;
+  rleInfoRatio?: number;
+  laaScore?: number;
+  cisScore?: number;
+  vtpScore?: number;
+  preQuantBuyProb?: number;
+  postQuantBuyProb?: number;
+  quantScoreDelta?: number;
+  quantSizeScale?: number;
+  quantAdmissionEffect?: QuantAdmissionEffect;
   entryPrice: number;
   stopLossPct: number;
   takeProfitPct: number;
@@ -581,6 +675,12 @@ export interface CzarAttributionRecord {
   virtualNetPnlPct?: number;
   outcomeLabel?: 0 | 1;
 }
+
+export type QuantAdmissionEffect =
+  | 'admitted-by-quant'
+  | 'rejected-by-quant'
+  | 'pass-unchanged'
+  | 'fail-unchanged';
 
 export interface ModelDecision {
   symbol: string;
@@ -606,6 +706,13 @@ export interface ModelDecision {
   czarAdvisory?: CzarAdvisoryAssessment;
   /** Strictly passive intervention attribution snapshot comparing pre-Czar vs post-Czar/Meta/EV evaluation. */
   czarAttribution?: CzarAttributionSnapshot;
+  /** Live cross-sectional RLE / LAA / CIS / VTP snapshot and pre/post admission delta. */
+  quantSignal?: QuantSignalSnapshot;
+  preQuantBuyProb?: number;
+  postQuantBuyProb?: number;
+  quantScoreDelta?: number;
+  quantSizeScale?: number;
+  quantAdmissionEffect?: QuantAdmissionEffect;
 }
 
 export interface EntryFeatureSnapshot {
@@ -642,6 +749,17 @@ export interface EntryFeatureSnapshot {
   czarTailExcess?: number;
   czarYield?: number;
   czarElasticState?: CzarElasticState;
+  /** Live cross-sectional Quant signals captured on entry for attribution diagnostics. */
+  rleRaw?: number;
+  rleZ?: number;
+  rleRankPct?: number;
+  rlePersistence?: number;
+  rleInfoRatio?: number;
+  laaScore?: number;
+  cisScore?: number;
+  vtpScore?: number;
+  quantScoreDelta?: number;
+  quantSizeScale?: number;
 }
 
 export interface ShadowTrade {
@@ -755,6 +873,20 @@ export interface TradeFill {
   obsReturnImpactZ?: number;
   obsRangeImpactZ?: number;
   obsImpactNormTier?: CzarVolNormTier;
+  /** Live cross-sectional RLE / LAA / CIS / VTP attribution fields stamped onto TradeFill. */
+  rleScore?: number;
+  rleZ?: number;
+  rleRankPct?: number;
+  rlePersistence?: number;
+  rleInfoRatio?: number;
+  laaScore?: number;
+  cisScore?: number;
+  vtpScore?: number;
+  preQuantBuyProb?: number;
+  postQuantBuyProb?: number;
+  quantScoreDelta?: number;
+  quantSizeScale?: number;
+  quantAdmissionEffect?: QuantAdmissionEffect;
 }
 
 export interface RiskLimits {
@@ -852,6 +984,7 @@ export interface LiveDeskServerState {
   researchEligibility?: UniverseEligibilitySummary | null;
   spectralControl?: SpectralControlSummary | null;
   informationTheory?: InformationTheoryDiagnostics | null;
+  liveQuant?: LiveQuantControlSummary | null;
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;

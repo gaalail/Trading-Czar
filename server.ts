@@ -28,6 +28,10 @@ import {
 } from './src/engine/intelligence/indicators';
 import { computeInformationTheoryDiagnostics } from './src/engine/intelligence/informationTheory';
 import { READ_ONLY_SECTOR_ETFS } from './src/engine/intelligence/observationalTelemetry';
+import {
+  computeCrossSectionalQuantSignals,
+  summarizeLiveQuantOutcomes,
+} from './src/engine/intelligence/quantSignals';
 import { computeSpectralControlSummary } from './src/engine/intelligence/spectral';
 import { evaluateUniverseEligibility } from './src/engine/intelligence/universe';
 import {
@@ -55,15 +59,18 @@ import type {
   DeskMetaAllocatorState,
   InformationTheoryDiagnostics,
   LiveDeskServerState,
+  LiveQuantControlSummary,
   ModelDecision,
   PortfolioState,
   Position,
+  QuantSignalSnapshot,
   RawCandle,
   RiskLimits,
   SpectralControlSummary,
   StrategyConfig,
   StrategyId,
   SymbolId,
+  TradeFill,
   UniverseEligibilitySummary,
 } from './src/engine/types';
 
@@ -135,6 +142,7 @@ function createEmptyLiveState(): LiveDeskServerState {
     researchEligibility: null,
     spectralControl: null,
     informationTheory: null,
+    liveQuant: null,
     strategyConfigs: cloneDefaultStrategyConfigs(),
     riskLimits: { ...DEFAULT_RISK_LIMITS },
     candlesBySymbol: null,
@@ -173,10 +181,13 @@ function readLiveStateFromDisk(): LiveDeskServerState {
                   confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
                   takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
                   useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
+                  useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,
                   czarIntegrationMode: STRATEGIES[strat.id].czarIntegrationMode,
                   summary: STRATEGIES[strat.id].summary,
                 }
               : {}),
+            useLiveQuantSignals:
+              savedCfg.useLiveQuantSignals ?? STRATEGIES[strat.id].useLiveQuantSignals,
             version: STRATEGIES[strat.id].version,
           };
         }
@@ -521,6 +532,21 @@ async function startServer() {
     return { positions: agg, totalEquity };
   }
 
+  function collectDeskTradesAndAttr(sleeves: Record<StrategyId, PortfolioState> | null): {
+    trades: TradeFill[];
+    attrRecords: CzarAttributionRecord[];
+  } {
+    const trades: TradeFill[] = [];
+    const attrRecords: CzarAttributionRecord[] = [];
+    if (!sleeves) return { trades, attrRecords };
+    for (const strat of STRATEGY_LIST) {
+      const pf = sleeves[strat.id];
+      if (pf?.trades) trades.push(...pf.trades);
+      if (pf?.attributionLog) attrRecords.push(...pf.attributionLog);
+    }
+    return { trades, attrRecords };
+  }
+
   async function refreshResearchUniverseAnalytics(
     activeCandles: Record<SymbolId, Candle[]>,
     cfg: ReturnType<typeof getAlpacaPaperConfig>,
@@ -531,6 +557,7 @@ async function startServer() {
     researchEligibility: UniverseEligibilitySummary | null;
     spectralControl: SpectralControlSummary | null;
     informationTheory: InformationTheoryDiagnostics | null;
+    liveQuant: LiveQuantControlSummary | null;
   }> {
     const hasMissingResearch = RESEARCH_UNIVERSE_IDS.some(
       (sym) => !researchCandlesCache[sym] || researchCandlesCache[sym].length < 60
@@ -592,6 +619,7 @@ async function startServer() {
         researchEligibility: liveState.researchEligibility ?? null,
         spectralControl: liveState.spectralControl ?? null,
         informationTheory: liveState.informationTheory ?? null,
+        liveQuant: liveState.liveQuant ?? null,
       };
     }
 
@@ -602,23 +630,23 @@ async function startServer() {
       positions,
       totalEquity,
     });
-    const attrRecords: CzarAttributionRecord[] = [];
-    if (sleeves) {
-      for (const strat of STRATEGY_LIST) {
-        const log = sleeves[strat.id]?.attributionLog;
-        if (log) attrRecords.push(...log);
-      }
-    }
+    const { trades, attrRecords } = collectDeskTradesAndAttr(sleeves);
     const informationTheory = computeInformationTheoryDiagnostics({
       marketBySymbol: panel,
       attributionRecords: attrRecords,
       maxBarsPerSymbol: 160,
+    });
+    const liveQuant = computeCrossSectionalQuantSignals(panel, {
+      benchmarkBarsBySymbol: readOnlyBenchmarkBars,
+      trades,
+      attributionRecords: attrRecords,
     });
 
     return {
       researchEligibility,
       spectralControl,
       informationTheory,
+      liveQuant,
     };
   }
 
@@ -688,7 +716,8 @@ async function startServer() {
 
   function buildInitialSleevesAndDecisions(
     candlesBySymbol: Record<SymbolId, Candle[]>,
-    strategyConfigs: Record<StrategyId, StrategyConfig>
+    strategyConfigs: Record<StrategyId, StrategyConfig>,
+    quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>
   ): {
     sleeves: Record<StrategyId, PortfolioState>;
     decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
@@ -699,6 +728,13 @@ async function startServer() {
     const symbols = Object.keys(candlesBySymbol).filter(
       (sym) => (candlesBySymbol[sym]?.length ?? 0) > 0
     );
+    const resolvedQuant =
+      quantSignalsBySymbol ??
+      (symbols.length >= 2
+        ? computeCrossSectionalQuantSignals(candlesBySymbol, {
+            benchmarkBarsBySymbol: readOnlyBenchmarkBars,
+          }).symbols
+        : undefined);
     for (const strat of STRATEGY_LIST) {
       sleeves[strat.id] = createInitialPortfolio(strat.id, INITIAL_CAPITAL, candlesBySymbol);
       decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
@@ -717,6 +753,7 @@ async function startServer() {
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
             enforceMarketHours: liveState.riskLimits.enforceMarketHours,
             assumedEquity: INITIAL_CAPITAL,
+            quantSignal: resolvedQuant?.[sym],
           }
         );
       }
@@ -729,12 +766,21 @@ async function startServer() {
   function evaluateAllDecisions(
     sleeves: Record<StrategyId, PortfolioState>,
     candlesBySymbol: Record<SymbolId, Candle[]>,
-    strategyConfigs: Record<StrategyId, StrategyConfig>
+    strategyConfigs: Record<StrategyId, StrategyConfig>,
+    quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>
   ): Record<StrategyId, Record<SymbolId, ModelDecision>> {
     const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
     const symbols = Object.keys(candlesBySymbol).filter(
       (sym) => (candlesBySymbol[sym]?.length ?? 0) > 0
     );
+    const resolvedQuant =
+      quantSignalsBySymbol ??
+      liveState.liveQuant?.symbols ??
+      (symbols.length >= 2
+        ? computeCrossSectionalQuantSignals(candlesBySymbol, {
+            benchmarkBarsBySymbol: readOnlyBenchmarkBars,
+          }).symbols
+        : undefined);
     for (const strat of STRATEGY_LIST) {
       decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
       const pf = sleeves[strat.id];
@@ -783,6 +829,7 @@ async function startServer() {
             flattenBeforeClose: liveState.riskLimits.flattenBeforeClose,
             enforceMarketHours: liveState.riskLimits.enforceMarketHours,
             assumedEquity: eq,
+            quantSignal: resolvedQuant?.[sym],
             calibration: {
               winRate: pf.emaWinRate,
               avgWinPct: pf.emaAvgWinPct,
@@ -902,16 +949,17 @@ async function startServer() {
 
         if (!liveState.sleeves || !liveState.candlesBySymbol || options?.resetSleeves) {
           await refreshReadOnlySectorBenchmarks(nextCandles, cfg, false);
-          const { sleeves, decisionsByStrategy, metaAllocator } = buildInitialSleevesAndDecisions(
-            nextCandles,
-            liveState.strategyConfigs
-          );
           const researchAnalytics = await refreshResearchUniverseAnalytics(
             nextCandles,
             cfg,
             latestBarTs,
-            sleeves,
+            null,
             true
+          );
+          const { sleeves, decisionsByStrategy, metaAllocator } = buildInitialSleevesAndDecisions(
+            nextCandles,
+            liveState.strategyConfigs,
+            researchAnalytics.liveQuant?.symbols
           );
           liveState = {
             ...liveState,
@@ -921,6 +969,7 @@ async function startServer() {
             researchEligibility: researchAnalytics.researchEligibility,
             spectralControl: researchAnalytics.spectralControl,
             informationTheory: researchAnalytics.informationTheory,
+            liveQuant: researchAnalytics.liveQuant,
             candlesBySymbol: nextCandles,
             sleeves,
             metaAllocator: researchAnalytics.spectralControl
@@ -1060,7 +1109,12 @@ async function startServer() {
             postFlattenEquities[strat.id] = computeTotalEquity(flattened[strat.id], flattenMarket);
           }
           nextSleeves = flattened;
-          nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+          nextDecisions = evaluateAllDecisions(
+            nextSleeves,
+            nextCandles,
+            liveState.strategyConfigs,
+            researchAnalytics.liveQuant?.symbols
+          );
           nextAllocator = stepMetaAllocator(
             nextAllocator,
             preFlattenEquities,
@@ -1092,6 +1146,7 @@ async function startServer() {
               metaAllocator: nextAllocator,
               macroExposureScale,
               spectralSummary: researchAnalytics.spectralControl ?? undefined,
+              quantSignalsBySymbol: researchAnalytics.liveQuant?.symbols,
               maxResolvedAttributionRecords: 1000,
               benchmarkBarsBySymbol: readOnlyBenchmarkBars,
             }
@@ -1268,7 +1323,8 @@ async function startServer() {
               nextDecisions = evaluateAllDecisions(
                 nextSleeves,
                 nextCandles,
-                liveState.strategyConfigs
+                liveState.strategyConfigs,
+                researchAnalytics.liveQuant?.symbols
               );
               nextAllocator = stepMetaAllocator(
                 nextAllocator,
@@ -1289,9 +1345,25 @@ async function startServer() {
               loadedSymbols.some((sym) => !nextDecisions?.[s.id]?.[sym])
             );
           if (missingDecision) {
-            nextDecisions = evaluateAllDecisions(nextSleeves, nextCandles, liveState.strategyConfigs);
+            nextDecisions = evaluateAllDecisions(
+              nextSleeves,
+              nextCandles,
+              liveState.strategyConfigs,
+              researchAnalytics.liveQuant?.symbols
+            );
           }
         }
+
+        const updatedTradeAttr = collectDeskTradesAndAttr(nextSleeves);
+        const refreshedLiveQuant = researchAnalytics.liveQuant
+          ? {
+              ...researchAnalytics.liveQuant,
+              liveOutcomeAttribution: summarizeLiveQuantOutcomes(
+                updatedTradeAttr.trades,
+                updatedTradeAttr.attrRecords
+              ),
+            }
+          : null;
 
         liveState = {
           ...liveState,
@@ -1301,6 +1373,7 @@ async function startServer() {
           researchEligibility: researchAnalytics.researchEligibility,
           spectralControl: researchAnalytics.spectralControl,
           informationTheory: researchAnalytics.informationTheory,
+          liveQuant: refreshedLiveQuant,
           candlesBySymbol: nextCandles,
           sleeves: nextSleeves,
           metaAllocator: nextAllocator,
@@ -1991,6 +2064,49 @@ async function startServer() {
     if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves || hasMissingCandles)) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
+    if (liveState.candlesBySymbol && liveState.sleeves) {
+      const missingAnalytics =
+        !liveState.liveQuant ||
+        !liveState.spectralControl ||
+        !liveState.informationTheory ||
+        !liveState.researchEligibility;
+      const missingDecisionQuant =
+        !liveState.decisionsByStrategy ||
+        STRATEGY_LIST.some((strat) =>
+          Object.values(liveState.decisionsByStrategy?.[strat.id] ?? {}).some(
+            (dec) => dec && dec.quantSignal === undefined
+          )
+        );
+      if (missingAnalytics || missingDecisionQuant) {
+        if (cfg.configured) {
+          await refreshReadOnlySectorBenchmarks(liveState.candlesBySymbol, cfg, false);
+        }
+        const analytics = await refreshResearchUniverseAnalytics(
+          liveState.candlesBySymbol,
+          cfg,
+          liveState.lastNewBarTimestamp,
+          liveState.sleeves,
+          false
+        );
+        liveState = {
+          ...liveState,
+          researchSymbols: [...RESEARCH_UNIVERSE_IDS],
+          researchEligibility: analytics.researchEligibility,
+          spectralControl: analytics.spectralControl,
+          informationTheory: analytics.informationTheory,
+          liveQuant: analytics.liveQuant,
+          decisionsByStrategy: evaluateAllDecisions(
+            liveState.sleeves,
+            liveState.candlesBySymbol,
+            liveState.strategyConfigs,
+            analytics.liveQuant?.symbols
+          ),
+        };
+        if (liveState.initialized) {
+          writeLiveStateToDisk(liveState);
+        }
+      }
+    }
     res.json(formatLiveStateResponse());
   });
 
@@ -2010,12 +2126,14 @@ async function startServer() {
       researchEligibility: analytics.researchEligibility,
       spectralControl: analytics.spectralControl,
       informationTheory: analytics.informationTheory,
+      liveQuant: analytics.liveQuant,
     };
     res.json({
       researchSymbols: liveState.researchSymbols,
       researchEligibility: analytics.researchEligibility,
       spectralControl: analytics.spectralControl,
       informationTheory: analytics.informationTheory,
+      liveQuant: analytics.liveQuant,
       asOfTimestamp:
         analytics.spectralControl?.asOfTimestamp ??
         analytics.researchEligibility?.evaluatedAtTimestamp ??
@@ -2071,13 +2189,24 @@ async function startServer() {
         );
         flattened[strat.id] = markToMarketAndRecord(closed, liveState.candlesBySymbol, 'NVDA');
       }
+      const refreshedLiveQuant = liveState.liveQuant
+        ? (() => {
+            const { trades, attrRecords } = collectDeskTradesAndAttr(flattened);
+            return {
+              ...liveState.liveQuant,
+              liveOutcomeAttribution: summarizeLiveQuantOutcomes(trades, attrRecords),
+            };
+          })()
+        : liveState.liveQuant;
       liveState = {
         ...liveState,
         sleeves: flattened,
+        liveQuant: refreshedLiveQuant,
         decisionsByStrategy: evaluateAllDecisions(
           flattened,
           liveState.candlesBySymbol,
-          liveState.strategyConfigs
+          liveState.strategyConfigs,
+          refreshedLiveQuant?.symbols
         ),
         lastFlattenDateEt: etClock.dateKey,
         serverTimeEt: etClock.formatted,
@@ -2108,6 +2237,7 @@ async function startServer() {
       return res.status(400).json({ error: `${symbol} is not loaded in active desk market data yet.` });
     }
     const cfg = liveState.strategyConfigs[strategyId];
+    const activeQuantSignal = liveState.liveQuant?.symbols?.[symbol];
     const executed = executeOrder(
       liveState.sleeves[strategyId],
       symbol,
@@ -2119,20 +2249,35 @@ async function startServer() {
       null,
       `Manual ${side.toLowerCase()} order executed on ${cfg.name} sleeve.`,
       liveState.riskLimits,
-      { forceExit: side === 'SELL', benchmarkBarsBySymbol: readOnlyBenchmarkBars }
+      {
+        forceExit: side === 'SELL',
+        benchmarkBarsBySymbol: readOnlyBenchmarkBars,
+        quantSignal: activeQuantSignal,
+      }
     );
     const marked = markToMarketAndRecord(executed, liveState.candlesBySymbol, symbol);
     const nextSleeves = {
       ...liveState.sleeves,
       [strategyId]: marked,
     };
+    const refreshedLiveQuant = liveState.liveQuant
+      ? (() => {
+          const { trades, attrRecords } = collectDeskTradesAndAttr(nextSleeves);
+          return {
+            ...liveState.liveQuant,
+            liveOutcomeAttribution: summarizeLiveQuantOutcomes(trades, attrRecords),
+          };
+        })()
+      : liveState.liveQuant;
     liveState = {
       ...liveState,
       sleeves: nextSleeves,
+      liveQuant: refreshedLiveQuant,
       decisionsByStrategy: evaluateAllDecisions(
         nextSleeves,
         liveState.candlesBySymbol,
-        liveState.strategyConfigs
+        liveState.strategyConfigs,
+        refreshedLiveQuant?.symbols
       ),
     };
     writeLiveStateToDisk(liveState);
@@ -2204,15 +2349,28 @@ async function startServer() {
             };
           }
         }
+        researchCandlesCache[symbol] = enriched;
+        const analytics = await refreshResearchUniverseAnalytics(
+          nextCandles,
+          cfg,
+          liveState.lastNewBarTimestamp,
+          nextSleeves,
+          false
+        );
         liveState = {
           ...liveState,
           activeSymbols: nextActive,
+          researchEligibility: analytics.researchEligibility,
+          spectralControl: analytics.spectralControl,
+          informationTheory: analytics.informationTheory,
+          liveQuant: analytics.liveQuant,
           candlesBySymbol: nextCandles,
           sleeves: nextSleeves,
           decisionsByStrategy: evaluateAllDecisions(
             nextSleeves,
             nextCandles,
-            liveState.strategyConfigs
+            liveState.strategyConfigs,
+            analytics.liveQuant?.symbols
           ),
         };
         writeLiveStateToDisk(liveState);
@@ -2268,7 +2426,12 @@ async function startServer() {
       candlesBySymbol: nextCandles,
       decisionsByStrategy:
         liveState.sleeves && nextCandles
-          ? evaluateAllDecisions(liveState.sleeves, nextCandles, liveState.strategyConfigs)
+          ? evaluateAllDecisions(
+              liveState.sleeves,
+              nextCandles,
+              liveState.strategyConfigs,
+              liveState.liveQuant?.symbols
+            )
           : liveState.decisionsByStrategy,
     };
     if (liveState.initialized) {
@@ -2346,7 +2509,8 @@ async function startServer() {
       liveState.decisionsByStrategy = evaluateAllDecisions(
         liveState.sleeves,
         liveState.candlesBySymbol,
-        liveState.strategyConfigs
+        liveState.strategyConfigs,
+        liveState.liveQuant?.symbols
       );
     }
     if (liveState.initialized) {

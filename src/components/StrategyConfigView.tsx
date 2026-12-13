@@ -457,6 +457,23 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                   statusLabel={strategyConfig.useEvKellyGate !== false ? 'Enabled' : 'Off'}
                 />
               </div>
+
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Live RLE / LAA / CIS / VTP Alpha Overlay
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Applies causal 2-factor Residual Leadership Efficiency, Liquidity Absorption Asymmetry, Information Surprise, and Volatility Transition Pressure on live BUY admission and sizing.
+                  </div>
+                </div>
+                <Switch
+                  ariaLabel="Toggle Live RLE, LAA, CIS, and VTP Alpha Overlay"
+                  checked={strategyConfig.useLiveQuantSignals !== false}
+                  onCheckedChange={(checked) => onUpdateConfig({ useLiveQuantSignals: checked })}
+                  statusLabel={strategyConfig.useLiveQuantSignals !== false ? 'Live Active' : 'Off'}
+                />
+              </div>
             </div>
           </div>
         </SurfaceContent>

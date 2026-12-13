@@ -23,6 +23,11 @@ import {
   snapshotObservationalTelemetry,
 } from './intelligence/observationalTelemetry';
 import {
+  computeCausalQuantSeriesForPanel,
+  computeCrossSectionalQuantSignals,
+  extractQuantSnapshotsAtBarPos,
+} from './intelligence/quantSignals';
+import {
   computeSpectralControlSummary,
   computeSpectralOrderAdjustments,
 } from './intelligence/spectral';
@@ -57,6 +62,8 @@ import type {
   PortfolioBacktestSummary,
   PortfolioState,
   Position,
+  QuantAdmissionEffect,
+  QuantSignalSnapshot,
   RawCandle,
   RiskLimits,
   ShadowTrade,
@@ -66,6 +73,37 @@ import type {
   SymbolId,
   TradeFill,
 } from './types';
+
+function snapshotQuantFillTelemetry(
+  q?: QuantSignalSnapshot,
+  fallbackEntry?: EntryFeatureSnapshot
+): Partial<TradeFill> {
+  if (q) {
+    return {
+      rleScore: q.rleRaw,
+      rleZ: q.rleZ,
+      rleRankPct: q.rleRankPct,
+      rlePersistence: q.rlePersistence,
+      rleInfoRatio: q.rleInfoRatio,
+      laaScore: q.laaScore,
+      cisScore: q.cisScore,
+      vtpScore: q.vtpScore,
+    };
+  }
+  if (fallbackEntry && typeof fallbackEntry.rleRaw === 'number') {
+    return {
+      rleScore: fallbackEntry.rleRaw,
+      ...(typeof fallbackEntry.rleZ === 'number' ? { rleZ: fallbackEntry.rleZ } : {}),
+      ...(typeof fallbackEntry.rleRankPct === 'number' ? { rleRankPct: fallbackEntry.rleRankPct } : {}),
+      ...(typeof fallbackEntry.rlePersistence === 'number' ? { rlePersistence: fallbackEntry.rlePersistence } : {}),
+      ...(typeof fallbackEntry.rleInfoRatio === 'number' ? { rleInfoRatio: fallbackEntry.rleInfoRatio } : {}),
+      ...(typeof fallbackEntry.laaScore === 'number' ? { laaScore: fallbackEntry.laaScore } : {}),
+      ...(typeof fallbackEntry.cisScore === 'number' ? { cisScore: fallbackEntry.cisScore } : {}),
+      ...(typeof fallbackEntry.vtpScore === 'number' ? { vtpScore: fallbackEntry.vtpScore } : {}),
+    };
+  }
+  return {};
+}
 
 function resolveActiveMarketSymbols(marketBySymbol: Record<SymbolId, Candle[]>): SymbolId[] {
   const keys = Object.keys(marketBySymbol).filter((sym) => (marketBySymbol[sym]?.length ?? 0) > 0);
@@ -400,6 +438,12 @@ export function executeOrder(
     spectralClusterId?: number | null;
     spectralClusterLabel?: string;
     spectralClusterOpenValue?: number;
+    quantSignal?: QuantSignalSnapshot;
+    preQuantBuyProb?: number;
+    postQuantBuyProb?: number;
+    quantScoreDelta?: number;
+    quantSizeScale?: number;
+    quantAdmissionEffect?: QuantAdmissionEffect;
     /** Optional intrabar stop-loss execution price override (used for SELL stops only). */
     executionPriceOverride?: number;
     /** Strictly passive read-only benchmark ETF bars (never alters sizing, risk, or fills). */
@@ -444,11 +488,17 @@ export function executeOrder(
       origin === 'AI' && typeof extraContext?.spectralSizeScale === 'number'
         ? Math.max(0.6, Math.min(1.12, extraContext.spectralSizeScale))
         : 1;
+    const quantMult =
+      origin === 'AI' &&
+      config.useLiveQuantSignals !== false &&
+      typeof extraContext?.quantSizeScale === 'number'
+        ? Math.max(0.8, Math.min(1.15, extraContext.quantSizeScale))
+        : 1;
     const combinedNonAtrMult = Math.max(
       0.35,
       Math.min(
         1.08,
-        metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult
+        metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult * quantMult
       )
     );
     // Risk-parity weight normalizes equity-at-stop (~38 bps) across volatile vs calm tickers
@@ -588,7 +638,8 @@ export function executeOrder(
               candles,
               entryBreadth,
               confidence ?? undefined,
-              extraContext?.metaPassProb
+              extraContext?.metaPassProb,
+              extraContext?.quantSignal
             )
           : currentPos.entryFeatures,
     };
@@ -656,6 +707,22 @@ export function executeOrder(
         marketBySymbol,
         extraContext?.benchmarkBarsBySymbol
       ),
+      ...snapshotQuantFillTelemetry(extraContext?.quantSignal),
+      ...(typeof extraContext?.preQuantBuyProb === 'number'
+        ? { preQuantBuyProb: extraContext.preQuantBuyProb }
+        : {}),
+      ...(typeof extraContext?.postQuantBuyProb === 'number'
+        ? { postQuantBuyProb: extraContext.postQuantBuyProb }
+        : {}),
+      ...(typeof extraContext?.quantScoreDelta === 'number'
+        ? { quantScoreDelta: extraContext.quantScoreDelta }
+        : {}),
+      ...(typeof extraContext?.quantSizeScale === 'number'
+        ? { quantSizeScale: extraContext.quantSizeScale }
+        : {}),
+      ...(extraContext?.quantAdmissionEffect
+        ? { quantAdmissionEffect: extraContext.quantAdmissionEffect }
+        : {}),
     };
 
     return {
@@ -791,6 +858,7 @@ export function executeOrder(
       marketBySymbol,
       extraContext?.benchmarkBarsBySymbol
     ),
+    ...snapshotQuantFillTelemetry(extraContext?.quantSignal, currentPos.entryFeatures),
   };
 
   const nextCooldowns =
@@ -1432,6 +1500,23 @@ function advanceAndRecordCzarAttribution(
       obsReturnImpactZ: priceImpact.obsReturnImpactZ,
       obsSectorBench: sectorObs.obsSectorBench,
       obsSectorRes4Bps: sectorObs.obsSectorRes4Bps,
+      ...(item.decision.quantSignal
+        ? {
+            rleRaw: item.decision.quantSignal.rleRaw,
+            rleZ: item.decision.quantSignal.rleZ,
+            rleRankPct: item.decision.quantSignal.rleRankPct,
+            rlePersistence: item.decision.quantSignal.rlePersistence,
+            rleInfoRatio: item.decision.quantSignal.rleInfoRatio,
+            laaScore: item.decision.quantSignal.laaScore,
+            cisScore: item.decision.quantSignal.cisScore,
+            vtpScore: item.decision.quantSignal.vtpScore,
+            preQuantBuyProb: item.decision.preQuantBuyProb,
+            postQuantBuyProb: item.decision.postQuantBuyProb,
+            quantScoreDelta: item.decision.quantScoreDelta,
+            quantSizeScale: item.decision.quantSizeScale,
+            quantAdmissionEffect: item.decision.quantAdmissionEffect,
+          }
+        : {}),
       entryPrice: Number((latestBar.close * (1 + 2.5 / 10000)).toFixed(4)),
       stopLossPct: guards.stopLossPct,
       takeProfitPct: guards.takeProfitPct,
@@ -1628,7 +1713,8 @@ export function flattenPortfolioPositions(
   config: StrategyConfig,
   limits: RiskLimits = DEFAULT_RISK_LIMITS,
   reason = 'Emergency position reduction: flattening all open long exposure.',
-  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>
+  benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>,
+  quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>
 ): PortfolioState {
   let nextPortfolio = portfolio;
   for (const sym of Object.keys(nextPortfolio.positions)) {
@@ -1646,7 +1732,11 @@ export function flattenPortfolioPositions(
         0.99,
         reason,
         limits,
-        { forceExit: true, benchmarkBarsBySymbol }
+        {
+          forceExit: true,
+          benchmarkBarsBySymbol,
+          quantSignal: quantSignalsBySymbol?.[sym],
+        }
       );
     }
   }
@@ -1667,6 +1757,7 @@ export function stepAISignals(
     allocatorSizeScale?: number;
     macroExposureScale?: number;
     spectralSummary?: SpectralControlSummary | null;
+    quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>;
     deskExposures?: {
       totalInvestedRatio: number;
       symbolStackRatio: Record<SymbolId, number>;
@@ -1682,6 +1773,13 @@ export function stepAISignals(
   const activeSymbols = resolveActiveMarketSymbols(marketBySymbol).filter(
     (sym) => (marketBySymbol[sym]?.length ?? 0) > 0
   );
+
+  const resolvedQuantBySymbol =
+    options?.quantSignalsBySymbol !== undefined
+      ? options.quantSignalsBySymbol
+      : activeSymbols.length >= 2
+        ? computeCrossSectionalQuantSignals(marketBySymbol).symbols
+        : undefined;
 
   // Ensure new universe additions have initialized position slots AND causally refresh
   // open positions to the current bar's close before evaluating exits (matches WFO parity).
@@ -1761,6 +1859,7 @@ export function stepAISignals(
         flattenBeforeClose: limits.flattenBeforeClose,
         enforceMarketHours: limits.enforceMarketHours,
         assumedEquity: currentEquity,
+        quantSignal: resolvedQuantBySymbol?.[sym],
         calibration: {
           winRate: nextPortfolio.emaWinRate,
           avgWinPct: nextPortfolio.emaAvgWinPct,
@@ -1818,13 +1917,18 @@ export function stepAISignals(
       if (item.decision.action === 'SELL') {
         const beforeTrades = nextPortfolio.trades.length;
         const sellContext =
-          options?.benchmarkBarsBySymbol || item.decision.executionPriceOverride !== undefined
+          options?.benchmarkBarsBySymbol ||
+          item.decision.executionPriceOverride !== undefined ||
+          resolvedQuantBySymbol?.[item.symbol]
             ? {
                 ...(options?.benchmarkBarsBySymbol
                   ? { benchmarkBarsBySymbol: options.benchmarkBarsBySymbol }
                   : {}),
                 ...(item.decision.executionPriceOverride !== undefined
                   ? { executionPriceOverride: item.decision.executionPriceOverride }
+                  : {}),
+                ...(resolvedQuantBySymbol?.[item.symbol]
+                  ? { quantSignal: resolvedQuantBySymbol[item.symbol] }
                   : {}),
               }
             : undefined;
@@ -1881,7 +1985,13 @@ export function stepAISignals(
           return latestBar.index > cooldownUntil;
         })
         .sort((a, b) => {
-          const confDiff = b.decision.confidence - a.decision.confidence;
+          const scoreA =
+            a.decision.confidence +
+            (config.useLiveQuantSignals !== false ? (a.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
+          const scoreB =
+            b.decision.confidence +
+            (config.useLiveQuantSignals !== false ? (b.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
+          const confDiff = scoreB - scoreA;
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
         });
 
@@ -1936,6 +2046,12 @@ export function stepAISignals(
             spectralClusterId: spectralAdj?.clusterId,
             spectralClusterLabel: spectralAdj?.clusterLabel,
             spectralClusterOpenValue: spectralAdj?.clusterOpenValue,
+            quantSignal: item.decision.quantSignal ?? resolvedQuantBySymbol?.[item.symbol],
+            preQuantBuyProb: item.decision.preQuantBuyProb,
+            postQuantBuyProb: item.decision.postQuantBuyProb,
+            quantScoreDelta: item.decision.quantScoreDelta,
+            quantSizeScale: item.decision.quantSizeScale,
+            quantAdmissionEffect: item.decision.quantAdmissionEffect,
             benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
             ...(options?.deskExposures
               ? {
@@ -1975,6 +2091,7 @@ export function stepDeskSleeves(
     metaAllocator?: DeskMetaAllocatorState | null;
     macroExposureScale?: number;
     spectralSummary?: SpectralControlSummary | null;
+    quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>;
     maxResolvedAttributionRecords?: number;
     /** Strictly passive read-only benchmark ETF bars attached only to recorded TradeFills. */
     benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>;
@@ -2025,6 +2142,13 @@ export function stepDeskSleeves(
       ? options.spectralSummary
       : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
 
+  const sharedQuantSignals =
+    options?.quantSignalsBySymbol !== undefined
+      ? options.quantSignalsBySymbol
+      : Object.keys(marketBySymbol).length >= 2
+        ? computeCrossSectionalQuantSignals(marketBySymbol).symbols
+        : undefined;
+
   // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
   const priorityOrder = getRegimeSleevePriorityOrder(options?.metaAllocator);
   const postEquities = {} as Record<StrategyId, number>;
@@ -2047,6 +2171,7 @@ export function stepDeskSleeves(
         allocatorSizeScale,
         macroExposureScale: options?.macroExposureScale,
         spectralSummary: sharedSpectralSummary,
+        quantSignalsBySymbol: sharedQuantSignals,
         maxResolvedAttributionRecords: options?.maxResolvedAttributionRecords,
         benchmarkBarsBySymbol: options?.benchmarkBarsBySymbol,
       }
@@ -2713,6 +2838,17 @@ function executePortfolioWalkForward(
 
   const allAttributionRecords: CzarAttributionRecord[] = [];
   const allTrades: TradeFill[] = [];
+  const anyUsesQuant = activeStrategies.some((s) => s.useLiveQuantSignals !== false);
+  const sharedQuantSeries =
+    anyUsesQuant && symbols.length >= 2
+      ? computeCausalQuantSeriesForPanel(enrichedBySymbol, { maxTailBars: effectiveBars + 10 }).seriesBySymbol
+      : null;
+  const quantSnapshotsByBar = new Map<number, Record<SymbolId, QuantSignalSnapshot>>();
+  if (sharedQuantSeries) {
+    for (let i = warmup; i < effectiveBars; i++) {
+      quantSnapshotsByBar.set(i, extractQuantSnapshotsAtBarPos(sharedQuantSeries, i));
+    }
+  }
 
   const summaries = activeStrategies.map((strategy) => {
     const effectiveFeeBps = feeBpsOverride ?? strategy.feeBps;
@@ -2795,9 +2931,11 @@ function executePortfolioWalkForward(
         limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
       const recordAttrThisBar =
         collectDiagnostics && (diagnosticScope === 'ALL' || inOos);
+      const quantAtBar = quantSnapshotsByBar.get(i);
       const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits, {
         recordAttributionLog: recordAttrThisBar,
         attributionResolvedSink: recordAttrThisBar ? allAttributionRecords : undefined,
+        quantSignalsBySymbol: quantAtBar,
       });
       portfolio = inOos
         ? {

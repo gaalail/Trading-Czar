@@ -163,6 +163,19 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       'Obs_ReturnImpactZ',
       'Obs_RangeImpactZ',
       'Obs_ImpactNormTier',
+      'RLE',
+      'RLE_Z',
+      'RLE_RankPct',
+      'RLE_Persistence',
+      'RLE_InfoRatio',
+      'LAA',
+      'CIS',
+      'VTP',
+      'PreQuantProb',
+      'PostQuantProb',
+      'QuantScoreDelta',
+      'QuantSizeScale',
+      'QuantAdmissionEffect',
       'Rationale',
     ];
     const fmt = (v: number | undefined, decimals = 3) =>
@@ -246,6 +259,19 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       fmt(t.obsReturnImpactZ, 3),
       fmt(t.obsRangeImpactZ, 3),
       t.obsImpactNormTier ?? '',
+      fmt(t.rleScore, 4),
+      fmt(t.rleZ, 3),
+      fmt(t.rleRankPct, 1),
+      fmt(t.rlePersistence, 3),
+      fmt(t.rleInfoRatio, 3),
+      fmt(t.laaScore, 3),
+      fmt(t.cisScore, 3),
+      fmt(t.vtpScore, 3),
+      fmtPct(t.preQuantBuyProb, 1),
+      fmtPct(t.postQuantBuyProb, 1),
+      fmt(t.quantScoreDelta, 3),
+      fmt(t.quantSizeScale, 3),
+      t.quantAdmissionEffect ?? '',
       `"${t.reason.replace(/"/g, '""')}"`,
     ]);
     return [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -307,6 +333,19 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       'Obs_ReturnImpactZ',
       'Obs_SectorBench',
       'Obs_SectorRes4_bps',
+      'RLE',
+      'RLE_Z',
+      'RLE_RankPct',
+      'RLE_Persistence',
+      'RLE_InfoRatio',
+      'LAA',
+      'CIS',
+      'VTP',
+      'PreQuantProb',
+      'PostQuantProb',
+      'QuantScoreDelta',
+      'QuantSizeScale',
+      'QuantAdmissionEffect',
       'EntryPrice',
       'StopLossPct',
       'TakeProfitPct',
@@ -360,6 +399,19 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       fmt(r.obsReturnImpactZ, 3),
       r.obsSectorBench ?? '',
       fmt(r.obsSectorRes4Bps, 2),
+      fmt(r.rleRaw, 4),
+      fmt(r.rleZ, 3),
+      fmt(r.rleRankPct, 1),
+      fmt(r.rlePersistence, 3),
+      fmt(r.rleInfoRatio, 3),
+      fmt(r.laaScore, 3),
+      fmt(r.cisScore, 3),
+      fmt(r.vtpScore, 3),
+      fmtPct(r.preQuantBuyProb, 1),
+      fmtPct(r.postQuantBuyProb, 1),
+      fmt(r.quantScoreDelta, 3),
+      fmt(r.quantSizeScale, 3),
+      r.quantAdmissionEffect ?? '',
       r.entryPrice.toFixed(4),
       fmtPct(r.stopLossPct, 2),
       fmtPct(r.takeProfitPct, 2),
@@ -565,6 +617,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                 <th scope="col" className="py-2.5 px-4 text-right">Fee</th>
                 <th scope="col" className="py-2.5 px-4 text-right">Impact (IEX Proxy)</th>
                 <th scope="col" className="py-2.5 px-4 text-right">Czar Factor</th>
+                <th scope="col" className="py-2.5 px-4 text-right">RLE / LAA / VTP</th>
                 <th scope="col" className="py-2.5 px-4 text-right">Realized P&amp;L</th>
                 <th scope="col" className="py-2.5 px-4">Decision Rationale</th>
               </tr>
@@ -650,6 +703,18 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                   >
                     {typeof t.czarFactor === 'number'
                       ? `${t.czarFactor >= 0 ? '+' : ''}${t.czarFactor.toFixed(2)}`
+                      : '—'}
+                  </td>
+                  <td
+                    className="py-2.5 px-4 text-right font-mono tabular-nums text-[11px] whitespace-nowrap text-slate-600 dark:text-slate-300"
+                    title={
+                      typeof t.rleScore === 'number'
+                        ? `RLE=${t.rleScore.toFixed(3)} (Z=${(t.rleZ ?? 0).toFixed(2)}, Pers=${(t.rlePersistence ?? 0).toFixed(2)}, IR=${(t.rleInfoRatio ?? 0).toFixed(2)}) · LAA=${(t.laaScore ?? 0).toFixed(2)} · CIS=${(t.cisScore ?? 0).toFixed(2)} · VTP=${(t.vtpScore ?? 0).toFixed(2)}${typeof t.quantScoreDelta === 'number' ? ` · ΔQuant=${t.quantScoreDelta >= 0 ? '+' : ''}${t.quantScoreDelta.toFixed(2)}` : ''}${t.quantAdmissionEffect ? ` (${t.quantAdmissionEffect})` : ''}`
+                        : undefined
+                    }
+                  >
+                    {typeof t.rleScore === 'number'
+                      ? `${t.rleScore >= 0 ? '+' : ''}${t.rleScore.toFixed(2)} / ${typeof t.laaScore === 'number' ? t.laaScore.toFixed(2) : '—'} / ${typeof t.vtpScore === 'number' ? t.vtpScore.toFixed(2) : '—'}`
                       : '—'}
                   </td>
                   <td

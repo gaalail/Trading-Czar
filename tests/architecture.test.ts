@@ -65,9 +65,16 @@ import {
   computeCrossSectionalResidualDispersion,
 } from '../src/engine/intelligence/observationalTelemetry';
 import {
+  computeInformationTheoryDiagnostics,
   computePermutationEntropy,
   evaluateConditionalMutualInformation,
 } from '../src/engine/intelligence/informationTheory';
+import {
+  computeCausalQuantSeriesForPanel,
+  computeCrossSectionalQuantSignals,
+  extractQuantSnapshotsAtBarPos,
+  summarizeLiveQuantOutcomes,
+} from '../src/engine/intelligence/quantSignals';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
 import {
   computeSpectralControlSummary,
@@ -4805,7 +4812,140 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(withDiag.diagnostics.spectralControl).not.toBeNull();
     expect(withDiag.diagnostics.informationTheory?.observationalOnly).toBe(true);
     expect(withDiag.diagnostics.informationTheory?.metrics.length).toBeGreaterThanOrEqual(4);
+  }, 15000);
+
+  it('computes strictly causal 2-factor orthogonalized RLE, LAA, CIS, VTP, stamps live attribution, and validates CMI metrics', () => {
+    const barsCount = 90;
+    const baseSpy = generateRawSeries('SPY', barsCount, 404).rawCandles;
+    const makeTechSeries = (
+      mode: 'steady-leader' | 'single-spike' | 'laggard' | 'low-atr-drift' | 'sector-etf'
+    ): Candle[] => {
+      let px = mode === 'low-atr-drift' ? 140 : 100;
+      return enrichMarketIntelligence(
+        baseSpy.map((b, idx) => {
+          const prevSpy = idx > 0 ? baseSpy[idx - 1].close : b.close;
+          const mktRet = prevSpy > 0 ? (b.close - prevSpy) / prevSpy : 0;
+          let idio = 0;
+          if (idx >= barsCount - 20) {
+            if (mode === 'steady-leader') {
+              idio = 0.0022;
+            } else if (mode === 'single-spike') {
+              idio = idx === barsCount - 2 ? 0.036 : -0.0012;
+            } else if (mode === 'laggard') {
+              idio = -0.0022;
+            } else if (mode === 'low-atr-drift') {
+              idio = 0.0005;
+            }
+          } else {
+            idio = ((idx % 5) - 2) * 0.0004;
+          }
+          const ret = (mode === 'sector-etf' ? 1.05 * mktRet : 1.15 * mktRet) + idio;
+          const nextPx = Math.max(10, px * (1 + ret));
+          const spread = mode === 'low-atr-drift' ? 0.0003 : 0.0025;
+          const raw: RawCandle = {
+            index: idx,
+            timestamp: b.timestamp,
+            barEpochMs: b.barEpochMs,
+            isRegularHours: true,
+            open: px,
+            high: Math.max(px, nextPx) * (1 + spread),
+            low: Math.min(px, nextPx) * (1 - spread),
+            close: nextPx,
+            volume: mode === 'single-spike' && idx === barsCount - 2 ? 450000 : 110000,
+            volumeSource: 'sim',
+          };
+          px = nextPx;
+          return raw;
+        })
+      );
+    };
+
+    const panel: Record<string, Candle[]> = {
+      SPY: enrichMarketIntelligence(baseSpy),
+      XLK: makeTechSeries('sector-etf'),
+      NVDA: makeTechSeries('steady-leader'),
+      AMD: makeTechSeries('single-spike'),
+      MU: makeTechSeries('laggard'),
+      INTC: makeTechSeries('low-atr-drift'),
+    };
+
+    const quantSummary = computeCrossSectionalQuantSignals(panel);
+    expect(quantSummary.universeCount).toBe(6);
+    expect(quantSummary.equityCount).toBe(4);
+    expect(quantSummary.horizonValidation.map((h) => h.horizonBars)).toEqual([1, 2, 4, 8]);
+
+    const nvda = quantSummary.symbols.NVDA;
+    const amd = quantSummary.symbols.AMD;
+    const mu = quantSummary.symbols.MU;
+    const intc = quantSummary.symbols.INTC;
+
+    // Steady 2-factor residual leader must achieve higher directional persistence & RLE than a single-candle spike
+    expect(nvda.rlePersistence).toBeGreaterThan(amd.rlePersistence);
+    expect(nvda.rleRaw).toBeGreaterThan(amd.rleRaw);
+    expect(nvda.rleRaw).toBeGreaterThan(mu.rleRaw);
+    expect(nvda.rleRankPct).toBeGreaterThan(mu.rleRankPct);
+    expect(nvda.rleInfoRatio).toBeGreaterThan(intc.rleInfoRatio * 0.5);
+
+    // Strict causality test: altering final bar must NOT alter any prior bar's quant snapshot
+    const { seriesBySymbol: baseSeries } = computeCausalQuantSeriesForPanel(panel);
+    const mutatedPanel: Record<string, Candle[]> = {
+      ...panel,
+      NVDA: enrichMarketIntelligence(
+        panel.NVDA.map((c, idx) =>
+          idx === panel.NVDA.length - 1
+            ? { ...stripCandleToRaw(c), close: c.close * 1.25, high: c.high * 1.25, volume: c.volume * 8 }
+            : stripCandleToRaw(c)
+        )
+      ),
+    };
+    const { seriesBySymbol: mutatedSeries } = computeCausalQuantSeriesForPanel(mutatedPanel);
+    const prevPos = panel.NVDA.length - 2;
+    expect(extractQuantSnapshotsAtBarPos(mutatedSeries, prevPos).NVDA).toEqual(
+      extractQuantSnapshotsAtBarPos(baseSeries, prevPos).NVDA
+    );
+
+    // Active desk integration stamps quant fields onto ModelDecision, AttributionRecord, and TradeFill
+    const deskSleeves = {
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, panel),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, panel),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, panel),
+    };
+    const stepped = stepDeskSleeves(deskSleeves, panel, STRATEGIES, true, DEFAULT_RISK_LIMITS, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+      quantSignalsBySymbol: quantSummary.symbols,
+    });
+    const nvdaDec = stepped.decisionsByStrategy['neural-perceptron'].NVDA;
+    expect(nvdaDec.quantSignal).toBeDefined();
+    expect(nvdaDec.preQuantBuyProb).toBeDefined();
+    expect(nvdaDec.postQuantBuyProb).toBeDefined();
+    expect(nvdaDec.quantScoreDelta).toBeDefined();
+    expect(nvdaDec.quantSizeScale).toBeDefined();
+
+    // Scanner surfaces live quant telemetry
+    const scanned = rankMarketOpportunities(
+      panel,
+      stepped.decisionsByStrategy['neural-perceptron'],
+      quantSummary.symbols
+    );
+    expect(scanned.find((r) => r.symbol === 'NVDA')?.rleRaw).toBeCloseTo(nvda.rleRaw, 5);
+
+    // Outcome attribution summarizes closed paper round-trips & resolved attribution records cleanly
+    const activeSleeve = stepped.sleeves['neural-perceptron'];
+    const outcomes = summarizeLiveQuantOutcomes(activeSleeve.trades, activeSleeve.attributionLog ?? []);
+    expect(outcomes.length).toBeGreaterThanOrEqual(4);
+
+    // Information Theory diagnostics expose incremental RLE and LAA/VTP CMI checks
+    const info = computeInformationTheoryDiagnostics({
+      marketBySymbol: panel,
+      attributionRecords: activeSleeve.attributionLog ?? [],
+      maxBarsPerSymbol: 90,
+    });
+    expect(info).not.toBeNull();
+    expect(info!.metrics.some((m) => m.id === 'cmi-rle-r4-given-x-cf2')).toBe(true);
+    expect(info!.metrics.some((m) => m.id === 'cmi-laa-vtp-r4-given-x')).toBe(true);
   });
 });
+
 
 

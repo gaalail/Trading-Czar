@@ -59,6 +59,7 @@ import {
 } from './engine/intelligence/allocator';
 import { enrichMarketIntelligence } from './engine/intelligence/indicators';
 import { computeInformationTheoryDiagnostics } from './engine/intelligence/informationTheory';
+import { computeCrossSectionalQuantSignals } from './engine/intelligence/quantSignals';
 import { rankMarketOpportunities } from './engine/intelligence/scanner';
 import { computeSpectralControlSummary } from './engine/intelligence/spectral';
 import { evaluateUniverseEligibility } from './engine/intelligence/universe';
@@ -88,6 +89,7 @@ import type {
   ExperimentRecord,
   InformationTheoryDiagnostics,
   LiveDeskServerState,
+  LiveQuantControlSummary,
   MacroRegimeContext,
   ModelDecision,
   PortfolioBacktestSummary,
@@ -251,10 +253,12 @@ export function App() {
     researchEligibility: UniverseEligibilitySummary | null;
     spectralControl: SpectralControlSummary | null;
     informationTheory: InformationTheoryDiagnostics | null;
+    liveQuant: LiveQuantControlSummary | null;
   }>({
     researchEligibility: null,
     spectralControl: null,
     informationTheory: null,
+    liveQuant: null,
   });
   const [volumeFeedMode, setVolumeFeedMode] =
     useState<LiveDeskServerState['volumeFeedMode']>('alpaca-iex');
@@ -401,7 +405,8 @@ export function App() {
     if (
       data.researchEligibility !== undefined ||
       data.spectralControl !== undefined ||
-      data.informationTheory !== undefined
+      data.informationTheory !== undefined ||
+      data.liveQuant !== undefined
     ) {
       setLiveResearchState((prev) => ({
         researchEligibility:
@@ -412,6 +417,7 @@ export function App() {
           data.spectralControl !== undefined ? data.spectralControl : prev.spectralControl,
         informationTheory:
           data.informationTheory !== undefined ? data.informationTheory : prev.informationTheory,
+        liveQuant: data.liveQuant !== undefined ? data.liveQuant : prev.liveQuant,
       }));
     }
     if (data.volumeFeedMode) {
@@ -721,13 +727,16 @@ export function App() {
       const nextSleeves = { ...prev.sleeves };
       const nextDecisions = { ...prev.decisionsByStrategy };
       const symbols = Object.keys(prev.candlesBySymbol);
+      const panelQuant = computeCrossSectionalQuantSignals(prev.candlesBySymbol).symbols;
       for (const strat of STRATEGY_LIST) {
         const closed = flattenPortfolioPositions(
           prev.sleeves[strat.id],
           prev.candlesBySymbol,
           strategyConfigs[strat.id],
           riskLimits,
-          'Manual emergency flatten executed across desk sleeve.'
+          'Manual emergency flatten executed across desk sleeve.',
+          undefined,
+          panelQuant
         );
         nextSleeves[strat.id] = markToMarketAndRecord(closed, prev.candlesBySymbol, activeSymbol);
         const eq = computeTotalEquity(nextSleeves[strat.id], prev.candlesBySymbol);
@@ -755,6 +764,7 @@ export function App() {
               flattenBeforeClose: riskLimits.flattenBeforeClose,
               enforceMarketHours: riskLimits.enforceMarketHours,
               assumedEquity: eq,
+              quantSignal: panelQuant[symbol],
             }
           );
         }
@@ -851,6 +861,7 @@ export function App() {
           const nextSeeds = { ...prev.seedsBySymbol, [symbol]: nextSeed };
           const nextSleeves = { ...prev.sleeves };
           const nextDecisions = { ...prev.decisionsByStrategy };
+          const panelQuant = computeCrossSectionalQuantSignals(nextCandles).symbols;
 
           for (const strat of STRATEGY_LIST) {
             const pf = prev.sleeves[strat.id];
@@ -891,6 +902,7 @@ export function App() {
                   flattenBeforeClose: riskLimits.flattenBeforeClose,
                   enforceMarketHours: riskLimits.enforceMarketHours,
                   assumedEquity: eq,
+                  quantSignal: panelQuant[symbol],
                 }
               ),
             };
@@ -1011,6 +1023,7 @@ export function App() {
       const candles = prev.candlesBySymbol[targetSymbol];
       if (!candles || candles.length === 0) return prev;
       const sleeve = prev.sleeves[activeStrategyId];
+      const quantSignal = computeCrossSectionalQuantSignals(prev.candlesBySymbol).symbols[targetSymbol];
       const nextPortfolio = executeOrder(
         sleeve,
         targetSymbol,
@@ -1022,7 +1035,7 @@ export function App() {
         null,
         `Manual ${side.toLowerCase()} order executed on ${currentStrategyConfig.name} sleeve.`,
         riskLimits,
-        { forceExit: side === 'SELL' }
+        { forceExit: side === 'SELL', quantSignal }
       );
       const marked = markToMarketAndRecord(nextPortfolio, prev.candlesBySymbol, activeSymbol);
       const pos = marked.positions[targetSymbol];
@@ -1045,6 +1058,7 @@ export function App() {
           flattenBeforeClose: riskLimits.flattenBeforeClose,
           enforceMarketHours: riskLimits.enforceMarketHours,
           assumedEquity: eq,
+          quantSignal,
         }
       );
       return {
@@ -1090,6 +1104,7 @@ export function App() {
       | 'useMetaLabeling'
       | 'useEvKellyGate'
       | 'useCzarFactor'
+      | 'useLiveQuantSignals'
   ) => {
     const allOn = Object.values(strategyConfigs).every((c) => c[key] !== false);
     const nextVal = !allOn;
@@ -1369,6 +1384,30 @@ export function App() {
     totalEquity,
   ]);
 
+  const simLiveQuant = useMemo<LiveQuantControlSummary | null>(() => {
+    if (feedMode === 'alpaca') return null;
+    const panel: Record<SymbolId, Candle[]> = {
+      ...(simResearchMarket ?? {}),
+      ...workspace.candlesBySymbol,
+    };
+    const trades = STRATEGY_LIST.flatMap((s) => workspace.sleeves[s.id]?.trades ?? []);
+    const attributionRecords = STRATEGY_LIST.flatMap(
+      (s) => workspace.sleeves[s.id]?.attributionLog ?? []
+    );
+    return computeCrossSectionalQuantSignals(panel, {
+      roundTripCostBps: (strategyConfigs[activeStrategyId]?.feeBps ?? 1) * 2 + 2,
+      trades,
+      attributionRecords,
+    });
+  }, [
+    feedMode,
+    simResearchMarket,
+    workspace.candlesBySymbol,
+    workspace.sleeves,
+    strategyConfigs,
+    activeStrategyId,
+  ]);
+
   const activeSpectralSummary =
     feedMode === 'alpaca'
       ? (liveResearchState.spectralControl ?? workspace.metaAllocator.spectralSummary ?? null)
@@ -1381,6 +1420,8 @@ export function App() {
     feedMode === 'alpaca'
       ? liveResearchState.informationTheory
       : (simResearchBundle?.informationTheory ?? null);
+  const activeLiveQuant =
+    feedMode === 'alpaca' ? liveResearchState.liveQuant : simLiveQuant;
 
   const handleSnapshotActiveSleeve = () => {
     const cfg = currentStrategyConfig;
@@ -1546,9 +1587,10 @@ export function App() {
     () =>
       rankMarketOpportunities(
         workspace.candlesBySymbol,
-        workspace.decisionsByStrategy[activeStrategyId]
+        workspace.decisionsByStrategy[activeStrategyId],
+        activeLiveQuant?.symbols
       ),
-    [workspace.candlesBySymbol, workspace.decisionsByStrategy, activeStrategyId]
+    [workspace.candlesBySymbol, workspace.decisionsByStrategy, activeStrategyId, activeLiveQuant]
   );
 
   const investedValue = totalEquity - activePortfolio.cash;
@@ -2599,6 +2641,65 @@ export function App() {
                         </div>
                       )}
 
+                      {(() => {
+                        const q =
+                          displayedDecision.quantSignal ??
+                          activeLiveQuant?.symbols?.[displayedSymbol];
+                        if (!q) return null;
+                        const preProb = displayedDecision.preQuantBuyProb;
+                        const postProb = displayedDecision.postQuantBuyProb;
+                        const deltaScore = displayedDecision.quantScoreDelta ?? q.quantScoreDelta;
+                        const sizeMult = displayedDecision.quantSizeScale ?? q.quantSizeScale;
+                        return (
+                          <div className="px-2.5 py-2 rounded desk-surface-muted border border-slate-200/70 dark:border-slate-800/80 space-y-1.5 text-[11px] font-mono tabular-nums">
+                            <div className="flex items-center justify-between">
+                              <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
+                                Live Cross-Sectional Quant
+                              </span>
+                              <span
+                                className={
+                                  q.rleRaw >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                    : 'text-rose-600 dark:text-rose-400 font-semibold'
+                                }
+                              >
+                                RLE {q.rleRaw >= 0 ? '+' : ''}
+                                {q.rleRaw.toFixed(3)} · P{Math.round(q.rleRankPct)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-slate-600 dark:text-slate-300">
+                              <span>
+                                Pers {q.rlePersistence.toFixed(2)} · IR {q.rleInfoRatio.toFixed(2)}
+                              </span>
+                              <span className="text-right">
+                                LAA {q.laaScore >= 0 ? '+' : ''}
+                                {q.laaScore.toFixed(2)}
+                              </span>
+                              <span>
+                                CIS {q.cisScore >= 0 ? '+' : ''}
+                                {q.cisScore.toFixed(2)}
+                              </span>
+                              <span className="text-right">
+                                VTP {q.vtpScore >= 0 ? '+' : ''}
+                                {q.vtpScore.toFixed(2)}
+                                {q.isSqueezeRelease ? ' REL' : ''}
+                              </span>
+                            </div>
+                            {typeof preProb === 'number' && typeof postProb === 'number' && (
+                              <div className="pt-1 border-t border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between text-slate-500 dark:text-slate-400">
+                                <span>
+                                  Prob {(preProb * 100).toFixed(0)}% → {(postProb * 100).toFixed(0)}%
+                                </span>
+                                <span>
+                                  Δ{deltaScore >= 0 ? '+' : ''}
+                                  {deltaScore.toFixed(2)} · {sizeMult.toFixed(2)}×
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                         {displayedDecision.rationale}
                       </p>
@@ -2833,6 +2934,332 @@ export function App() {
                 </Surface>
               </section>
 
+              {activeLiveQuant && (
+                <Surface as="section">
+                  <SurfaceHeader className="py-3.5">
+                    <div>
+                      <SurfaceTitle>
+                        Live Cross-Sectional Quant Telemetry &amp; Paper Diagnostics
+                      </SurfaceTitle>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                        {activeLiveQuant.equityCount} equities ({activeLiveQuant.universeCount} total) ·
+                        Mean RLE {activeLiveQuant.meanRle >= 0 ? '+' : ''}
+                        {activeLiveQuant.meanRle.toFixed(3)} · Mean Pers{' '}
+                        {activeLiveQuant.meanPersistence.toFixed(2)} ·{' '}
+                        {activeLiveQuant.squeezeReleaseCount} VTP squeeze releases
+                      </p>
+                    </div>
+                    <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {currentStrategyConfig.useLiveQuantSignals !== false
+                        ? 'Live Admission & Sizing Active'
+                        : 'Observational Only'}
+                    </div>
+                  </SurfaceHeader>
+
+                  <div className="border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                    <div>
+                      <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Top 2-Factor RLE Leaders
+                        </h3>
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          SPY + Sector Orthogonalized
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Ticker</th>
+                              <th scope="col" className="py-2 px-3 text-right">RLE</th>
+                              <th scope="col" className="py-2 px-3 text-right">Pers P</th>
+                              <th scope="col" className="py-2 px-3 text-right">Res IR</th>
+                              <th scope="col" className="py-2 px-3 text-right">LAA</th>
+                              <th scope="col" className="py-2 px-3 text-right">VTP</th>
+                              <th scope="col" className="py-2 px-4 text-right">Rank</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                            {activeLiveQuant.topLeaders.map((q) => (
+                              <tr
+                                key={`lead-${q.symbol}`}
+                                className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                              >
+                                <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (workspace.candlesBySymbol[q.symbol]) {
+                                        setInspectedTicker(null);
+                                        setActiveSymbol(q.symbol);
+                                      }
+                                    }}
+                                    className="hover:underline cursor-pointer rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
+                                  >
+                                    {q.symbol}
+                                  </button>
+                                  <span className="ml-1.5 font-sans text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                    {q.rleSectorSource}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {q.rleRaw >= 0 ? '+' : ''}
+                                  {q.rleRaw.toFixed(3)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {q.rlePersistence.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-600 dark:text-slate-400">
+                                  {q.rleInfoRatio.toFixed(2)}
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right ${
+                                    q.laaScore >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {q.laaScore >= 0 ? '+' : ''}
+                                  {q.laaScore.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {q.vtpScore >= 0 ? '+' : ''}
+                                  {q.vtpScore.toFixed(2)}
+                                  {q.isSqueezeRelease ? '*' : ''}
+                                </td>
+                                <td className="py-2 px-4 text-right text-slate-500 dark:text-slate-400">
+                                  P{Math.round(q.rleRankPct)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Weakest / Absorbed Laggards
+                        </h3>
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          Penalized on BUY Admission
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Ticker</th>
+                              <th scope="col" className="py-2 px-3 text-right">RLE</th>
+                              <th scope="col" className="py-2 px-3 text-right">Pers P</th>
+                              <th scope="col" className="py-2 px-3 text-right">LAA</th>
+                              <th scope="col" className="py-2 px-3 text-right">CIS</th>
+                              <th scope="col" className="py-2 px-3 text-right">VTP</th>
+                              <th scope="col" className="py-2 px-4 text-right">Scale</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                            {activeLiveQuant.weakestLaggards.map((q) => (
+                              <tr
+                                key={`lag-${q.symbol}`}
+                                className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                              >
+                                <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (workspace.candlesBySymbol[q.symbol]) {
+                                        setInspectedTicker(null);
+                                        setActiveSymbol(q.symbol);
+                                      }
+                                    }}
+                                    className="hover:underline cursor-pointer rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
+                                  >
+                                    {q.symbol}
+                                  </button>
+                                  <span className="ml-1.5 font-sans text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                    {q.rleSectorSource}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-right font-semibold text-rose-600 dark:text-rose-400">
+                                  {q.rleRaw >= 0 ? '+' : ''}
+                                  {q.rleRaw.toFixed(3)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {q.rlePersistence.toFixed(2)}
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right ${
+                                    q.laaScore >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {q.laaScore >= 0 ? '+' : ''}
+                                  {q.laaScore.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-600 dark:text-slate-400">
+                                  {q.cisScore >= 0 ? '+' : ''}
+                                  {q.cisScore.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {q.vtpScore >= 0 ? '+' : ''}
+                                  {q.vtpScore.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-4 text-right text-slate-500 dark:text-slate-400">
+                                  {q.quantSizeScale.toFixed(2)}×
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-200/80 dark:border-slate-800/80">
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Same-Session Forward Horizon Validation (Purged Intraday Horizons)
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Live Rank IC &amp; Top vs. Bottom RLE Quintile Net Spread
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Horizon</th>
+                            <th scope="col" className="py-2 px-4 text-right">Obs (N)</th>
+                            <th scope="col" className="py-2 px-4 text-right">IC (RLE)</th>
+                            <th scope="col" className="py-2 px-4 text-right">IC (LAA)</th>
+                            <th scope="col" className="py-2 px-4 text-right">IC (CIS)</th>
+                            <th scope="col" className="py-2 px-4 text-right">IC (VTP)</th>
+                            <th scope="col" className="py-2 px-4 text-right">Q5 − Q1 Net</th>
+                            <th scope="col" className="py-2 px-4 text-right">Leader Hit %</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {activeLiveQuant.horizonValidation.map((h) => (
+                            <tr key={`hz-${h.horizonBars}`}>
+                              <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                                +{h.horizonBars} {h.horizonBars === 1 ? 'Bar' : 'Bars'}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                                {h.sampleObservations.toLocaleString()}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-semibold ${
+                                  (h.icRle ?? 0) >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {h.icRle !== null ? `${h.icRle >= 0 ? '+' : ''}${h.icRle.toFixed(3)}` : '—'}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                                {h.icLaa !== null ? `${h.icLaa >= 0 ? '+' : ''}${h.icLaa.toFixed(3)}` : '—'}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                                {h.icCis !== null ? `${h.icCis >= 0 ? '+' : ''}${h.icCis.toFixed(3)}` : '—'}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                                {h.icVtp !== null ? `${h.icVtp >= 0 ? '+' : ''}${h.icVtp.toFixed(3)}` : '—'}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-semibold ${
+                                  (h.rleQ5MinusQ1Bps ?? 0) >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {h.rleQ5MinusQ1Bps !== null
+                                  ? `${h.rleQ5MinusQ1Bps >= 0 ? '+' : ''}${h.rleQ5MinusQ1Bps.toFixed(1)} bps`
+                                  : '—'}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                                {h.rleLeaderHitRatePct !== null ? `${h.rleLeaderHitRatePct.toFixed(1)}%` : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-200/80 dark:border-slate-800/80">
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Live Paper Trade &amp; Attribution Outcome Diagnostics (Why &amp; How)
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Realized Round-Trips &amp; Resolved Candidates by Quant Regime
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Quant Signal Bucket</th>
+                            <th scope="col" className="py-2 px-4">Diagnostic Cause</th>
+                            <th scope="col" className="py-2 px-4 text-right">N</th>
+                            <th scope="col" className="py-2 px-4 text-right">Win Rate</th>
+                            <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                            <th scope="col" className="py-2 px-4 text-right">Net P&amp;L</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                          {activeLiveQuant.liveOutcomeAttribution.map((bucket) => (
+                            <tr key={bucket.id}>
+                              <td className="py-2 px-4 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                {bucket.label}
+                              </td>
+                              <td className="py-2 px-4 text-slate-600 dark:text-slate-300">
+                                {bucket.diagnosticNote}
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {bucket.tradeCount}
+                              </td>
+                              <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {bucket.winRatePct !== null ? `${bucket.winRatePct.toFixed(1)}%` : '—'}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-mono tabular-nums ${
+                                  bucket.avgNetPnlPct === null
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : bucket.avgNetPnlPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {bucket.avgNetPnlPct !== null
+                                  ? `${bucket.avgNetPnlPct >= 0 ? '+' : ''}${bucket.avgNetPnlPct.toFixed(3)}%`
+                                  : '—'}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-mono tabular-nums font-medium ${
+                                  bucket.totalNetPnl === null
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : bucket.totalNetPnl >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {bucket.totalNetPnl !== null
+                                  ? `${bucket.totalNetPnl >= 0 ? '+' : ''}$${bucket.totalNetPnl.toFixed(2)}`
+                                  : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </Surface>
+              )}
+
               <Surface as="section">
                 <SurfaceHeader className="py-3.5">
                   <div>
@@ -2870,6 +3297,10 @@ export function App() {
                         <th scope="col" className="py-2.5 px-4 text-right">BB Z-Score</th>
                         <th scope="col" className="py-2.5 px-4 text-right">Vol Z</th>
                         <th scope="col" className="py-2.5 px-4 text-right">ATR %</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">RLE</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">LAA</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">VTP</th>
+                        <th scope="col" className="py-2.5 px-4 text-right">CIS</th>
                         <th scope="col" className="py-2.5 px-4">Signal</th>
                         <th scope="col" className="py-2.5 px-4 text-right">Setup Score</th>
                       </tr>
@@ -2917,6 +3348,42 @@ export function App() {
                               </td>
                               <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                                 {row.atrPct.toFixed(2)}%
+                              </td>
+                              <td
+                                className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium ${
+                                  typeof row.rleRaw !== 'number'
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : row.rleRaw >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {typeof row.rleRaw === 'number'
+                                  ? `${row.rleRaw >= 0 ? '+' : ''}${row.rleRaw.toFixed(2)}`
+                                  : '—'}
+                              </td>
+                              <td
+                                className={`py-2.5 px-4 text-right font-mono tabular-nums ${
+                                  typeof row.laaScore !== 'number'
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : row.laaScore >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {typeof row.laaScore === 'number'
+                                  ? `${row.laaScore >= 0 ? '+' : ''}${row.laaScore.toFixed(2)}`
+                                  : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {typeof row.vtpScore === 'number'
+                                  ? `${row.vtpScore >= 0 ? '+' : ''}${row.vtpScore.toFixed(2)}`
+                                  : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {typeof row.cisScore === 'number'
+                                  ? `${row.cisScore >= 0 ? '+' : ''}${row.cisScore.toFixed(2)}`
+                                  : '—'}
                               </td>
                               <td
                                 className={`py-2.5 px-4 font-mono font-semibold tabular-nums whitespace-nowrap ${

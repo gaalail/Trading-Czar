@@ -53,6 +53,7 @@ interface BacktestMatrixViewProps {
       | 'useMetaLabeling'
       | 'useEvKellyGate'
       | 'useCzarFactor'
+      | 'useLiveQuantSignals'
   ) => void;
   onSelectStrategyAndSymbol: (strategyId: StrategyId, symbol: BacktestRow['symbol']) => void;
   onSaveExperiment: (row: BacktestRow) => void;
@@ -299,6 +300,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       'ObsRangeImpactZ',
       'ObsSectorBench',
       'ObsSectorRes4Bps',
+      'RLE',
+      'RLE_Z',
+      'RLE_RankPct',
+      'RLE_Persistence',
+      'RLE_InfoRatio',
+      'LAA',
+      'CIS',
+      'VTP',
+      'PreQuantProb',
+      'PostQuantProb',
+      'QuantScoreDelta',
+      'QuantSizeScale',
+      'QuantAdmissionEffect',
       'ExitReason',
       'BarsHeld',
       'VirtualNetPnlPct',
@@ -340,6 +354,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         fmt(r.obsRangeImpactZ, 3),
         r.obsSectorBench ?? '',
         fmt(r.obsSectorRes4Bps, 2),
+        fmt(r.rleRaw, 4),
+        fmt(r.rleZ, 3),
+        fmt(r.rleRankPct, 1),
+        fmt(r.rlePersistence, 3),
+        fmt(r.rleInfoRatio, 3),
+        fmt(r.laaScore, 3),
+        fmt(r.cisScore, 3),
+        fmt(r.vtpScore, 3),
+        fmt(r.preQuantBuyProb, 4),
+        fmt(r.postQuantBuyProb, 4),
+        fmt(r.quantScoreDelta, 3),
+        fmt(r.quantSizeScale, 3),
+        r.quantAdmissionEffect ?? '',
         r.exitReason ?? '',
         r.barsHeld,
         fmt(r.virtualNetPnlPct, 3),
@@ -546,6 +573,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 { key: 'useMetaLabeling', label: 'Meta-Label' },
                 { key: 'useEvKellyGate', label: 'EV/Kelly' },
                 { key: 'useCzarFactor', label: 'Czar 2.1' },
+                { key: 'useLiveQuantSignals', label: 'Live Quant RLE/LAA/VTP' },
               ] as const
             ).map((item) => {
               const allOn = Object.values(strategyConfigs).every((c) => c[item.key] !== false);

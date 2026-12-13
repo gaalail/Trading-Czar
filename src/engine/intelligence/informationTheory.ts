@@ -1,4 +1,5 @@
 import { resolveSymbolProfile } from '../data/marketData';
+import { computeCausalQuantSeriesForPanel } from './quantSignals';
 import type {
   Candle,
   ConditionalInformationMetric,
@@ -321,11 +322,33 @@ export function computeInformationTheoryDiagnostics(params: {
   const czarZBins1: number[] = [];
   const ret1BinsAll: number[] = [];
 
+  const xPlusCzar4Bins: number[] = [];
+  const rle4Bins: number[] = [];
+  const rleRet4Bins: number[] = [];
+  const laaVtpX4Bins: number[] = [];
+  const laaVtp4Bins: number[] = [];
+
+  // Precompute causal RLE / LAA / VTP series across the panel for incremental CMI tests
+  const quantPanel =
+    symbols.length >= 2
+      ? computeCausalQuantSeriesForPanel(marketBySymbol, { maxTailBars: maxBarsPerSymbol })
+      : null;
+
   for (const sym of symbols) {
     const rawArr = marketBySymbol[sym] ?? [];
     const sliced = rawArr.filter((b) => b && b.index >= scopeStartIndex && b.close > 0);
     const bars = sliced.length > maxBarsPerSymbol ? sliced.slice(-maxBarsPerSymbol) : sliced;
     if (bars.length < 16) continue;
+
+    const quantByTs = new Map<string, { rleRaw: number; laaRaw: number; vtpScore: number; eligible: boolean }>();
+    for (const q of quantPanel?.seriesBySymbol[sym] ?? []) {
+      quantByTs.set(q.timestamp, {
+        rleRaw: q.rleRaw,
+        laaRaw: q.laaRaw,
+        vtpScore: q.vtpScore,
+        eligible: q.quantEligible,
+      });
+    }
 
     const lastBar = bars[bars.length - 1];
     if (lastBar?.timestamp && (latestTs === '--' || lastBar.timestamp > latestTs)) {
@@ -419,6 +442,19 @@ export function computeInformationTheoryDiagnostics(params: {
           czarPlusDtBinsAll.push(zPlusDtState);
           mae4BinsAll.push(maeBin);
           ret4BinsAll.push(ret4Bin);
+
+          const qp = quantByTs.get(b.timestamp);
+          if (qp && qp.eligible) {
+            const xCzar = xState * 4 + zState;
+            const rleBin = qp.rleRaw <= -0.15 ? 0 : qp.rleRaw >= 0.15 ? 2 : 1;
+            const laaBin = qp.laaRaw >= 0 ? 1 : 0;
+            const vtpBin = Math.abs(qp.vtpScore) >= 0.5 ? (qp.vtpScore > 0 ? 2 : 0) : 1;
+            xPlusCzar4Bins.push(xCzar);
+            rle4Bins.push(rleBin);
+            rleRet4Bins.push(ret4Bin);
+            laaVtpX4Bins.push(xState);
+            laaVtp4Bins.push(laaBin * 3 + vtpBin);
+          }
         }
       }
     }
@@ -483,6 +519,30 @@ export function computeInformationTheoryDiagnostics(params: {
       targetBins: ret1BinsAll,
       seed: 404,
     }),
+    ...(rle4Bins.length >= 24
+      ? [
+          evaluateConditionalMutualInformation({
+            id: 'cmi-rle-r4-given-x-cf2',
+            label: 'Incremental I(RLE ; R_t+4 | X, CF2)',
+            targetLabel: 'R_{t+4} (ATR bins)',
+            conditioningLabel: 'Baseline X + CF2',
+            xBins: xPlusCzar4Bins,
+            zBins: rle4Bins,
+            targetBins: rleRet4Bins,
+            seed: 454,
+          }),
+          evaluateConditionalMutualInformation({
+            id: 'cmi-laa-vtp-r4-given-x',
+            label: 'Incremental I(LAA, VTP ; R_t+4 | X)',
+            targetLabel: 'R_{t+4} (ATR bins)',
+            conditioningLabel: 'Baseline X (EMA/Z)',
+            xBins: laaVtpX4Bins,
+            zBins: laaVtp4Bins,
+            targetBins: rleRet4Bins,
+            seed: 474,
+          }),
+        ]
+      : []),
   ];
 
   // Optional Meta-Labeler error incremental MI over resolved attribution records

@@ -10,6 +10,8 @@ import type {
   FeatureContribution,
   MetaLabelWeights,
   ModelDecision,
+  QuantAdmissionEffect,
+  QuantSignalSnapshot,
   SignalAction,
   StrategyConfig,
   StrategyId,
@@ -100,10 +102,10 @@ export function getDefaultMetaWeightsForStrategy(strategyId?: StrategyId): MetaL
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.8.1',
+    version: '1.9.0',
     name: 'Momentum Perceptron',
     summary:
-      'Online regularized logistic scorer with Czar Factor 2.1 breakout/stall & pullback filter, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
+      'Online regularized logistic scorer with Czar Factor 2.1, live cross-sectional RLE/LAA/CIS/VTP leadership overlay, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
     stopLossPct: 0.016,
@@ -119,16 +121,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useMetaLabeling: true,
     useEvKellyGate: true,
     useCzarFactor: true,
+    useLiveQuantSignals: true,
     metaThreshold: 0.54,
     maxHoldingBars: 16,
     czarIntegrationMode: 'active',
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.8.1',
+    version: '1.9.0',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip & plastic-fracture protection, dynamic ER×RVOL exits, and EV/Kelly sizing.',
+      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip protection, live RLE/LAA/CIS/VTP quality overlay, dynamic ER×RVOL exits, and EV/Kelly sizing.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
@@ -144,16 +147,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useMetaLabeling: true,
     useEvKellyGate: true,
     useCzarFactor: true,
+    useLiveQuantSignals: true,
     metaThreshold: 0.54,
     maxHoldingBars: 14,
     czarIntegrationMode: 'active',
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.8.1',
+    version: '1.9.0',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 elastic/plastic regime routing, ER×ATR chop guard, ATR Chandelier trailing stops, dynamic ER×RVOL barrier, and EV/Kelly gating.',
+      'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 routing, live RLE/LAA/CIS/VTP cross-sectional leadership signals, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -169,6 +173,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useMetaLabeling: true,
     useEvKellyGate: true,
     useCzarFactor: true,
+    useLiveQuantSignals: true,
     metaThreshold: 0.54,
     maxHoldingBars: 18,
     czarIntegrationMode: 'active',
@@ -237,7 +242,8 @@ export function extractModelFeatures(
   candles: Candle[],
   breadth?: MarketBreadthSnapshot,
   primaryConfidence?: number,
-  metaPassProb?: number
+  metaPassProb?: number,
+  quantSignal?: QuantSignalSnapshot
 ): EntryFeatureSnapshot {
   const current = candles[candles.length - 1];
   const prev = candles[Math.max(0, candles.length - 2)];
@@ -299,6 +305,20 @@ export function extractModelFeatures(
     czarTailExcess: current.czarTailExcess,
     czarYield: current.czarYield,
     czarElasticState: current.czarElasticState,
+    ...(quantSignal
+      ? {
+          rleRaw: quantSignal.rleRaw,
+          rleZ: quantSignal.rleZ,
+          rleRankPct: quantSignal.rleRankPct,
+          rlePersistence: quantSignal.rlePersistence,
+          rleInfoRatio: quantSignal.rleInfoRatio,
+          laaScore: quantSignal.laaScore,
+          cisScore: quantSignal.cisScore,
+          vtpScore: quantSignal.vtpScore,
+          quantScoreDelta: quantSignal.quantScoreDelta,
+          quantSizeScale: quantSignal.quantSizeScale,
+        }
+      : {}),
   };
 }
 
@@ -649,6 +669,7 @@ export function evaluateModel(
     flattenBeforeClose?: boolean;
     enforceMarketHours?: boolean;
     assumedEquity?: number;
+    quantSignal?: QuantSignalSnapshot;
     calibration?: {
       winRate?: number;
       avgWinPct?: number;
@@ -1356,6 +1377,26 @@ export function evaluateModel(
     });
   }
 
+  // Apply live cross-sectional RLE / LAA / CIS / VTP overlay on entries when enabled
+  const quantSignal = metaContext?.quantSignal;
+  const quantGateAtPre = Math.max(
+    0.52,
+    Math.min(0.85, config.confidenceThreshold + entryThresholdShift)
+  );
+  const preQuantBuyProb = sigmoid(clampValue(rawScore, -4.5, 4.5) * 0.48);
+  let appliedQuantScoreDelta = 0;
+  let appliedQuantSizeScale: number | undefined;
+  if (config.useLiveQuantSignals !== false && quantSignal && !hasOpenPosition) {
+    appliedQuantScoreDelta = quantSignal.quantScoreDelta;
+    appliedQuantSizeScale = quantSignal.quantSizeScale;
+    rawScore += appliedQuantScoreDelta;
+    contributions.push({
+      label: 'Live RLE / LAA / VTP',
+      rawValue: `RLE ${quantSignal.rleRaw >= 0 ? '+' : ''}${quantSignal.rleRaw.toFixed(2)} (P=${(quantSignal.rlePersistence * 100).toFixed(0)}%) · LAA ${quantSignal.laaScore >= 0 ? '+' : ''}${quantSignal.laaScore.toFixed(2)} · VTP ${quantSignal.vtpScore >= 0 ? '+' : ''}${quantSignal.vtpScore.toFixed(2)}`,
+      contribution: appliedQuantScoreDelta,
+    });
+  }
+
   const effectiveEntryThreshold = Math.max(
     0.52,
     Math.min(0.85, config.confidenceThreshold + entryThresholdShift)
@@ -1363,6 +1404,18 @@ export function evaluateModel(
   // Temperature-calibrated sigmoid prevents stacked scores from faking 95%+ certainties
   const buyProb = sigmoid(clampValue(rawScore, -4.5, 4.5) * 0.48);
   const sellProb = 1 - buyProb;
+
+  const preQuantPassed = preQuantBuyProb >= quantGateAtPre;
+  const postQuantPassed = buyProb >= effectiveEntryThreshold;
+  const quantAdmissionEffect: QuantAdmissionEffect | undefined = quantSignal && !hasOpenPosition
+    ? !preQuantPassed && postQuantPassed
+      ? 'admitted-by-quant'
+      : preQuantPassed && !postQuantPassed
+        ? 'rejected-by-quant'
+        : preQuantPassed && postQuantPassed
+          ? 'pass-unchanged'
+          : 'fail-unchanged'
+    : undefined;
 
   const prePassedGate = preCzarBuyProb >= preCzarGate;
   const postPassedGate = buyProb >= effectiveEntryThreshold;
@@ -1650,6 +1703,16 @@ export function evaluateModel(
     netEvBps,
     czarAdvisory,
     czarAttribution,
+    ...(quantSignal
+      ? {
+          quantSignal,
+          preQuantBuyProb: Number(preQuantBuyProb.toFixed(4)),
+          postQuantBuyProb: Number(buyProb.toFixed(4)),
+          quantScoreDelta: appliedQuantScoreDelta,
+          quantSizeScale: appliedQuantSizeScale ?? 1,
+          quantAdmissionEffect,
+        }
+      : {}),
   };
 }
 
