@@ -1757,6 +1757,7 @@ export function stepAISignals(
     allocatorSizeScale?: number;
     macroExposureScale?: number;
     spectralSummary?: SpectralControlSummary | null;
+    resolveSpectralSummary?: () => SpectralControlSummary | null;
     quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>;
     deskExposures?: {
       totalInvestedRatio: number;
@@ -1778,7 +1779,9 @@ export function stepAISignals(
     options?.quantSignalsBySymbol !== undefined
       ? options.quantSignalsBySymbol
       : activeSymbols.length >= 2
-        ? computeCrossSectionalQuantSignals(marketBySymbol).symbols
+        ? computeCrossSectionalQuantSignals(marketBySymbol, {
+            skipHorizonValidation: true,
+          }).symbols
         : undefined;
 
   // Ensure new universe additions have initialized position slots AND causally refresh
@@ -1999,7 +2002,9 @@ export function stepAISignals(
         buyCandidates.length > 0 && limits.enableSpectralControl !== false
           ? options?.spectralSummary !== undefined
             ? options.spectralSummary
-            : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 })
+            : options?.resolveSpectralSummary
+              ? options.resolveSpectralSummary()
+              : computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 })
           : null;
 
       for (const item of buyCandidates) {
@@ -2100,6 +2105,7 @@ export function stepDeskSleeves(
   sleeves: Record<StrategyId, PortfolioState>;
   decisionsByStrategy: Record<StrategyId, Record<SymbolId, ModelDecision>>;
   metaAllocator: DeskMetaAllocatorState;
+  quantSignalsBySymbol?: Record<SymbolId, QuantSignalSnapshot>;
 } {
   const recomputeDeskExposures = (
     currentSleeves: Record<StrategyId, PortfolioState>
@@ -2146,7 +2152,9 @@ export function stepDeskSleeves(
     options?.quantSignalsBySymbol !== undefined
       ? options.quantSignalsBySymbol
       : Object.keys(marketBySymbol).length >= 2
-        ? computeCrossSectionalQuantSignals(marketBySymbol).symbols
+        ? computeCrossSectionalQuantSignals(marketBySymbol, {
+            skipHorizonValidation: true,
+          }).symbols
         : undefined;
 
   // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
@@ -2200,6 +2208,7 @@ export function stepDeskSleeves(
     sleeves: nextSleeves,
     decisionsByStrategy,
     metaAllocator: nextAllocator,
+    quantSignalsBySymbol: sharedQuantSignals,
   };
 }
 
@@ -2849,6 +2858,7 @@ function executePortfolioWalkForward(
       quantSnapshotsByBar.set(i, extractQuantSnapshotsAtBarPos(sharedQuantSeries, i));
     }
   }
+  const spectralSummaryByBar = new Map<number, SpectralControlSummary | null>();
 
   const summaries = activeStrategies.map((strategy) => {
     const effectiveFeeBps = feeBpsOverride ?? strategy.feeBps;
@@ -2936,6 +2946,14 @@ function executePortfolioWalkForward(
         recordAttributionLog: recordAttrThisBar,
         attributionResolvedSink: recordAttrThisBar ? allAttributionRecords : undefined,
         quantSignalsBySymbol: quantAtBar,
+        resolveSpectralSummary: () => {
+          if (spectralSummaryByBar.has(i)) {
+            return spectralSummaryByBar.get(i) ?? null;
+          }
+          const computed = computeSpectralControlSummary(prefixMarket, { lookbackBars: 120 });
+          spectralSummaryByBar.set(i, computed);
+          return computed;
+        },
       });
       portfolio = inOos
         ? {

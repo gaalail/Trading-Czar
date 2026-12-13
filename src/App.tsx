@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -249,6 +249,7 @@ export function App() {
     serverTimeEt: null,
     heartbeatAlert: null,
   });
+  const liveStateVersionRef = useRef<number | null>(null);
   const [macroContext, setMacroContext] = useState<MacroRegimeContext | null>(null);
   const [liveResearchState, setLiveResearchState] = useState<{
     researchEligibility: UniverseEligibilitySummary | null;
@@ -392,6 +393,9 @@ export function App() {
   );
 
   const applyServerLiveState = useCallback((data: LiveDeskServerState) => {
+    if (typeof data.stateVersion === 'number' && Number.isFinite(data.stateVersion)) {
+      liveStateVersionRef.current = data.stateVersion;
+    }
     setLiveServerMeta({
       active: data.active,
       lastPollAtIso: data.lastPollAtIso,
@@ -401,6 +405,9 @@ export function App() {
     });
     setIsRunning(Boolean(data.active));
     setAutoExecuteAI(Boolean(data.autoExecuteAI));
+    if (data.unchanged) {
+      return;
+    }
     if (data.macroContext !== undefined) {
       setMacroContext(data.macroContext);
     }
@@ -473,7 +480,7 @@ export function App() {
         }
         applyServerLiveState(payload);
         setAlpacaFeedError(payload.heartbeatAlert ?? null);
-        return Boolean(payload.candlesBySymbol && payload.sleeves);
+        return Boolean(payload.unchanged || (payload.candlesBySymbol && payload.sleeves));
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to sync durable live server.';
         setAlpacaFeedError(msg);
@@ -489,12 +496,17 @@ export function App() {
   const syncAlpacaLiveWorkspace = useCallback(
     async (resetSleeves: boolean, forceStep: boolean): Promise<boolean> => {
       if (resetSleeves) {
+        liveStateVersionRef.current = null;
         return callLiveEndpoint('/api/live/reset', 'POST');
       }
       if (forceStep) {
         return callLiveEndpoint('/api/live/step', 'POST');
       }
-      return callLiveEndpoint('/api/live/state', 'GET');
+      const query =
+        liveStateVersionRef.current !== null
+          ? `?sinceVersion=${liveStateVersionRef.current}`
+          : '';
+      return callLiveEndpoint(`/api/live/state${query}`, 'GET');
     },
     [callLiveEndpoint]
   );
@@ -683,10 +695,21 @@ export function App() {
       return () => window.clearInterval(timer);
     }
     if (!isRunning) return;
-    const timer = window.setInterval(() => {
-      advanceMarketBar();
-    }, speedMs);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let timer = 0;
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        advanceMarketBar();
+        scheduleNext();
+      }, Math.max(80, speedMs));
+    };
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [isRunning, feedMode, speedMs, advanceMarketBar, syncAlpacaLiveWorkspace]);
 
   const handleToggleStartPause = useCallback(() => {
@@ -729,7 +752,9 @@ export function App() {
       const nextSleeves = { ...prev.sleeves };
       const nextDecisions = { ...prev.decisionsByStrategy };
       const symbols = Object.keys(prev.candlesBySymbol);
-      const panelQuant = computeCrossSectionalQuantSignals(prev.candlesBySymbol).symbols;
+      const panelQuant = computeCrossSectionalQuantSignals(prev.candlesBySymbol, {
+        skipHorizonValidation: true,
+      }).symbols;
       for (const strat of STRATEGY_LIST) {
         const closed = flattenPortfolioPositions(
           prev.sleeves[strat.id],
@@ -783,6 +808,7 @@ export function App() {
     setInspectedTicker(null);
     setUniverseNotice(null);
     if (feedMode === 'simulated') {
+      liveStateVersionRef.current = null;
       void syncAlpacaLiveWorkspace(false, false).then((ok) => {
         if (ok) {
           setFeedMode('alpaca');
@@ -790,6 +816,7 @@ export function App() {
         }
       });
     } else {
+      liveStateVersionRef.current = null;
       setIsRunning(false);
       setFeedMode('simulated');
       setAlpacaFeedError(null);
@@ -863,7 +890,9 @@ export function App() {
           const nextSeeds = { ...prev.seedsBySymbol, [symbol]: nextSeed };
           const nextSleeves = { ...prev.sleeves };
           const nextDecisions = { ...prev.decisionsByStrategy };
-          const panelQuant = computeCrossSectionalQuantSignals(nextCandles).symbols;
+          const panelQuant = computeCrossSectionalQuantSignals(nextCandles, {
+            skipHorizonValidation: true,
+          }).symbols;
 
           for (const strat of STRATEGY_LIST) {
             const pf = prev.sleeves[strat.id];
@@ -1001,7 +1030,9 @@ export function App() {
         }
       }
 
-      const panelQuant = computeCrossSectionalQuantSignals(nextCandles).symbols;
+      const panelQuant = computeCrossSectionalQuantSignals(nextCandles, {
+        skipHorizonValidation: true,
+      }).symbols;
       setWorkspace((prev) => {
         const nextSleeves = { ...prev.sleeves };
         const nextDecisions = { ...prev.decisionsByStrategy };
@@ -1166,7 +1197,9 @@ export function App() {
       const candles = prev.candlesBySymbol[targetSymbol];
       if (!candles || candles.length === 0) return prev;
       const sleeve = prev.sleeves[activeStrategyId];
-      const quantSignal = computeCrossSectionalQuantSignals(prev.candlesBySymbol).symbols[targetSymbol];
+      const quantSignal = computeCrossSectionalQuantSignals(prev.candlesBySymbol, {
+        skipHorizonValidation: true,
+      }).symbols[targetSymbol];
       const nextPortfolio = executeOrder(
         sleeve,
         targetSymbol,
@@ -1489,38 +1522,42 @@ export function App() {
     [workspace.metaAllocator]
   );
 
-  const simResearchMarket = useMemo(() => {
+  const simBaseResearchMarket = useMemo(() => {
     if (feedMode === 'alpaca') return null;
     const panel: Record<SymbolId, Candle[]> = {};
     for (const sym of RESEARCH_UNIVERSE_IDS) {
-      if (workspace.candlesBySymbol[sym] && workspace.candlesBySymbol[sym].length > 0) {
-        panel[sym] = workspace.candlesBySymbol[sym];
-      } else {
-        const { rawCandles } = generateRawSeries(sym, 160, resetSalt);
-        panel[sym] = enrichMarketIntelligence(rawCandles);
-      }
+      const { rawCandles } = generateRawSeries(sym, 160, resetSalt);
+      panel[sym] = enrichMarketIntelligence(rawCandles);
     }
     return panel;
-  }, [feedMode, resetSalt, workspace.candlesBySymbol]);
+  }, [feedMode, resetSalt]);
 
   const simResearchBundle = useMemo(() => {
-    if (!simResearchMarket || (activeTab !== 'risk' && activeTab !== 'backtest')) {
+    if (!simBaseResearchMarket || (activeTab !== 'risk' && activeTab !== 'backtest')) {
       return null;
     }
-    const researchEligibility = evaluateUniverseEligibility(simResearchMarket);
-    const spectralControl = computeSpectralControlSummary(simResearchMarket, {
+    const mergedPanel: Record<SymbolId, Candle[]> = {
+      ...simBaseResearchMarket,
+      ...workspace.candlesBySymbol,
+    };
+    const researchEligibility = evaluateUniverseEligibility(mergedPanel);
+    const spectralControl = computeSpectralControlSummary(mergedPanel, {
       lookbackBars: 120,
       positions: activePortfolio.positions,
       totalEquity,
     });
-    const informationTheory = computeInformationTheoryDiagnostics({
-      marketBySymbol: simResearchMarket,
-      attributionRecords: activePortfolio.attributionLog,
-      maxBarsPerSymbol: 160,
-    });
+    const informationTheory =
+      activeTab === 'backtest'
+        ? computeInformationTheoryDiagnostics({
+            marketBySymbol: mergedPanel,
+            attributionRecords: activePortfolio.attributionLog,
+            maxBarsPerSymbol: 160,
+          })
+        : null;
     return { researchEligibility, spectralControl, informationTheory };
   }, [
-    simResearchMarket,
+    simBaseResearchMarket,
+    workspace.candlesBySymbol,
     activeTab,
     activePortfolio.positions,
     activePortfolio.attributionLog,
@@ -1528,9 +1565,9 @@ export function App() {
   ]);
 
   const simLiveQuant = useMemo<LiveQuantControlSummary | null>(() => {
-    if (feedMode === 'alpaca') return null;
+    if (feedMode === 'alpaca' || activeTab !== 'desk') return null;
     const panel: Record<SymbolId, Candle[]> = {
-      ...(simResearchMarket ?? {}),
+      ...(simBaseResearchMarket ?? {}),
       ...workspace.candlesBySymbol,
     };
     const trades = STRATEGY_LIST.flatMap((s) => workspace.sleeves[s.id]?.trades ?? []);
@@ -1544,7 +1581,8 @@ export function App() {
     });
   }, [
     feedMode,
-    simResearchMarket,
+    activeTab,
+    simBaseResearchMarket,
     workspace.candlesBySymbol,
     workspace.sleeves,
     strategyConfigs,
@@ -1790,7 +1828,10 @@ export function App() {
         </button>
       </div>
 
-      <nav aria-label="Primary navigation" className="p-3 space-y-1 border-b border-slate-200/80 dark:border-slate-800/80">
+      <nav
+        aria-label="Primary navigation"
+        className="p-3 space-y-1 border-b border-slate-200/80 dark:border-slate-800/80 shrink-0"
+      >
         {navItems.map((item) => {
           const active = activeTab === item.id;
           return (
@@ -1820,7 +1861,7 @@ export function App() {
         })}
       </nav>
 
-      <div className="flex-1 overflow-y-auto p-3 flex flex-col min-h-0">
+      <div className="flex-1 overflow-hidden p-3 flex flex-col min-h-0">
         <div className="px-2 pb-2 flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Market Watchlist
@@ -2023,7 +2064,7 @@ export function App() {
         </div>
       </div>
 
-      <div className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400">
+      <div className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 shrink-0">
         <div>
           {feedMode === 'alpaca'
             ? `Alpaca ${alpacaStatus.feed.toUpperCase()} Live Feed · Durable Paper`
@@ -2870,19 +2911,19 @@ export function App() {
                             const positive = feat.contribution >= 0;
                             return (
                               <div key={feat.label} className="space-y-1">
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="text-slate-700 dark:text-slate-300">
+                                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
+                                  <span className="text-slate-700 dark:text-slate-300 shrink-0">
                                     {feat.label}
                                   </span>
-                                  <div className="flex items-center gap-3 font-mono tabular-nums">
-                                    <span className="text-slate-500 dark:text-slate-400">
+                                  <div className="flex items-baseline justify-end gap-2.5 font-mono tabular-nums min-w-0 ml-auto">
+                                    <span className="text-slate-500 dark:text-slate-400 text-right break-words min-w-0">
                                       {feat.rawValue}
                                     </span>
                                     <span
                                       className={
                                         positive
-                                          ? 'text-emerald-600 dark:text-emerald-400 font-medium w-14 text-right'
-                                          : 'text-rose-600 dark:text-rose-400 font-medium w-14 text-right'
+                                          ? 'text-emerald-600 dark:text-emerald-400 font-medium w-12 text-right shrink-0'
+                                          : 'text-rose-600 dark:text-rose-400 font-medium w-12 text-right shrink-0'
                                       }
                                     >
                                       {positive ? '+' : ''}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, BookmarkPlus, Check, Download, RefreshCw, Upload, X } from 'lucide-react';
 import {
   CORE_SYMBOL_IDS,
@@ -108,26 +108,45 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   const [diagnosticScope, setDiagnosticScope] = useState<'OOS' | 'ALL'>('OOS');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const portfolioRun = useMemo<{
+  const [computingWfo, setComputingWfo] = useState(true);
+  const [portfolioRun, setPortfolioRun] = useState<{
     summaries: PortfolioBacktestSummary[];
     diagnostics: CzarWalkForwardDiagnostics | null;
-  }>(() => {
-    void runVersion;
-    if (showDiagnostics) {
-      return runPortfolioWalkForwardWithDiagnostics(
-        initialCapital,
-        horizonBars,
-        inSamplePct,
-        feeBps,
-        customDatasets,
-        strategyConfigs,
-        riskLimits,
-        universeSymbols,
-        diagnosticScope
-      );
-    }
-    return {
-      summaries: runPortfolioWalkForward(
+  }>({ summaries: [], diagnostics: null });
+  const [rawRows, setRawRows] = useState<BacktestRow[]>([]);
+
+  useEffect(() => {
+    setComputingWfo(true);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const nextPortfolio = showDiagnostics
+        ? runPortfolioWalkForwardWithDiagnostics(
+            initialCapital,
+            horizonBars,
+            inSamplePct,
+            feeBps,
+            customDatasets,
+            strategyConfigs,
+            riskLimits,
+            universeSymbols,
+            diagnosticScope
+          )
+        : {
+            summaries: runPortfolioWalkForward(
+              initialCapital,
+              horizonBars,
+              inSamplePct,
+              feeBps,
+              customDatasets,
+              strategyConfigs,
+              riskLimits,
+              universeSymbols
+            ),
+            diagnostics: null,
+          };
+      if (cancelled) return;
+      const nextRawRows = runWalkForwardMatrix(
         initialCapital,
         horizonBars,
         inSamplePct,
@@ -136,8 +155,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         strategyConfigs,
         riskLimits,
         universeSymbols
-      ),
-      diagnostics: null,
+      );
+      if (cancelled) return;
+      setPortfolioRun(nextPortfolio);
+      setRawRows(nextRawRows);
+      setComputingWfo(false);
+    }, 16);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [
     initialCapital,
@@ -157,35 +183,13 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   const czarDiagnostics = portfolioRun.diagnostics;
 
   const rows = useMemo(() => {
-    void runVersion;
-    const raw = runWalkForwardMatrix(
-      initialCapital,
-      horizonBars,
-      inSamplePct,
-      feeBps,
-      customDatasets,
-      strategyConfigs,
-      riskLimits,
-      universeSymbols
-    );
-    return [...raw].sort((a, b) => {
+    return [...rawRows].sort((a, b) => {
       if (sortBy === 'maxDrawdownPct') {
         return a.maxDrawdownPct - b.maxDrawdownPct;
       }
       return b[sortBy] - a[sortBy];
     });
-  }, [
-    initialCapital,
-    horizonBars,
-    inSamplePct,
-    feeBps,
-    sortBy,
-    runVersion,
-    customDatasets,
-    strategyConfigs,
-    riskLimits,
-    universeSymbols,
-  ]);
+  }, [rawRows, sortBy]);
 
   const visibleRows = useMemo(
     () => (symbolFilter === 'ALL' ? rows : rows.filter((r) => r.symbol === symbolFilter)),
@@ -474,9 +478,14 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               ))}
             </select>
 
-            <Button variant="primary" size="sm" onClick={() => setRunVersion((v) => v + 1)}>
-              <RefreshCw className="w-3.5 h-3.5" />
-              Recompute
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={computingWfo}
+              onClick={() => setRunVersion((v) => v + 1)}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${computingWfo ? 'animate-spin' : ''}`} />
+              {computingWfo ? 'Computing...' : 'Recompute'}
             </Button>
           </div>
         </SurfaceHeader>

@@ -998,6 +998,8 @@ export interface LiveDeskServerState {
   heartbeatAlert: string | null;
   macroContext?: MacroRegimeContext | null;
   volumeFeedMode?: 'alpaca-iex+yahoo' | 'alpaca-sip' | 'alpaca-iex' | 'public-yahoo' | 'simulated';
+  stateVersion?: number;
+  unchanged?: boolean;
 }
 
 export interface BacktestRow {

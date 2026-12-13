@@ -57,74 +57,93 @@ export function jacobiEigenSymmetric(matrix: ReadonlyArray<ReadonlyArray<number>
   if (n === 0) return { eigenvalues: [], eigenvectors: [] };
   if (n === 1) return { eigenvalues: [matrix[0][0]], eigenvectors: [[1]] };
 
-  const a: number[][] = matrix.map((row) => row.slice());
-  const v: number[][] = Array.from({ length: n }, (_, i) =>
-    Array.from({ length: n }, (__, j) => (i === j ? 1 : 0))
-  );
+  const a = new Float64Array(n * n);
+  const v = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) {
+    const row = matrix[i];
+    const rowOff = i * n;
+    for (let j = 0; j < n; j++) {
+      a[rowOff + j] = row[j];
+    }
+    v[rowOff + i] = 1;
+  }
 
-  const maxSweeps = Math.max(40, n * n * 10);
+  const maxSweeps = 24;
   for (let sweep = 0; sweep < maxSweeps; sweep++) {
-    let p = 0;
-    let q = 1;
-    let maxOff = 0;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const val = Math.abs(a[i][j]);
-        if (val > maxOff) {
-          maxOff = val;
-          p = i;
-          q = j;
-        }
+    let sumOff = 0;
+    for (let p = 0; p < n - 1; p++) {
+      const pOff = p * n;
+      for (let q = p + 1; q < n; q++) {
+        sumOff += Math.abs(a[pOff + q]);
       }
     }
-    if (maxOff < 1e-10) break;
+    if (sumOff < 1e-10) break;
 
-    const app = a[p][p];
-    const aqq = a[q][q];
-    const apq = a[p][q];
-    if (Math.abs(apq) < 1e-14) continue;
+    const thresh = sweep < 4 ? (0.2 * sumOff) / (n * n) : 0;
+    for (let p = 0; p < n - 1; p++) {
+      const pOff = p * n;
+      for (let q = p + 1; q < n; q++) {
+        const pqIdx = pOff + q;
+        const apq = a[pqIdx];
+        const absApq = apq < 0 ? -apq : apq;
+        if (sweep > 4 && absApq < 1e-12) continue;
+        if (absApq <= thresh) continue;
 
-    const tau = (aqq - app) / (2 * apq);
-    const t =
-      tau >= 0
-        ? 1 / (tau + Math.sqrt(1 + tau * tau))
-        : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
+        const qOff = q * n;
+        const app = a[pOff + p];
+        const aqq = a[qOff + q];
+        const tau = (aqq - app) / (2 * apq);
+        const t =
+          tau >= 0
+            ? 1 / (tau + Math.sqrt(1 + tau * tau))
+            : -1 / (-tau + Math.sqrt(1 + tau * tau));
+        const c = 1 / Math.sqrt(1 + t * t);
+        const s = t * c;
 
-    a[p][p] = app - t * apq;
-    a[q][q] = aqq + t * apq;
-    a[p][q] = 0;
-    a[q][p] = 0;
+        a[pOff + p] = app - t * apq;
+        a[qOff + q] = aqq + t * apq;
+        a[pqIdx] = 0;
+        a[qOff + p] = 0;
 
-    for (let k = 0; k < n; k++) {
-      if (k !== p && k !== q) {
-        const akp = a[k][p];
-        const akq = a[k][q];
-        a[k][p] = c * akp - s * akq;
-        a[p][k] = a[k][p];
-        a[k][q] = s * akp + c * akq;
-        a[q][k] = a[k][q];
+        for (let k = 0; k < n; k++) {
+          const kOff = k * n;
+          if (k !== p && k !== q) {
+            const akp = a[kOff + p];
+            const akq = a[kOff + q];
+            const nkp = c * akp - s * akq;
+            const nkq = s * akp + c * akq;
+            a[kOff + p] = nkp;
+            a[pOff + k] = nkp;
+            a[kOff + q] = nkq;
+            a[qOff + k] = nkq;
+          }
+          const vkp = v[kOff + p];
+          const vkq = v[kOff + q];
+          v[kOff + p] = c * vkp - s * vkq;
+          v[kOff + q] = s * vkp + c * vkq;
+        }
       }
-      const vkp = v[k][p];
-      const vkq = v[k][q];
-      v[k][p] = c * vkp - s * vkq;
-      v[k][q] = s * vkp + c * vkq;
     }
   }
 
   const pairs = Array.from({ length: n }, (_, col) => {
-    const vec = Array.from({ length: n }, (__, row) => v[row][col]);
-    // Deterministic sign: make largest-magnitude component positive
+    const vec = new Array<number>(n);
     let maxIdx = 0;
-    for (let i = 1; i < n; i++) {
-      if (Math.abs(vec[i]) > Math.abs(vec[maxIdx])) maxIdx = i;
+    let maxAbs = -1;
+    for (let row = 0; row < n; row++) {
+      const val = v[row * n + col];
+      vec[row] = val;
+      const av = val < 0 ? -val : val;
+      if (av > maxAbs) {
+        maxAbs = av;
+        maxIdx = row;
+      }
     }
     if (vec[maxIdx] < 0) {
       for (let i = 0; i < n; i++) vec[i] = -vec[i];
     }
     return {
-      eigenvalue: a[col][col],
+      eigenvalue: a[col * n + col],
       eigenvector: vec,
     };
   });

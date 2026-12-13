@@ -24,23 +24,61 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+let medianScratch = new Float64Array(64);
+let absDevScratch = new Float64Array(64);
+
+function computeMedianInScratch(buf: Float64Array, len: number): number {
+  if (len === 0) return 0;
+  for (let i = 1; i < len; i++) {
+    const x = buf[i];
+    let j = i - 1;
+    while (j >= 0 && buf[j] > x) {
+      buf[j + 1] = buf[j];
+      j--;
+    }
+    buf[j + 1] = x;
+  }
+  const mid = len >> 1;
+  return (len & 1) === 1 ? buf[mid] : 0.5 * (buf[mid - 1] + buf[mid]);
+}
+
 function median(values: ReadonlyArray<number>): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+  const n = values.length;
+  if (n === 0) return 0;
+  if (n > medianScratch.length) {
+    medianScratch = new Float64Array(n * 2);
+  }
+  for (let i = 0; i < n; i++) medianScratch[i] = values[i];
+  return computeMedianInScratch(medianScratch, n);
 }
 
 function robustLocationScale(values: ReadonlyArray<number>): { med: number; scale: number } {
-  if (values.length === 0) return { med: 0, scale: 1 };
-  const med = median(values);
-  const absDev = values.map((v) => Math.abs(v - med));
-  const mad = median(absDev);
+  const n = values.length;
+  if (n === 0) return { med: 0, scale: 1 };
+  if (n > medianScratch.length) {
+    medianScratch = new Float64Array(n * 2);
+  }
+  if (n > absDevScratch.length) {
+    absDevScratch = new Float64Array(n * 2);
+  }
+  for (let i = 0; i < n; i++) medianScratch[i] = values[i];
+  const med = computeMedianInScratch(medianScratch, n);
+  for (let i = 0; i < n; i++) {
+    const d = values[i] - med;
+    absDevScratch[i] = d < 0 ? -d : d;
+  }
+  const mad = computeMedianInScratch(absDevScratch, n);
   let scale = 1.4826 * mad;
   if (scale <= 1e-8) {
-    const mean = values.reduce((s, v) => s + v, 0) / values.length;
-    const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, values.length - 1);
-    scale = Math.sqrt(variance);
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += values[i];
+    const mean = sum / n;
+    let varSum = 0;
+    for (let i = 0; i < n; i++) {
+      const d = values[i] - mean;
+      varSum += d * d;
+    }
+    scale = Math.sqrt(varSum / Math.max(1, n - 1));
   }
   return { med, scale: scale > 1e-8 ? scale : 1 };
 }
@@ -1060,6 +1098,7 @@ export function computeCrossSectionalQuantSignals(
     roundTripCostBps?: number;
     trades?: ReadonlyArray<TradeFill>;
     attributionRecords?: ReadonlyArray<CzarAttributionRecord>;
+    skipHorizonValidation?: boolean;
   }
 ): LiveQuantControlSummary {
   const { seriesBySymbol, snapshotBySymbol } = computeCausalQuantSeriesForPanel(marketBySymbol, {
@@ -1091,16 +1130,20 @@ export function computeCrossSectionalQuantSignals(
       : 0;
   const squeezeReleaseCount = rankPool.filter((x) => x.isSqueezeRelease).length;
 
-  const horizonValidation = computeLiveHorizonValidation(
-    marketBySymbol,
-    seriesBySymbol,
-    options?.roundTripCostBps ?? 4
-  );
+  const horizonValidation = options?.skipHorizonValidation
+    ? []
+    : computeLiveHorizonValidation(
+        marketBySymbol,
+        seriesBySymbol,
+        options?.roundTripCostBps ?? 4
+      );
 
-  const liveOutcomeAttribution = summarizeLiveQuantOutcomes(
-    options?.trades ?? [],
-    options?.attributionRecords ?? []
-  );
+  const liveOutcomeAttribution = options?.skipHorizonValidation
+    ? []
+    : summarizeLiveQuantOutcomes(
+        options?.trades ?? [],
+        options?.attributionRecords ?? []
+      );
 
   return {
     asOfTimestamp,

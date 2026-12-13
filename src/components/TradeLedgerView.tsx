@@ -541,10 +541,10 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800/80 rounded-md bg-white/75 dark:bg-[#080D16]/75">
-            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 divide-x divide-y xl:divide-y-0 divide-slate-200/80 dark:divide-slate-800/80 font-mono text-[11px] tabular-nums">
+          <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800/80 rounded-md bg-slate-200/80 dark:bg-slate-800/80">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:[grid-template-columns:repeat(auto-fit,minmax(145px,1fr))] gap-px font-mono text-[11px] tabular-nums">
               {attributionSummary.desk.byBlockedStage.map((st) => (
-                <div key={st.stage} className="px-3 py-2">
+                <div key={st.stage} className="px-3 py-2 bg-white/95 dark:bg-[#080D16]/95">
                   <div className="text-[10px] font-sans font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
                     {st.stage}
                   </div>
@@ -572,7 +572,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                   </div>
                 </div>
               ))}
-              <div className="px-3 py-2">
+              <div className="px-3 py-2 bg-white/95 dark:bg-[#080D16]/95">
                 <div className="text-[10px] font-sans font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
                   Range Impact &ge; 1Z
                 </div>

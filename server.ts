@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import {
   CORE_SYMBOL_IDS,
   generateRawSeries,
@@ -385,12 +386,36 @@ async function startServer() {
   }
 
   let liveState: LiveDeskServerState = readLiveStateFromDisk();
+  let liveStateVersion = 1;
   let liveSyncInFlight: Promise<LiveDeskServerState> | null = null;
   // Isolated read-only sector benchmark ETFs for passive Week 2 residual telemetry.
   // NEVER added to activeSymbols, candlesBySymbol, workspace.json, positions, or breadth.
   const readOnlyBenchmarkBars: Record<SymbolId, RawCandle[]> = {};
   const researchCandlesCache: Record<SymbolId, Candle[]> = {};
   let lastResearchRefreshBarTs: string | null = null;
+  let cachedResearchAnalytics: {
+    key: string;
+    result: {
+      researchEligibility: UniverseEligibilitySummary | null;
+      spectralControl: SpectralControlSummary | null;
+      informationTheory: InformationTheoryDiagnostics | null;
+      liveQuant: LiveQuantControlSummary | null;
+    };
+  } | null = null;
+
+  function sendJsonWithGzip(req: express.Request, res: express.Response, payload: unknown): void {
+    const json = JSON.stringify(payload);
+    const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+    if (json.length > 16384 && acceptEnc.includes('gzip')) {
+      const compressed = zlib.gzipSync(json, { level: 4 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+      return;
+    }
+    res.type('application/json').send(json);
+  }
 
   function mapAlpacaRawBars(
     rawBars: ReadonlyArray<{ t: string; o: number; h: number; l: number; c: number; v: number }>,
@@ -624,14 +649,34 @@ async function startServer() {
       };
     }
 
-    const researchEligibility = evaluateUniverseEligibility(panel);
+    const { trades, attrRecords } = collectDeskTradesAndAttr(sleeves);
     const { positions, totalEquity } = aggregateDeskHoldings(sleeves, panel);
+    const panelSyms = Object.keys(panel);
+    const latestTsKey = panelSyms
+      .slice(0, 6)
+      .map((s) => `${s}:${panel[s]?.[panel[s].length - 1]?.timestamp ?? ''}`)
+      .join(',');
+    const analyticsCacheKey = [
+      panelSyms.length,
+      barTimestamp ?? '',
+      latestTsKey,
+      trades.length,
+      attrRecords.length,
+      Object.keys(positions).length,
+      totalEquity.toFixed(0),
+      Object.keys(readOnlyBenchmarkBars).length,
+    ].join('|');
+
+    if (!forceRefresh && cachedResearchAnalytics && cachedResearchAnalytics.key === analyticsCacheKey) {
+      return cachedResearchAnalytics.result;
+    }
+
+    const researchEligibility = evaluateUniverseEligibility(panel);
     const spectralControl = computeSpectralControlSummary(panel, {
       lookbackBars: 120,
       positions,
       totalEquity,
     });
-    const { trades, attrRecords } = collectDeskTradesAndAttr(sleeves);
     const informationTheory = computeInformationTheoryDiagnostics({
       marketBySymbol: panel,
       attributionRecords: attrRecords,
@@ -643,12 +688,14 @@ async function startServer() {
       attributionRecords: attrRecords,
     });
 
-    return {
+    const result = {
       researchEligibility,
       spectralControl,
       informationTheory,
       liveQuant,
     };
+    cachedResearchAnalytics = { key: analyticsCacheKey, result };
+    return result;
   }
 
   async function refreshReadOnlySectorBenchmarks(
@@ -985,6 +1032,7 @@ async function startServer() {
             macroContext,
             volumeFeedMode,
           };
+          liveStateVersion += 1;
           writeLiveStateToDisk(liveState);
           return liveState;
         }
@@ -1387,6 +1435,7 @@ async function startServer() {
           macroContext,
           volumeFeedMode,
         };
+        liveStateVersion += 1;
         writeLiveStateToDisk(liveState);
         return liveState;
       } catch (err) {
@@ -1420,6 +1469,8 @@ async function startServer() {
       ...liveState,
       serverTimeEt: etClock.formatted,
       heartbeatAlert: alert,
+      stateVersion: liveStateVersion,
+      unchanged: false,
     };
   }
 
@@ -2057,7 +2108,7 @@ async function startServer() {
     return res.json({ deleted: id });
   });
 
-  app.get('/api/live/state', async (_req, res) => {
+  app.get('/api/live/state', async (req, res) => {
     const cfg = getAlpacaPaperConfig();
     const hasMissingCandles = getActiveSymbols().some(
       (sym) => !(liveState.candlesBySymbol?.[sym]?.length)
@@ -2103,12 +2154,36 @@ async function startServer() {
             analytics.liveQuant?.symbols
           ),
         };
+        liveStateVersion += 1;
         if (liveState.initialized) {
           writeLiveStateToDisk(liveState);
         }
       }
     }
-    res.json(formatLiveStateResponse());
+    const sinceVersion = Number(req.query.sinceVersion);
+    if (Number.isFinite(sinceVersion) && sinceVersion === liveStateVersion) {
+      const etClock = getCurrentEtClock();
+      let alert = liveState.heartbeatAlert;
+      if (liveState.active && liveState.lastPollAtIso && !alert) {
+        const ageMs = Date.now() - Date.parse(liveState.lastPollAtIso);
+        if (Number.isFinite(ageMs) && ageMs > 90_000) {
+          alert = `Missed heartbeat warning: last live Alpaca sync was ${Math.round(ageMs / 1000)}s ago.`;
+        }
+      }
+      res.json({
+        unchanged: true,
+        stateVersion: liveStateVersion,
+        active: liveState.active,
+        autoExecuteAI: liveState.autoExecuteAI,
+        lastPollAtIso: liveState.lastPollAtIso,
+        lastNewBarTimestamp: liveState.lastNewBarTimestamp,
+        lastFlattenDateEt: liveState.lastFlattenDateEt,
+        serverTimeEt: etClock.formatted,
+        heartbeatAlert: alert,
+      });
+      return;
+    }
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.get('/api/research/state', async (req, res) => {
@@ -2129,7 +2204,7 @@ async function startServer() {
       informationTheory: analytics.informationTheory,
       liveQuant: analytics.liveQuant,
     };
-    res.json({
+    sendJsonWithGzip(req, res, {
       researchSymbols: liveState.researchSymbols,
       researchEligibility: analytics.researchEligibility,
       spectralControl: analytics.spectralControl,
@@ -2148,30 +2223,33 @@ async function startServer() {
       liveState.autoExecuteAI = body.autoExecuteAI;
     }
     liveState.active = true;
+    liveStateVersion += 1;
     await syncAndStepLiveServer({ forceStep: false });
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
-  app.post('/api/live/pause', (_req, res) => {
+  app.post('/api/live/pause', (req, res) => {
     liveState.active = false;
+    liveStateVersion += 1;
     if (liveState.initialized) {
       writeLiveStateToDisk(liveState);
     }
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
-  app.post('/api/live/step', async (_req, res) => {
+  app.post('/api/live/step', async (req, res) => {
     await syncAndStepLiveServer({ forceStep: true });
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
-  app.post('/api/live/reset', async (_req, res) => {
+  app.post('/api/live/reset', async (req, res) => {
     liveState.active = false;
+    liveStateVersion += 1;
     await syncAndStepLiveServer({ resetSleeves: true });
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
-  app.post('/api/live/flatten', async (_req, res) => {
+  app.post('/api/live/flatten', async (req, res) => {
     const cfg = getAlpacaPaperConfig();
     if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
       await syncAndStepLiveServer({ initializeOnly: true });
@@ -2212,9 +2290,10 @@ async function startServer() {
         lastFlattenDateEt: etClock.dateKey,
         serverTimeEt: etClock.formatted,
       };
+      liveStateVersion += 1;
       writeLiveStateToDisk(liveState);
     }
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.post('/api/live/order', async (req, res) => {
@@ -2281,8 +2360,9 @@ async function startServer() {
         refreshedLiveQuant?.symbols
       ),
     };
+    liveStateVersion += 1;
     writeLiveStateToDisk(liveState);
-    return res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.post('/api/live/universe/add', async (req, res) => {
@@ -2374,6 +2454,7 @@ async function startServer() {
             analytics.liveQuant?.symbols
           ),
         };
+        liveStateVersion += 1;
         writeLiveStateToDisk(liveState);
       } catch (err) {
         return res.status(502).json({
@@ -2385,15 +2466,16 @@ async function startServer() {
         ...liveState,
         activeSymbols: nextActive,
       };
+      liveStateVersion += 1;
       if (liveState.initialized) {
         writeLiveStateToDisk(liveState);
       }
     }
 
-    return res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
-  app.post('/api/live/universe/activate-eligible', async (_req, res) => {
+  app.post('/api/live/universe/activate-eligible', async (req, res) => {
     const cfg = getAlpacaPaperConfig();
     if (!cfg.isPaperUrl) {
       return res.status(403).json({
@@ -2527,6 +2609,7 @@ async function startServer() {
             analytics.liveQuant?.symbols
           ),
         };
+        liveStateVersion += 1;
         writeLiveStateToDisk(liveState);
       } catch (err) {
         return res.status(502).json({
@@ -2545,12 +2628,13 @@ async function startServer() {
         informationTheory: preAnalytics.informationTheory,
         liveQuant: preAnalytics.liveQuant,
       };
+      liveStateVersion += 1;
       if (liveState.initialized) {
         writeLiveStateToDisk(liveState);
       }
     }
 
-    return res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.post('/api/live/universe/remove', async (req, res) => {
@@ -2595,10 +2679,11 @@ async function startServer() {
             )
           : liveState.decisionsByStrategy,
     };
+    liveStateVersion += 1;
     if (liveState.initialized) {
       writeLiveStateToDisk(liveState);
     }
-    return res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.post('/api/live/config', (req, res) => {
@@ -2674,10 +2759,11 @@ async function startServer() {
         liveState.liveQuant?.symbols
       );
     }
+    liveStateVersion += 1;
     if (liveState.initialized) {
       writeLiveStateToDisk(liveState);
     }
-    res.json(formatLiveStateResponse());
+    sendJsonWithGzip(req, res, formatLiveStateResponse());
   });
 
   app.get('/api/public/macro', async (req, res) => {
