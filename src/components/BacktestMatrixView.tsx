@@ -371,6 +371,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl<'core' | 'research-equities'>
+              ariaLabel="Walk-Forward Universe Scope"
+              value={universeScope}
+              onChange={(val) => setUniverseScope(val)}
+              options={[
+                { value: 'core', label: `Core (${activeSymbols?.length ?? CORE_SYMBOL_IDS.length})` },
+                {
+                  value: 'research-equities',
+                  label: `Equities (${researchEligibility?.eligibleEquityCount ?? RESEARCH_EQUITY_IDS.length})`,
+                },
+              ]}
+            />
+
             <SegmentedControl<number>
               ariaLabel="Horizon bar count"
               value={horizonBars}
@@ -441,77 +454,87 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           </div>
         </SurfaceHeader>
 
-        <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-medium text-slate-700 dark:text-slate-300">
-              Dataset Target:
-            </span>
-            <select
-              value={csvTargetSymbol}
-              onChange={(e) => setCsvTargetSymbol(e.target.value as SymbolId)}
-              aria-label="Target symbol for dataset loading"
-              className="h-7 px-2.5 text-xs font-mono bg-white dark:bg-[#0B111C] border border-slate-200 dark:border-slate-800 rounded text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
-            >
-              {universeSymbols.map((sym) => (
-                <option key={sym} value={sym}>
-                  {sym}
-                </option>
-              ))}
-            </select>
-
-            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('sideways-chop')}>
-              Sample: Choppy Range
-            </Button>
-            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('tech-rally')}>
-              Sample: Tech Rally
-            </Button>
-            <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('vol-selloff')}>
-              Sample: Vol Selloff
-            </Button>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,text/csv"
-              aria-label="Upload custom OHLCV CSV dataset"
-              onChange={handleCsvFileChange}
-              className="hidden"
-            />
-            <Button variant="outline" size="xs" onClick={() => fileInputRef.current?.click()}>
-              <Upload className="w-3.5 h-3.5" />
-              Upload CSV
-            </Button>
-
-            {alpacaConfigured && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={handleLoadAlpacaBars}
-                disabled={loadingAlpaca}
-                className="border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35"
+        <div className="border-b border-slate-200/80 dark:border-slate-800/80 desk-surface-muted divide-y divide-slate-200/80 dark:divide-slate-800/80">
+          <div className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">
+                Dataset
+              </span>
+              <select
+                value={csvTargetSymbol}
+                onChange={(e) => setCsvTargetSymbol(e.target.value as SymbolId)}
+                aria-label="Target symbol for dataset loading"
+                className="h-7 px-2.5 text-xs font-mono bg-white dark:bg-[#0B111C] border border-slate-200 dark:border-slate-800 rounded text-slate-900 dark:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
               >
-                {loadingAlpaca ? 'Fetching Alpaca...' : 'Fetch Alpaca IEX'}
-              </Button>
-            )}
+                {universeSymbols.map((sym) => (
+                  <option key={sym} value={sym}>
+                    {sym}
+                  </option>
+                ))}
+              </select>
 
-            {customCount > 0 && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setCustomDatasets({});
-                  setDatasetError(null);
-                }}
-                className="text-rose-600 dark:text-rose-400"
-              >
-                <X className="w-3.5 h-3.5" />
-                Reset
+              <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('sideways-chop')}>
+                Choppy Range
               </Button>
+              <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('tech-rally')}>
+                Tech Rally
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => handleLoadSampleScenario('vol-selloff')}>
+                Vol Selloff
+              </Button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="Upload custom OHLCV CSV dataset"
+                onChange={handleCsvFileChange}
+                className="hidden"
+              />
+              <Button variant="outline" size="xs" onClick={() => fileInputRef.current?.click()}>
+                <Upload className="w-3.5 h-3.5" />
+                Upload CSV
+              </Button>
+
+              {alpacaConfigured && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={handleLoadAlpacaBars}
+                  disabled={loadingAlpaca}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  {loadingAlpaca ? 'Fetching Alpaca...' : 'Fetch Alpaca IEX'}
+                </Button>
+              )}
+
+              {customCount > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setCustomDatasets({});
+                    setDatasetError(null);
+                  }}
+                  className="text-rose-600 dark:text-rose-400"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Reset
+                </Button>
+              )}
+            </div>
+
+            {datasetError && (
+              <div role="alert" aria-live="polite" className="text-xs text-rose-600 dark:text-rose-400">
+                {datasetError}
+              </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 mr-1">Filters:</span>
+          <div className="px-5 py-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1.5">
+              Active Gates
+            </span>
             {(
               [
                 { key: 'useAtrSizingAndStops', label: 'ATR Sizing/Stops' },
@@ -532,23 +555,22 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                   type="button"
                   aria-pressed={allOn}
                   onClick={() => onToggleGlobalFilter(item.key)}
-                  className={`px-2 py-1 rounded border text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
                     allOn
-                      ? 'bg-sky-500/12 text-sky-700 border-sky-500/35 dark:bg-sky-400/15 dark:text-sky-300 dark:border-sky-400/35'
-                      : 'bg-white text-slate-600 border-slate-200 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800'
+                      ? 'bg-white text-slate-900 border-slate-300 dark:bg-[#0B111C] dark:text-slate-100 dark:border-slate-700'
+                      : 'bg-slate-50/70 text-slate-500 border-slate-200/80 dark:bg-[#070B12] dark:text-slate-400 dark:border-slate-800/80'
                   }`}
                 >
-                  {item.label}: {allOn ? 'ON' : 'OFF'}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      allOn ? 'bg-sky-500 dark:bg-sky-400' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  />
+                  {item.label}
                 </button>
               );
             })}
           </div>
-
-          {datasetError && (
-            <div role="alert" aria-live="polite" className="text-xs text-rose-500 w-full">
-              {datasetError}
-            </div>
-          )}
         </div>
 
         <div className="border-b border-slate-200/80 dark:border-slate-800/80">
@@ -1111,9 +1133,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         </h3>
                         <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           {info.symbolCount} symbols · {info.observationCount.toLocaleString()} bar samples ·{' '}
-                          Mean H_norm(4)={info.meanPermutationEntropy4.toFixed(3)}
+                          Mean H<sub>norm</sub>(4) {info.meanPermutationEntropy4.toFixed(3)}
                           {info.meanPermutationEntropy5 !== null
-                            ? ` · H_norm(5)=${info.meanPermutationEntropy5.toFixed(3)}`
+                            ? ` · H_norm(5) ${info.meanPermutationEntropy5.toFixed(3)}`
                             : ''}
                         </span>
                       </div>
@@ -1123,10 +1145,10 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                             <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                               <th scope="col" className="py-2 px-4">Conditional Information Test</th>
                               <th scope="col" className="py-2 px-4 text-right">N</th>
-                              <th scope="col" className="py-2 px-4 text-right">H(T|X)</th>
-                              <th scope="col" className="py-2 px-4 text-right">H(T|X,Z)</th>
-                              <th scope="col" className="py-2 px-4 text-right">CMI Bias-Adj</th>
-                              <th scope="col" className="py-2 px-4 text-right">Shuffle p95</th>
+                              <th scope="col" className="py-2 px-4 text-right">H(T|X) (bits)</th>
+                              <th scope="col" className="py-2 px-4 text-right">H(T|X,Z) (bits)</th>
+                              <th scope="col" className="py-2 px-4 text-right">CMI Bias-Adj (bits)</th>
+                              <th scope="col" className="py-2 px-4 text-right">Shuffle p95 (bits)</th>
                               <th scope="col" className="py-2 px-4 text-right">ΔH %</th>
                               <th scope="col" className="py-2 px-4 text-right">Incremental</th>
                             </tr>
@@ -1142,16 +1164,16 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                                     {m.sampleCount}
                                   </td>
                                   <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
-                                    {m.baseEntropyBits.toFixed(3)}b
+                                    {m.baseEntropyBits.toFixed(3)}
                                   </td>
                                   <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
-                                    {m.fullEntropyBits.toFixed(3)}b
+                                    {m.fullEntropyBits.toFixed(3)}
                                   </td>
                                   <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
-                                    {m.cmiBiasCorrectedBits.toFixed(4)}b
+                                    {m.cmiBiasCorrectedBits.toFixed(4)}
                                   </td>
                                   <td className="py-1.5 px-4 text-right text-slate-500 dark:text-slate-400">
-                                    {m.shuffleNullP95Bits.toFixed(4)}b
+                                    {m.shuffleNullP95Bits.toFixed(4)}
                                   </td>
                                   <td className="py-1.5 px-4 text-right text-sky-600 dark:text-sky-400">
                                     {m.entropyReductionPct.toFixed(2)}%
@@ -1171,6 +1193,78 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                           </tbody>
                         </table>
                       </div>
+
+                      {(info.lowestEntropySymbols.length > 0 || info.highestEntropySymbols.length > 0) && (
+                        <div className="border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                          <div>
+                            <div className="px-4 py-2 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Lowest Permutation Entropy (Most Structured Orderings)
+                            </div>
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                  <th scope="col" className="py-1.5 px-4">Ticker</th>
+                                  <th scope="col" className="py-1.5 px-4">Sector</th>
+                                  <th scope="col" className="py-1.5 px-4 text-right">H_norm(4)</th>
+                                  <th scope="col" className="py-1.5 px-4 text-right">H_norm(5)</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                                {info.lowestEntropySymbols.map((row) => (
+                                  <tr key={`low-${row.symbol}`}>
+                                    <td className="py-1.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                                      {row.symbol}
+                                    </td>
+                                    <td className="py-1.5 px-4 font-sans text-slate-600 dark:text-slate-300">
+                                      {row.sector}
+                                    </td>
+                                    <td className="py-1.5 px-4 text-right text-sky-600 dark:text-sky-400">
+                                      {row.hNorm4 !== null ? row.hNorm4.toFixed(3) : '—'}
+                                    </td>
+                                    <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400">
+                                      {row.hNorm5 !== null ? row.hNorm5.toFixed(3) : '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div>
+                            <div className="px-4 py-2 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Highest Permutation Entropy (Most Random Orderings)
+                            </div>
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                  <th scope="col" className="py-1.5 px-4">Ticker</th>
+                                  <th scope="col" className="py-1.5 px-4">Sector</th>
+                                  <th scope="col" className="py-1.5 px-4 text-right">H_norm(4)</th>
+                                  <th scope="col" className="py-1.5 px-4 text-right">H_norm(5)</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                                {info.highestEntropySymbols.map((row) => (
+                                  <tr key={`high-${row.symbol}`}>
+                                    <td className="py-1.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                                      {row.symbol}
+                                    </td>
+                                    <td className="py-1.5 px-4 font-sans text-slate-600 dark:text-slate-300">
+                                      {row.sector}
+                                    </td>
+                                    <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                                      {row.hNorm4 !== null ? row.hNorm4.toFixed(3) : '—'}
+                                    </td>
+                                    <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400">
+                                      {row.hNorm5 !== null ? row.hNorm5.toFixed(3) : '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
                     </>
                   );
                 })()}
@@ -1183,19 +1277,92 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 {(() => {
                   const spec = czarDiagnostics.spectralControl ?? spectralControl!;
                   return (
-                    <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
-                      <span className="font-sans font-semibold text-slate-900 dark:text-slate-100">
-                        6. Spectral Correlation Control ({spec.rmtReliability})
-                      </span>
-                      <span className="text-slate-600 dark:text-slate-300">
-                        N={spec.symbolCount} · T_eff={spec.effectiveObservations.toFixed(1)} · q={spec.qRatio.toFixed(2)} ·{' '}
-                        N_eff={spec.effectiveIndependentBets.toFixed(1)} · H_spec={spec.spectralEntropy.toFixed(3)} ·{' '}
-                        λ1={(spec.topEigenvalueShare * 100).toFixed(1)}% ·{' '}
-                        v1 Stab={spec.eigenvectorStability !== null ? `${(spec.eigenvectorStability * 100).toFixed(0)}%` : '--'} ·{' '}
-                        Hedge Credit {spec.signedHedgeReductionPct >= 0 ? '-' : '+'}{Math.abs(spec.signedHedgeReductionPct).toFixed(1)}% ·{' '}
-                        Scale {spec.diversificationScale.toFixed(2)}x
-                      </span>
-                    </div>
+                    <>
+                      <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          6. Spectral Correlation Control Snapshot
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          RMT Sample Regime: {spec.rmtReliability} · {spec.symbolCount} residuals
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-x divide-y lg:divide-y-0 divide-slate-200/80 dark:divide-slate-800/80">
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            RMT Aspect (q)
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                            {spec.qRatio.toFixed(2)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            T_eff {spec.effectiveObservations.toFixed(0)} · λ+ {spec.mpUpperEdge.toFixed(2)}
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Effective Bets (N_eff)
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                            {spec.effectiveIndependentBets.toFixed(1)} / {spec.symbolCount}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {spec.clusters.length} Laplacian clusters
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Spectral Entropy
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                            {spec.spectralEntropy.toFixed(3)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            1.00 = isotropic
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Top Mode Share (λ₁)
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                            {(spec.topEigenvalueShare * 100).toFixed(1)}%
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {spec.signalEigenvalueCount} modes &gt; λ+
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Mode Stability (v₁)
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                            {spec.eigenvectorStability !== null
+                              ? `${(spec.eigenvectorStability * 100).toFixed(0)}%`
+                              : '—'}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Fiedler μ₂ {spec.fiedlerValue.toFixed(3)}
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3">
+                          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Hedge Credit / Scale
+                          </div>
+                          <div className="mt-1 text-base font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {spec.signedHedgeReductionPct >= 0 ? '-' : '+'}
+                            {Math.abs(spec.signedHedgeReductionPct).toFixed(1)}%
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Scale {spec.diversificationScale.toFixed(2)}×
+                          </div>
+                        </div>
+                      </div>
+                    </>
                   );
                 })()}
               </div>
@@ -1209,19 +1376,16 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           <SurfaceHeader>
             <div>
               <SurfaceTitle className="text-base">
-                Phase 1 Equity-Only Research Universe &amp; Eligibility Gate
+                Phase 1 Equity-Only Research Universe &amp; Eligibility Audit
               </SurfaceTitle>
-              <SurfaceDescription className="font-mono tabular-nums">
-                Research: {researchEligibility.researchCount} symbols ({researchEligibility.researchEquityCount} US equities) ·{' '}
-                Eligible Equities: {researchEligibility.eligibleEquityCount} ·{' '}
-                Cap Tiers: Mega {researchEligibility.capTierDistribution.Mega} / Large {researchEligibility.capTierDistribution.Large} / Mid {researchEligibility.capTierDistribution.Mid} ·{' '}
-                Vol Tiers: Low {researchEligibility.volatilityTierDistribution.Low} / Mod {researchEligibility.volatilityTierDistribution.Moderate} / High {researchEligibility.volatilityTierDistribution.High}
+              <SurfaceDescription>
+                Cross-sector research screening before live or WFO symbol admission; ETFs serve strictly as factor benchmarks
               </SurfaceDescription>
             </div>
-            <SegmentedControl
-              ariaLabel="Walk-Forward Universe Scope"
+            <SegmentedControl<'core' | 'research-equities'>
+              ariaLabel="Switch Walk-Forward Universe Scope"
               value={universeScope}
-              onChange={(val) => setUniverseScope(val as 'core' | 'research-equities')}
+              onChange={(val) => setUniverseScope(val)}
               options={[
                 { value: 'core', label: `Core (${activeSymbols?.length ?? CORE_SYMBOL_IDS.length})` },
                 {
@@ -1231,13 +1395,203 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               ]}
             />
           </SurfaceHeader>
-          <div className="px-5 py-3 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap gap-x-5 gap-y-1.5 text-xs">
-            {researchEligibility.sectorDistribution.map((sec) => (
-              <span key={sec.sector} className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                {sec.sector}: {sec.eligibleCount}/{sec.researchCount}
-              </span>
-            ))}
-          </div>
+
+          {(() => {
+            const excludedRecords = researchEligibility.records
+              .filter((r) => !r.eligibleForTrading)
+              .sort((a, b) => {
+                if (a.assetClass === 'Equity' && b.assetClass !== 'Equity') return -1;
+                if (a.assetClass !== 'Equity' && b.assetClass === 'Equity') return 1;
+                return a.symbol.localeCompare(b.symbol);
+              });
+            const excludedEquityCount = excludedRecords.filter((r) => r.assetClass === 'Equity').length;
+
+            return (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 border-t border-slate-200/80 dark:border-slate-800/80 divide-x divide-y lg:divide-y-0 divide-slate-200/80 dark:divide-slate-800/80">
+                  <div className="px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Research Symbols
+                    </div>
+                    <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {researchEligibility.researchCount}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {researchEligibility.researchEquityCount} Equities ·{' '}
+                      {researchEligibility.researchCount - researchEligibility.researchEquityCount} ETFs
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Eligible US Equities
+                    </div>
+                    <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {researchEligibility.eligibleEquityCount} / {researchEligibility.researchEquityCount}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {researchEligibility.researchEquityCount > 0
+                        ? `${Math.round((researchEligibility.eligibleEquityCount / researchEligibility.researchEquityCount) * 100)}% admission rate`
+                        : '—'}
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Filtered Equities
+                    </div>
+                    <div
+                      className={`mt-1 text-lg font-semibold font-mono tabular-nums ${
+                        excludedEquityCount === 0
+                          ? 'text-slate-900 dark:text-slate-100'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {excludedEquityCount}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {excludedEquityCount === 0 ? 'All equities cleared' : 'Inspect exclusion reasons'}
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Market Cap Tiers
+                    </div>
+                    <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {researchEligibility.capTierDistribution.Mega}M /{' '}
+                      {researchEligibility.capTierDistribution.Large}L /{' '}
+                      {researchEligibility.capTierDistribution.Mid}Mid
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Mega / Large / Mid
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Volatility Tiers
+                    </div>
+                    <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {researchEligibility.volatilityTierDistribution.Low}L /{' '}
+                      {researchEligibility.volatilityTierDistribution.Moderate}M /{' '}
+                      {researchEligibility.volatilityTierDistribution.High}H
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Low / Moderate / High
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                  <div className="lg:col-span-5">
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Sector Eligibility Coverage
+                      </h3>
+                    </div>
+                    <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Sector</th>
+                            <th scope="col" className="py-2 px-4 text-right">Eligible / Total</th>
+                            <th scope="col" className="py-2 px-4 text-right">Pass %</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                          {researchEligibility.sectorDistribution.map((sec) => {
+                            const pct =
+                              sec.researchCount > 0
+                                ? Math.round((sec.eligibleCount / sec.researchCount) * 100)
+                                : 0;
+                            return (
+                              <tr key={sec.sector}>
+                                <td className="py-1.5 px-4 text-slate-800 dark:text-slate-200">
+                                  {sec.sector}
+                                </td>
+                                <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {sec.eligibleCount} / {sec.researchCount}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-4 text-right font-mono tabular-nums font-medium ${
+                                    pct === 100
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : pct >= 50
+                                        ? 'text-sky-600 dark:text-sky-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {pct}%
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-7">
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Excluded Equities &amp; Non-Trading Reference Benchmarks
+                      </h3>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {excludedRecords.length} non-admitted
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Ticker</th>
+                            <th scope="col" className="py-2 px-4">Class / Sector</th>
+                            <th scope="col" className="py-2 px-4 text-right">Close</th>
+                            <th scope="col" className="py-2 px-4 text-right">Med 15m $Vol</th>
+                            <th scope="col" className="py-2 px-4 text-right">RTH Bars</th>
+                            <th scope="col" className="py-2 px-4">Exclusion Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                          {excludedRecords.map((rec) => (
+                            <tr key={rec.symbol}>
+                              <td className="py-1.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                {rec.symbol}
+                              </td>
+                              <td className="py-1.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {rec.assetClass === 'Equity' ? rec.sector : `${rec.assetClass}`}
+                              </td>
+                              <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {rec.latestClose > 0 ? `$${rec.latestClose.toFixed(2)}` : '—'}
+                              </td>
+                              <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {rec.medianBarDollarVol > 0
+                                  ? `$${Math.round(rec.medianBarDollarVol).toLocaleString()}`
+                                  : '—'}
+                              </td>
+                              <td className="py-1.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {rec.rthBarCount}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-[11px] ${
+                                  rec.assetClass === 'Equity'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {rec.exclusionReasons.join(' · ')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </Surface>
       )}
     </div>

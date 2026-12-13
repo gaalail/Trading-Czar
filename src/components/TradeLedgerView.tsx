@@ -489,47 +489,50 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 font-mono text-[11px] tabular-nums">
-            {attributionSummary.desk.byBlockedStage.map((st) => (
-              <div
-                key={st.stage}
-                className="rounded border border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#080D16]/70 px-2.5 py-1.5"
-              >
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  {st.stage}
+          <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800/80 rounded-md bg-white/75 dark:bg-[#080D16]/75">
+            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 divide-x divide-y xl:divide-y-0 divide-slate-200/80 dark:divide-slate-800/80 font-mono text-[11px] tabular-nums">
+              {attributionSummary.desk.byBlockedStage.map((st) => (
+                <div key={st.stage} className="px-3 py-2">
+                  <div className="text-[10px] font-sans font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                    {st.stage}
+                  </div>
+                  <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                    {st.count}{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      ·{' '}
+                      {st.resolvedCount > 0 && st.winRatePct !== null
+                        ? `${st.winRatePct.toFixed(0)}% WR`
+                        : 'Pending'}
+                    </span>
+                  </div>
+                  <div
+                    className={`mt-0.5 ${
+                      st.avgNetPnlPct === null
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : st.avgNetPnlPct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {st.avgNetPnlPct !== null
+                      ? `${st.avgNetPnlPct >= 0 ? '+' : ''}${st.avgNetPnlPct.toFixed(2)}% avg`
+                      : '—'}
+                  </div>
                 </div>
-                <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                  {st.count} ·{' '}
-                  {st.resolvedCount > 0 && st.winRatePct !== null
-                    ? `${st.winRatePct.toFixed(0)}% WR`
-                    : 'Pending'}
+              ))}
+              <div className="px-3 py-2">
+                <div className="text-[10px] font-sans font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                  Range Impact &ge; 1Z
                 </div>
-                <div
-                  className={
-                    st.avgNetPnlPct === null
-                      ? 'text-slate-400'
-                      : st.avgNetPnlPct >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                  }
-                >
-                  {st.avgNetPnlPct !== null
-                    ? `${st.avgNetPnlPct >= 0 ? '+' : ''}${st.avgNetPnlPct.toFixed(2)}% avg`
-                    : '--'}
+                <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {attributionSummary.desk.highImpactCount}{' '}
+                  <span className="font-normal text-slate-500 dark:text-slate-400">resolved</span>
                 </div>
-              </div>
-            ))}
-            <div className="rounded border border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#080D16]/70 px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                RANGE_IMPACT_Z &ge; 1
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                {attributionSummary.desk.highImpactCount} resolved hi
-              </div>
-              <div className="text-slate-500 dark:text-slate-400">
-                {attributionSummary.desk.highImpactWinRatePct !== null
-                  ? `Hi ${attributionSummary.desk.highImpactWinRatePct.toFixed(0)}% WR · Lo ${attributionSummary.desk.lowImpactWinRatePct !== null ? `${attributionSummary.desk.lowImpactWinRatePct.toFixed(0)}%` : '--'}`
-                  : 'Imp. pending'}
+                <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                  {attributionSummary.desk.highImpactWinRatePct !== null
+                    ? `Hi ${attributionSummary.desk.highImpactWinRatePct.toFixed(0)}% · Lo ${attributionSummary.desk.lowImpactWinRatePct !== null ? `${attributionSummary.desk.lowImpactWinRatePct.toFixed(0)}%` : '—'}`
+                    : 'Imp. pending'}
+                </div>
               </div>
             </div>
           </div>
@@ -603,7 +606,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                   <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {t.impactBps.toFixed(1)}bp
                     {typeof t.iexParticipationPct === 'number' && (
-                      <span className="ml-1 text-[10px] text-slate-400 dark:text-slate-500">
+                      <span className="ml-1 text-[10px] text-slate-500 dark:text-slate-400">
                         ({t.iexParticipationPct.toFixed(1)}% IEX)
                       </span>
                     )}
@@ -611,7 +614,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                   <td
                     className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
                       typeof t.czarFactor !== 'number'
-                        ? 'text-slate-400'
+                        ? 'text-slate-500 dark:text-slate-400'
                         : t.czarFactor >= 1.75
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : t.czarFactor <= -1.75
@@ -652,7 +655,7 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
                   <td
                     className={`py-2.5 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
                       t.realizedPnl === null
-                        ? 'text-slate-400'
+                        ? 'text-slate-500 dark:text-slate-400'
                         : t.realizedPnl >= 0
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'

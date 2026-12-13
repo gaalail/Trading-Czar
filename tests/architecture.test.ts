@@ -4570,7 +4570,20 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       SPY: generateRawSeries('SPY', 120, 11).rawCandles,
       NVDA: generateRawSeries('NVDA', 120, 12).rawCandles,
       JNJ: generateRawSeries('JNJ', 120, 13).rawCandles,
-      THIN: generateRawSeries('PG', 120, 14).rawCandles.map((b) => ({ ...b, volume: 5 })),
+      DHI: generateRawSeries('DHI', 120, 17).rawCandles.map((b) => ({
+        ...b,
+        open: 150,
+        high: 151,
+        low: 149,
+        close: 150,
+        volume: 2000, // $300k/bar single-venue IEX (>= $45k IEX floor, < $500k consolidated)
+        volumeSource: 'alpaca-iex' as const,
+      })),
+      THIN: generateRawSeries('PG', 120, 14).rawCandles.map((b) => ({
+        ...b,
+        volume: 5,
+        volumeSource: 'alpaca-iex' as const,
+      })),
       PENNY: generateRawSeries('KO', 120, 15).rawCandles.map((b) => ({
         ...b,
         open: 4.5,
@@ -4584,6 +4597,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     const summary = evaluateUniverseEligibility(market);
     expect(summary.tradableEquitySymbols).toContain('NVDA');
     expect(summary.tradableEquitySymbols).toContain('JNJ');
+    expect(summary.tradableEquitySymbols).toContain('DHI');
     expect(summary.tradableEquitySymbols).not.toContain('SPY');
     expect(summary.tradableEquitySymbols).not.toContain('THIN');
     expect(summary.tradableEquitySymbols).not.toContain('PENNY');

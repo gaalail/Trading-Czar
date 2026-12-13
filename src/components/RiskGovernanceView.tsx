@@ -198,29 +198,29 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                 {macroContext && (
                   <div className="mt-1.5 grid grid-cols-5 gap-2 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
                     <div>
-                      <span className="text-slate-400 block">VIX</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">VIX</span>
                       {macroContext.vixLevel !== null ? macroContext.vixLevel.toFixed(2) : '--'}
                     </div>
                     <div>
-                      <span className="text-slate-400 block">10Y</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">US 10Y</span>
                       {macroContext.yield10yPct !== null
                         ? `${macroContext.yield10yPct.toFixed(2)}%`
                         : '--'}
                     </div>
                     <div>
-                      <span className="text-slate-400 block">2s10s</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">2s10s</span>
                       {macroContext.yieldCurve10y2yPct !== null
                         ? `${macroContext.yieldCurve10y2yPct >= 0 ? '+' : ''}${macroContext.yieldCurve10y2yPct.toFixed(2)}%`
                         : '--'}
                     </div>
                     <div>
-                      <span className="text-slate-400 block">HY OAS</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">HY OAS</span>
                       {macroContext.hyCreditSpreadPct !== null
                         ? `${macroContext.hyCreditSpreadPct.toFixed(2)}%`
                         : '--'}
                     </div>
                     <div>
-                      <span className="text-slate-400 block">DXY</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">DXY</span>
                       {macroContext.dxyLevel !== null ? macroContext.dxyLevel.toFixed(1) : '--'}
                     </div>
                   </div>
@@ -313,34 +313,44 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
               </div>
             </div>
 
-            <div className="space-y-4 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
-              <div>
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <label htmlFor="stale-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                    Live Feed Stale-Bar Guard
-                  </label>
-                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {limits.maxBarAgeMinutes} min
-                  </span>
+            <div className="space-y-5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+              <div className="space-y-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Intraday Session &amp; Feed Limits
                 </div>
-                <input
-                  id="stale-cap"
-                  type="range"
-                  min={15}
-                  max={120}
-                  step={5}
-                  value={limits.maxBarAgeMinutes}
-                  onChange={(e) =>
-                    onUpdateLimits({ maxBarAgeMinutes: Number(e.target.value) })
-                  }
-                  className="tc-range"
-                />
-                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  Blocks new live buys if Alpaca&apos;s newest bar timestamp lags behind wall clock beyond limit
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-2">
+                    <label htmlFor="stale-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                      Live Feed Stale-Bar Guard
+                    </label>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {limits.maxBarAgeMinutes} min
+                    </span>
+                  </div>
+                  <input
+                    id="stale-cap"
+                    type="range"
+                    min={15}
+                    max={120}
+                    step={5}
+                    value={limits.maxBarAgeMinutes}
+                    onChange={(e) =>
+                      onUpdateLimits({ maxBarAgeMinutes: Number(e.target.value) })
+                    }
+                    className="tc-range"
+                  />
+                  <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Blocks new live buys if Alpaca&apos;s newest bar timestamp lags behind wall clock beyond limit
+                  </div>
                 </div>
               </div>
 
-              <div>
+              <div className="space-y-3.5 pt-4 border-t border-slate-200/80 dark:border-slate-800/80">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Portfolio &amp; Liquidity Caps
+                </div>
+
+                <div>
                 <div className="flex items-center justify-between text-xs mb-2">
                   <label htmlFor="exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
                     Max Gross Portfolio Exposure
@@ -457,8 +467,14 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                   className="tc-range"
                 />
               </div>
+              </div>
 
-              <div>
+              <div className="space-y-3.5 pt-4 border-t border-slate-200/80 dark:border-slate-800/80">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Cross-Sleeve, Spectral &amp; Drawdown Limits
+                </div>
+
+                <div>
                 <div className="flex items-center justify-between text-xs mb-2">
                   <label htmlFor="desk-exp-cap" className="font-medium text-slate-700 dark:text-slate-300">
                     Max Desk Aggregate Exposure (3 Sleeves)
@@ -562,29 +578,30 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <label htmlFor="daily-dd-cap" className="font-medium text-slate-700 dark:text-slate-300">
-                    Intraday Daily Drawdown Breaker
-                  </label>
-                  <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {((limits.maxDailyLossPct ?? 0.025) * 100).toFixed(1)}%
-                  </span>
-                </div>
-                <input
-                  id="daily-dd-cap"
-                  type="range"
-                  min={10}
-                  max={60}
-                  step={5}
-                  value={Math.round((limits.maxDailyLossPct ?? 0.025) * 1000)}
-                  onChange={(e) =>
-                    onUpdateLimits({ maxDailyLossPct: Number(e.target.value) / 1000 })
-                  }
-                  className="tc-range"
-                />
-                <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  Locks new AI BUY entries for the rest of the session if sleeve equity drops past this daily threshold
+                <div>
+                  <div className="flex items-center justify-between text-xs mb-2">
+                    <label htmlFor="daily-dd-cap" className="font-medium text-slate-700 dark:text-slate-300">
+                      Intraday Daily Drawdown Breaker
+                    </label>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {((limits.maxDailyLossPct ?? 0.025) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <input
+                    id="daily-dd-cap"
+                    type="range"
+                    min={10}
+                    max={60}
+                    step={5}
+                    value={Math.round((limits.maxDailyLossPct ?? 0.025) * 1000)}
+                    onChange={(e) =>
+                      onUpdateLimits({ maxDailyLossPct: Number(e.target.value) / 1000 })
+                    }
+                    className="tc-range"
+                  />
+                  <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Locks new AI BUY entries for the rest of the session if sleeve equity drops past this daily threshold
+                  </div>
                 </div>
               </div>
             </div>
@@ -606,7 +623,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
               No order checks recorded yet. Step the market or place a manual order to audit Risk Gateway decisions.
             </div>
           ) : (
-            <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+            <div className="overflow-x-auto max-h-[760px] overflow-y-auto">
               <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#090E18]">
@@ -650,182 +667,340 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
         </Surface>
       </div>
 
-      {spectralControl && (
-        <Surface>
-          <SurfaceHeader>
-            <div>
-              <SurfaceTitle className="text-base">
-                Spectral Correlation Control &amp; Residual Risk Attribution
-              </SurfaceTitle>
-              <SurfaceDescription className="font-mono tabular-nums">
-                {spectralControl.symbolCount} equities · T_obs={spectralControl.sampleObservations} ·{' '}
-                T_eff={spectralControl.effectiveObservations.toFixed(1)} (AR1 φ̄={spectralControl.meanLag1Autocorr.toFixed(2)}, q={spectralControl.qRatio.toFixed(2)}) ·{' '}
-                RMT: {spectralControl.rmtReliability} · MP Edge λ+={spectralControl.mpUpperEdge.toFixed(2)} ({spectralControl.signalEigenvalueCount} signal modes)
-              </SurfaceDescription>
-            </div>
-            <span
-              className={`text-xs font-mono font-semibold tabular-nums ${
-                spectralControl.diversificationScale >= 0.98
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : spectralControl.diversificationScale >= 0.85
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              Sizing Scale {spectralControl.diversificationScale.toFixed(2)}x
-            </span>
-          </SurfaceHeader>
+      {spectralControl && (() => {
+        const symbolMetricsList = Object.values(spectralControl.symbolMetrics ?? {});
+        const topHubs = [...symbolMetricsList]
+          .sort((a, b) => b.eigenvectorCentrality - a.eigenvectorCentrality)
+          .slice(0, 6);
+        const topDiversifiers = [...symbolMetricsList]
+          .filter((m) => m.mostDiversifyingPeer)
+          .sort((a, b) => a.minSignedCorr - b.minSignedCorr)
+          .slice(0, 6);
 
-          <SurfaceContent className="space-y-5">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-xs">
+        return (
+          <Surface>
+            <SurfaceHeader>
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Effective Bets (N_eff)</div>
-                <div className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {spectralControl.effectiveIndependentBets.toFixed(1)} / {spectralControl.symbolCount}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  PR {spectralControl.participationRatioBets.toFixed(1)} · {(spectralControl.diversificationRatio * 100).toFixed(0)}%
-                </div>
+                <SurfaceTitle className="text-base">
+                  Spectral Correlation Control &amp; Residual Risk Attribution
+                </SurfaceTitle>
+                <SurfaceDescription className="font-mono tabular-nums">
+                  {spectralControl.symbolCount} equities · {spectralControl.sampleObservations} observed /{' '}
+                  {spectralControl.effectiveObservations.toFixed(1)} effective bars (φ₁ {spectralControl.meanLag1Autocorr.toFixed(2)}, q ={' '}
+                  {spectralControl.qRatio.toFixed(2)}) · RMT {spectralControl.rmtReliability} · Marchenko–Pastur λ₊ ={' '}
+                  {spectralControl.mpUpperEdge.toFixed(2)} ({spectralControl.signalEigenvalueCount} signal mode
+                  {spectralControl.signalEigenvalueCount === 1 ? '' : 's'})
+                </SurfaceDescription>
               </div>
-              <div>
-                <div className="text-slate-500 dark:text-slate-400">Spectral Entropy</div>
-                <div className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {spectralControl.spectralEntropy.toFixed(3)}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  λ1 {(spectralControl.topEigenvalueShare * 100).toFixed(1)}% · Top3 {(spectralControl.top3EigenvalueShare * 100).toFixed(1)}%
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500 dark:text-slate-400">Eigenvector Stability</div>
-                <div className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {spectralControl.eigenvectorStability !== null
-                    ? `${(spectralControl.eigenvectorStability * 100).toFixed(1)}%`
-                    : 'Warming'}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  Top2 Subspace{' '}
-                  {spectralControl.subspaceOverlapTop2 !== null
-                    ? `${(spectralControl.subspaceOverlapTop2 * 100).toFixed(1)}%`
-                    : '--'}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500 dark:text-slate-400">Signed vs Pos+ Vol</div>
-                <div className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {spectralControl.portfolioVolBps.toFixed(1)} vs {spectralControl.positiveOnlyVolBps.toFixed(1)} bps
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  Hedge Credit {spectralControl.signedHedgeReductionPct >= 0 ? '-' : '+'}{Math.abs(spectralControl.signedHedgeReductionPct).toFixed(1)}%
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500 dark:text-slate-400">Graph Fiedler (μ2)</div>
-                <div className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {spectralControl.fiedlerValue.toFixed(3)}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  L = D - W connectivity
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500 dark:text-slate-400">Window Stationarity</div>
-                <div
-                  className={`mt-1 font-mono font-semibold tabular-nums ${
-                    spectralControl.stationarityWarning
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
+              <div className="flex items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
+                <span
+                  className={
+                    spectralControl.rmtReliability === 'Reliable'
+                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                      : spectralControl.rmtReliability === 'Cautionary'
+                        ? 'text-amber-600 dark:text-amber-400 font-medium'
+                        : 'text-rose-600 dark:text-rose-400 font-medium'
+                  }
+                >
+                  RMT: {spectralControl.rmtReliability}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                  ·
+                </span>
+                <span
+                  className={`font-semibold ${
+                    spectralControl.diversificationScale >= 0.98
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : spectralControl.diversificationScale >= 0.85
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
-                  {spectralControl.stationarityRatio.toFixed(2)}x {spectralControl.stationarityWarning ? '(Shift)' : '(Stable)'}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  Half-window σ ratio
-                </div>
+                  Sizing Scale {spectralControl.diversificationScale.toFixed(2)}×
+                </span>
               </div>
-            </div>
+            </SurfaceHeader>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800/80 rounded-md">
-                <div className="px-4 py-2 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Laplacian Spectral Clusters (W_ij = max(0, ρ_ij))
+            <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/80 text-xs">
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Effective Independent Bets</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {spectralControl.effectiveIndependentBets.toFixed(1)} / {spectralControl.symbolCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    PR {spectralControl.participationRatioBets.toFixed(1)} · {(spectralControl.diversificationRatio * 100).toFixed(0)}% breadth
+                  </div>
                 </div>
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      <th scope="col" className="py-2 px-3">Cluster</th>
-                      <th scope="col" className="py-2 px-3 text-right">Stocks</th>
-                      <th scope="col" className="py-2 px-3 text-right">Internal ρ</th>
-                      <th scope="col" className="py-2 px-3 text-right">Exposure</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
-                    {spectralControl.clusters.map((cl) => (
-                      <tr key={cl.clusterId}>
-                        <td className="py-2 px-3 font-sans font-medium text-slate-800 dark:text-slate-200">
-                          {cl.label}
-                          <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[230px]">
-                            {cl.members.slice(0, 6).join(', ')}
-                            {cl.members.length > 6 ? ` +${cl.members.length - 6}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-600 dark:text-slate-400">
-                          {cl.members.length}
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">
-                          {cl.meanInternalCorr >= 0 ? '+' : ''}
-                          {cl.meanInternalCorr.toFixed(2)}
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-900 dark:text-slate-100">
-                          {cl.portfolioExposurePct.toFixed(1)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Spectral Entropy</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {spectralControl.spectralEntropy.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    λ₁ {(spectralControl.topEigenvalueShare * 100).toFixed(1)}% · Top 3 {(spectralControl.top3EigenvalueShare * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Mode Stability (v₁)</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {spectralControl.eigenvectorStability !== null
+                      ? `${(spectralControl.eigenvectorStability * 100).toFixed(1)}%`
+                      : 'Warming'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Top-2 Subspace{' '}
+                    {spectralControl.subspaceOverlapTop2 !== null
+                      ? `${(spectralControl.subspaceOverlapTop2 * 100).toFixed(1)}%`
+                      : '--'}
+                  </div>
+                </div>
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Signed vs. Pos-Only Vol</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {spectralControl.portfolioVolBps.toFixed(1)} / {spectralControl.positiveOnlyVolBps.toFixed(1)} bps
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    Signed Hedge Credit {spectralControl.signedHedgeReductionPct >= 0 ? '-' : '+'}
+                    {Math.abs(spectralControl.signedHedgeReductionPct).toFixed(1)}%
+                  </div>
+                </div>
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Laplacian Fiedler (μ₂)</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {spectralControl.fiedlerValue.toFixed(3)}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    L = D − W graph coupling
+                  </div>
+                </div>
+                <div className="px-5 py-3.5">
+                  <div className="text-slate-500 dark:text-slate-400">Window Stationarity</div>
+                  <div
+                    className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                      spectralControl.stationarityWarning
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {spectralControl.stationarityRatio.toFixed(2)}×{' '}
+                    {spectralControl.stationarityWarning ? 'Shift' : 'Stable'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Half-window σ ratio
+                  </div>
+                </div>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800/80 rounded-md max-h-[280px] overflow-y-auto">
-                <div className="px-4 py-2 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Marginal &amp; Component Risk Contribution (Signed Σ)
+              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                <div>
+                  <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Laplacian Spectral Clusters (W = max(0, ρ))
+                    </h3>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {spectralControl.clusters.length} empirical clusters
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <th scope="col" className="py-2 px-4">Cluster &amp; Members</th>
+                          <th scope="col" className="py-2 px-4 text-right">Stocks</th>
+                          <th scope="col" className="py-2 px-4 text-right">Internal ρ</th>
+                          <th scope="col" className="py-2 px-4 text-right">Exposure</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                        {spectralControl.clusters.map((cl) => (
+                          <tr key={cl.clusterId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/35">
+                            <td className="py-2 px-4 font-sans font-medium text-slate-800 dark:text-slate-200">
+                              {cl.label}
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                                {cl.members.slice(0, 7).join(', ')}
+                                {cl.members.length > 7 ? ` +${cl.members.length - 7}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                              {cl.members.length}
+                            </td>
+                            <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                              {cl.meanInternalCorr >= 0 ? '+' : ''}
+                              {cl.meanInternalCorr.toFixed(2)}
+                            </td>
+                            <td className="py-2 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                              {cl.portfolioExposurePct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      <th scope="col" className="py-2 px-3">Symbol</th>
-                      <th scope="col" className="py-2 px-3 text-right">Weight</th>
-                      <th scope="col" className="py-2 px-3 text-right">Standalone σ</th>
-                      <th scope="col" className="py-2 px-3 text-right">MCR</th>
-                      <th scope="col" className="py-2 px-3 text-right">Risk Share</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
-                    {spectralControl.contributions.slice(0, 10).map((c) => (
-                      <tr key={c.symbol}>
-                        <td className="py-1.5 px-3 font-semibold text-slate-900 dark:text-slate-100">
-                          {c.symbol}
-                        </td>
-                        <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
-                          {c.weightPct.toFixed(1)}%
-                        </td>
-                        <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
-                          {c.standaloneVolBps.toFixed(1)}bp
-                        </td>
-                        <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
-                          {c.marginalRiskBps.toFixed(1)}bp
-                        </td>
-                        <td className="py-1.5 px-3 text-right font-semibold text-slate-900 dark:text-slate-100">
-                          {c.riskContributionPct.toFixed(1)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+
+                <div>
+                  <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Marginal &amp; Component Risk Contribution (Signed Σ)
+                    </h3>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      Top {Math.min(10, spectralControl.contributions.length)} contributors
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-[290px] overflow-y-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <th scope="col" className="py-2 px-4">Symbol</th>
+                          <th scope="col" className="py-2 px-4 text-right">Weight</th>
+                          <th scope="col" className="py-2 px-4 text-right">Standalone σ</th>
+                          <th scope="col" className="py-2 px-4 text-right">Marginal Risk</th>
+                          <th scope="col" className="py-2 px-4 text-right">Risk Share</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                        {spectralControl.contributions.slice(0, 10).map((c) => (
+                          <tr key={c.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/35">
+                            <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                              {c.symbol}
+                            </td>
+                            <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                              {c.weightPct.toFixed(1)}%
+                            </td>
+                            <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                              {c.standaloneVolBps.toFixed(1)} bps
+                            </td>
+                            <td
+                              className={`py-2 px-4 text-right ${
+                                c.marginalRiskBps < 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {c.marginalRiskBps >= 0 ? '+' : ''}
+                              {c.marginalRiskBps.toFixed(1)} bps
+                            </td>
+                            <td
+                              className={`py-2 px-4 text-right font-semibold ${
+                                c.riskContributionPct < 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {c.riskContributionPct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
+
+              {symbolMetricsList.length > 0 && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Network Centrality Hubs (Shared Factor Exposure)
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Eigenvector centrality
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Symbol</th>
+                            <th scope="col" className="py-2 px-4">Cluster</th>
+                            <th scope="col" className="py-2 px-4 text-right">Centrality</th>
+                            <th scope="col" className="py-2 px-4 text-right">PC1 Load</th>
+                            <th scope="col" className="py-2 px-4 text-right">Mean Signed ρ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {topHubs.map((m) => (
+                            <tr key={m.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/35">
+                              <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                                {m.symbol}
+                              </td>
+                              <td className="py-2 px-4 font-sans text-slate-600 dark:text-slate-300 truncate max-w-[180px]">
+                                {m.clusterLabel}
+                              </td>
+                              <td className="py-2 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                                {m.eigenvectorCentrality.toFixed(3)}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                                {m.pc1Loading >= 0 ? '+' : ''}
+                                {m.pc1Loading.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-700 dark:text-slate-300">
+                                {m.avgSignedCorr >= 0 ? '+' : ''}
+                                {m.avgSignedCorr.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Top Residual Diversifiers (Signed Hedge Peers)
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Negative / lowest pair ρ
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Symbol</th>
+                            <th scope="col" className="py-2 px-4">Best Diversifying Peer</th>
+                            <th scope="col" className="py-2 px-4 text-right">Pair Residual ρ</th>
+                            <th scope="col" className="py-2 px-4 text-right">Mean Signed ρ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {topDiversifiers.map((m) => (
+                            <tr key={m.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/35">
+                              <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                                {m.symbol}
+                              </td>
+                              <td className="py-2 px-4 font-semibold text-sky-600 dark:text-sky-400">
+                                {m.mostDiversifyingPeer}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-right font-semibold ${
+                                  m.minSignedCorr < 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {m.minSignedCorr >= 0 ? '+' : ''}
+                                {m.minSignedCorr.toFixed(2)}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-600 dark:text-slate-400">
+                                {m.avgSignedCorr >= 0 ? '+' : ''}
+                                {m.avgSignedCorr.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
-          </SurfaceContent>
-        </Surface>
-      )}
+          </Surface>
+        );
+      })()}
     </div>
   );
 };

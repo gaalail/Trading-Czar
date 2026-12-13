@@ -381,8 +381,10 @@ async function startServer() {
   let lastResearchRefreshBarTs: string | null = null;
 
   function mapAlpacaRawBars(
-    rawBars: ReadonlyArray<{ t: string; o: number; h: number; l: number; c: number; v: number }>
+    rawBars: ReadonlyArray<{ t: string; o: number; h: number; l: number; c: number; v: number }>,
+    feed: 'iex' | 'sip' = 'iex'
   ): RawCandle[] {
+    const volumeSource = feed === 'iex' ? ('alpaca-iex' as const) : ('alpaca-sip' as const);
     return rawBars.map((b, idx) => {
       const d = new Date(b.t);
       const parts = Object.fromEntries(
@@ -404,6 +406,7 @@ async function startServer() {
         low: b.l,
         close: b.c,
         volume: b.v,
+        volumeSource,
       };
     });
   }
@@ -415,8 +418,8 @@ async function startServer() {
   ): Promise<Record<SymbolId, RawCandle[]>> {
     const out: Record<SymbolId, RawCandle[]> = {};
     if (symbolsToFetch.length === 0 || !cfg.configured) return out;
-    const startIso = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString();
-    const chunkSize = 15;
+    const startIso = new Date(Date.now() - 18 * 24 * 60 * 60 * 1000).toISOString();
+    const chunkSize = 6;
     for (let i = 0; i < symbolsToFetch.length; i += chunkSize) {
       const chunk = symbolsToFetch.slice(i, i + chunkSize);
       const bucket = new Map<string, Array<{ t: string; o: number; h: number; l: number; c: number; v: number }>>();
@@ -426,7 +429,7 @@ async function startServer() {
         const tokenParam: string = pageToken
           ? `&page_token=${encodeURIComponent(pageToken)}`
           : '';
-        const url: string = `${DATA_BASE_URL}/v2/stocks/bars?symbols=${encodeURIComponent(chunk.join(','))}&timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=10000&adjustment=split&feed=${cfg.feed}${tokenParam}`;
+        const url: string = `${DATA_BASE_URL}/v2/stocks/bars?symbols=${encodeURIComponent(chunk.join(','))}&timeframe=15Min&start=${encodeURIComponent(startIso)}&limit=10000&sort=asc&adjustment=split&feed=${cfg.feed}${tokenParam}`;
         const response: Response = await fetch(url, {
           headers: {
             'APCA-API-KEY-ID': cfg.apiKey,
@@ -449,18 +452,37 @@ async function startServer() {
         }
         pageToken = payload.next_page_token ?? null;
         pages += 1;
-      } while (pageToken && pages < 5);
+      } while (pageToken && pages < 10);
 
       const nowMs = Date.now();
       for (const [sym, bars] of bucket.entries()) {
         bars.sort((a, b) => a.t.localeCompare(b.t));
-        const mapped = mapAlpacaRawBars(bars);
+        const mapped = mapAlpacaRawBars(
+          bars,
+          cfg.feed === 'iex' ? 'iex' : cfg.feed === 'sip' ? 'sip' : undefined
+        );
         const { completed } = partitionCompletedRawCandles(mapped, nowMs);
         out[sym] =
           completed.length > limitPerSymbol
             ? completed.slice(-limitPerSymbol).map((bar, idx) => ({ ...bar, index: idx }))
             : completed;
       }
+    }
+
+    const stillMissing = symbolsToFetch.filter(
+      (sym) => !out[sym] || out[sym].length < 60
+    );
+    if (stillMissing.length > 0) {
+      await mapWithConcurrency(stillMissing, 4, async (sym) => {
+        try {
+          const single = await fetchSymbolBars(sym, limitPerSymbol, cfg);
+          if (single.length > (out[sym]?.length ?? 0)) {
+            out[sym] = single;
+          }
+        } catch {
+          // Preserve partial data if single-symbol fetch transients
+        }
+      });
     }
     return out;
   }
@@ -510,9 +532,12 @@ async function startServer() {
     spectralControl: SpectralControlSummary | null;
     informationTheory: InformationTheoryDiagnostics | null;
   }> {
+    const hasMissingResearch = RESEARCH_UNIVERSE_IDS.some(
+      (sym) => !researchCandlesCache[sym] || researchCandlesCache[sym].length < 60
+    );
     const needsFetch =
       forceRefresh ||
-      Object.keys(researchCandlesCache).length < RESEARCH_UNIVERSE_IDS.length - 5 ||
+      hasMissingResearch ||
       (barTimestamp !== null && barTimestamp !== lastResearchRefreshBarTs);
 
     if (needsFetch) {
@@ -522,12 +547,19 @@ async function startServer() {
         }
       }
       const missingSyms = RESEARCH_UNIVERSE_IDS.filter(
-        (sym) => !activeCandles[sym] || activeCandles[sym].length === 0
+        (sym) => !activeCandles[sym] || activeCandles[sym].length < 60
       );
       if (cfg.configured && missingSyms.length > 0) {
         try {
           const fetchedMulti = await fetchMultiSymbolBars(missingSyms, 140, cfg);
-          for (const [sym, rawBars] of Object.entries(fetchedMulti)) {
+          let consolidated = fetchedMulti;
+          if (cfg.feed === 'iex' && Object.keys(fetchedMulti).length > 0) {
+            const overlay = await enrichUniverseWithConsolidatedVolume(fetchedMulti).catch(
+              () => ({ barsBySymbol: fetchedMulti, overlaidSymbols: 0 })
+            );
+            consolidated = overlay.barsBySymbol ?? fetchedMulti;
+          }
+          for (const [sym, rawBars] of Object.entries(consolidated)) {
             if (rawBars.length > 0) {
               researchCandlesCache[sym] = enrichMarketIntelligence(rawBars);
             }
@@ -1460,6 +1492,7 @@ async function startServer() {
         low: b.l,
         close: b.c,
         volume: b.v,
+        volumeSource: cfg.feed === 'iex' ? ('alpaca-iex' as const) : ('alpaca-sip' as const),
       };
     });
     const { completed, inProgress } = partitionCompletedRawCandles(mapped, Date.now());

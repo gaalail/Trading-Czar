@@ -1966,99 +1966,105 @@ export function App() {
           tabIndex={-1}
           className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5 focus:outline-none"
         >
-          <Surface className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {alpacaStatus.configured && (
+          <Surface className="px-4 py-2.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {alpacaStatus.configured && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleToggleFeedMode}
+                    disabled={alpacaSyncing}
+                    title="Switch Live Desk between real Alpaca IEX bars and simulated bars (orders always remain local paper)"
+                    className="font-mono"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block w-1.5 h-1.5 rounded-full ${
+                        feedMode === 'alpaca'
+                          ? 'bg-emerald-500 dark:bg-emerald-400'
+                          : 'bg-slate-400 dark:bg-slate-500'
+                      }`}
+                    />
+                    {alpacaSyncing
+                      ? 'Syncing...'
+                      : feedMode === 'alpaca'
+                        ? `Feed: Alpaca ${alpacaStatus.feed.toUpperCase()}`
+                        : 'Feed: Simulated'}
+                  </Button>
+                )}
+
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={handleToggleFeedMode}
+                  onClick={advanceMarketBar}
                   disabled={alpacaSyncing}
-                  title="Switch Live Desk between real Alpaca IEX bars and simulated bars (orders always remain local paper)"
-                  className={
-                    feedMode === 'alpaca'
-                      ? 'font-mono border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/35'
-                      : 'font-mono'
-                  }
                 >
-                  {alpacaSyncing
-                    ? 'Syncing...'
-                    : feedMode === 'alpaca'
-                      ? `Feed: Alpaca ${alpacaStatus.feed.toUpperCase()}`
-                      : 'Feed: Simulated'}
+                  <StepForward className="w-3.5 h-3.5" />
+                  {feedMode === 'alpaca' ? 'Sync Live' : 'Step Bar'}
                 </Button>
-              )}
 
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={advanceMarketBar}
-                disabled={alpacaSyncing}
-              >
-                <StepForward className="w-3.5 h-3.5" />
-                {feedMode === 'alpaca' ? 'Sync Live' : 'Step Bar'}
-              </Button>
+                {hasAnyOpenPositions && (
+                  <Button
+                    variant="amber"
+                    size="sm"
+                    onClick={handleEmergencyFlatten}
+                    disabled={alpacaSyncing}
+                    title="Close all open long positions across all three strategy sleeves"
+                  >
+                    Flatten All
+                  </Button>
+                )}
 
-              {hasAnyOpenPositions && (
                 <Button
-                  variant="amber"
+                  variant="outline"
                   size="sm"
-                  onClick={handleEmergencyFlatten}
-                  disabled={alpacaSyncing}
-                  title="Close all open long positions across all three strategy sleeves"
+                  onClick={handleReset}
+                  title="Reset all strategy sleeves to $100,000 cash"
+                  aria-label="Reset portfolio sleeves"
                 >
-                  Flatten All
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
                 </Button>
-              )}
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleReset}
-                title="Reset all strategy sleeves to $100,000 cash"
-                aria-label="Reset portfolio sleeves"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">Pace</span>
-                <SegmentedControl<number>
-                  ariaLabel="Simulation bar pace"
-                  value={speedMs}
-                  onChange={setSpeedMs}
-                  mono
-                  options={[
-                    { value: 1200, label: '1x' },
-                    { value: 650, label: '2x' },
-                    { value: 260, label: '5x' },
-                  ]}
-                />
               </div>
 
-              <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" aria-hidden="true" />
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Pace</span>
+                  <SegmentedControl<number>
+                    ariaLabel="Simulation bar pace"
+                    value={speedMs}
+                    onChange={setSpeedMs}
+                    mono
+                    options={[
+                      { value: 1200, label: '1x' },
+                      { value: 650, label: '2x' },
+                      { value: 260, label: '5x' },
+                    ]}
+                  />
+                </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Auto-Trade
-                </span>
-                <Switch
-                  ariaLabel="Toggle autonomous AI execution"
-                  checked={autoExecuteAI}
-                  onCheckedChange={(nextVal) => {
-                    setAutoExecuteAI(nextVal);
-                    syncLiveConfig({ autoExecuteAI: nextVal });
-                  }}
-                  statusLabel={autoExecuteAI ? 'On' : 'Off'}
-                />
+                <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" aria-hidden="true" />
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Auto-Trade
+                  </span>
+                  <Switch
+                    ariaLabel="Toggle autonomous AI execution"
+                    checked={autoExecuteAI}
+                    onCheckedChange={(nextVal) => {
+                      setAutoExecuteAI(nextVal);
+                      syncLiveConfig({ autoExecuteAI: nextVal });
+                    }}
+                    statusLabel={autoExecuteAI ? 'On' : 'Off'}
+                  />
+                </div>
               </div>
             </div>
 
             {macroContext && (
-              <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                   <span>
                     Macro Regime:{' '}
@@ -2079,11 +2085,11 @@ export function App() {
                     <span>VIX {macroContext.vixLevel.toFixed(2)}</span>
                   )}
                   {macroContext.yield10yPct !== null && (
-                    <span>10Y {macroContext.yield10yPct.toFixed(2)}%</span>
+                    <span>US 10Y {macroContext.yield10yPct.toFixed(2)}%</span>
                   )}
                   {macroContext.yieldCurve10y2yPct !== null && (
                     <span>
-                      2s10s {macroContext.yieldCurve10y2yPct >= 0 ? '+' : ''}
+                      2s10s Spread {macroContext.yieldCurve10y2yPct >= 0 ? '+' : ''}
                       {macroContext.yieldCurve10y2yPct.toFixed(2)}%
                     </span>
                   )}
@@ -2285,9 +2291,9 @@ export function App() {
                 })}
               </section>
 
-              <Surface as="section" className="px-5 py-3.5 space-y-2.5">
+              <Surface as="section" className="px-5 py-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                       Czar Causal Meta-Allocator
                     </span>
@@ -2327,7 +2333,7 @@ export function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4">
-                  <div className="flex-1 min-w-[180px] h-1.5 rounded-full overflow-hidden bg-slate-100 dark:bg-[#070B12] flex">
+                  <div className="flex-1 min-w-[200px] h-1.5 rounded-full overflow-hidden bg-slate-100 dark:bg-[#070B12] flex">
                     <div
                       className="h-full bg-sky-500 dark:bg-sky-400 transition-all duration-200"
                       style={{
@@ -2347,25 +2353,51 @@ export function App() {
                       }}
                     />
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="inline-block w-2 h-2 rounded-xs bg-sky-500 dark:bg-sky-400" />
-                      Mom {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}%
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="inline-block w-2 h-2 rounded-xs bg-amber-500 dark:bg-amber-400" />
-                      MR {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}%
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="inline-block w-2 h-2 rounded-xs bg-emerald-500 dark:bg-emerald-400" />
-                      Ens {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
-                    </span>
-                    {activeSpectralSummary && (
-                      <span className="text-slate-500 dark:text-slate-400 border-l border-slate-200 dark:border-slate-700 pl-3">
-                        N_eff {activeSpectralSummary.effectiveIndependentBets.toFixed(1)}/{activeSpectralSummary.symbolCount} ·{' '}
-                        H_spec {activeSpectralSummary.spectralEntropy.toFixed(2)} ·{' '}
-                        {activeSpectralSummary.diversificationScale.toFixed(2)}x
+                  <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-block w-2 h-2 rounded-xs bg-sky-500 dark:bg-sky-400" />
+                        Momentum {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}%
                       </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-block w-2 h-2 rounded-xs bg-amber-500 dark:bg-amber-400" />
+                        Mean-Rev {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}%
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-block w-2 h-2 rounded-xs bg-emerald-500 dark:bg-emerald-400" />
+                        Ensemble {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                    {activeSpectralSummary && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-500 dark:text-slate-400">
+                        <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-700">
+                          |
+                        </span>
+                        <span>
+                          Effective Bets{' '}
+                          <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                            {activeSpectralSummary.effectiveIndependentBets.toFixed(1)}/{activeSpectralSummary.symbolCount}
+                          </strong>
+                        </span>
+                        <span>
+                          Entropy{' '}
+                          <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                            {activeSpectralSummary.spectralEntropy.toFixed(2)}
+                          </strong>
+                        </span>
+                        <span>
+                          Spectral Scale{' '}
+                          <strong
+                            className={`font-semibold ${
+                              activeSpectralSummary.diversificationScale >= 0.98
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {activeSpectralSummary.diversificationScale.toFixed(2)}×
+                          </strong>
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2448,9 +2480,9 @@ export function App() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500 dark:text-slate-400">SPY Corr · β · Residual</div>
+                      <div className="text-slate-500 dark:text-slate-400">SPY Corr · Beta · Residual</div>
                       <div className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
-                        r={breadth.corrToSpy.toFixed(2)} · β={breadth.betaToSpy.toFixed(2)} ·{' '}
+                        Corr {breadth.corrToSpy.toFixed(2)} · β {breadth.betaToSpy.toFixed(2)} ·{' '}
                         {breadth.residualZScore20 >= 0 ? '+' : ''}
                         {breadth.residualZScore20.toFixed(2)}σ
                       </div>
