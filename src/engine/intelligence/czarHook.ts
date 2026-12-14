@@ -629,6 +629,8 @@ export function summarizeCzarAttributionLog(
     'CZAR_HARD_VETO',
     'EV_GATE',
     'OPEN_STABILIZATION',
+    'COOLDOWN_GUARD',
+    'RISK_GATEWAY',
   ] as const;
 
   const byBlockedStage: CzarAttributionStageStats[] = stageOrder

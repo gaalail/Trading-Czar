@@ -301,6 +301,8 @@ export interface Candle extends RawCandle {
   /** Elastic Liquidity Absorption Yield/Fracture index Y_t = tailExcess * max(0, sign(Zp) * deltaT). */
   czarYield?: number;
   czarElasticState?: CzarElasticState;
+  /** Strictly causal log-range price-impact Z-score (clock-adjusted dollar volume normalized). */
+  obsRangeImpactZ?: number;
 }
 
 export type CzarElasticState =
@@ -593,7 +595,9 @@ export type CzarBlockedStage =
   | 'CONFIDENCE_GATE'
   | 'META_LABELER'
   | 'CZAR_HARD_VETO'
-  | 'EV_GATE';
+  | 'EV_GATE'
+  | 'COOLDOWN_GUARD'
+  | 'RISK_GATEWAY';
 
 export type CzarAdmissionEffect =
   | 'admitted-by-czar'

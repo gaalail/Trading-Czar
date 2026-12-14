@@ -12,6 +12,11 @@ import { getSectorBenchmarkCandidates } from '../engine/intelligence/observation
 import { downloadTextFile } from '../lib/download';
 import { parseJsonResponse } from '../lib/safeJson';
 import {
+  isWfoShadowCsvText,
+  parseWfoShadowCsv,
+  type WfoShadowDataset,
+} from '../engine/intelligence/shadowCsvAnalyzer';
+import {
   runPortfolioWalkForward,
   runPortfolioWalkForwardWithDiagnostics,
   runWalkForwardMatrix,
@@ -60,6 +65,7 @@ interface BacktestMatrixViewProps {
   onSelectStrategyAndSymbol: (strategyId: StrategyId, symbol: BacktestRow['symbol']) => void;
   onSaveExperiment: (row: BacktestRow) => void;
   onSavePortfolioExperiment: (summary: PortfolioBacktestSummary) => void;
+  onOpenShadowCsv?: (dataset?: WfoShadowDataset) => void;
 }
 
 type SortKey =
@@ -82,6 +88,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   onSelectStrategyAndSymbol,
   onSaveExperiment,
   onSavePortfolioExperiment,
+  onOpenShadowCsv,
 }) => {
   const [universeScope, setUniverseScope] = useState<'core' | 'research-equities'>('core');
   const universeSymbols = useMemo(() => {
@@ -224,6 +231,12 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
+      if (isWfoShadowCsvText(text) && onOpenShadowCsv) {
+        const shadowDataset = parseWfoShadowCsv(text, file.name);
+        setDatasetError(null);
+        onOpenShadowCsv(shadowDataset);
+        return;
+      }
       const parsed = parseHistoricalOhlcvCsv(text, file.name);
       setCustomDatasets((prev) => ({
         ...prev,
@@ -705,6 +718,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                 <Activity className="w-3.5 h-3.5" />
                 {showDiagnostics ? 'Hide Czar Diagnostics' : 'Inspect Czar Diagnostics'}
               </Button>
+              {onOpenShadowCsv && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => onOpenShadowCsv()}
+                >
+                  Shadow CSV Forensics
+                </Button>
+              )}
             </div>
           </div>
           <div className="overflow-x-auto">

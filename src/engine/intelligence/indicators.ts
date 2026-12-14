@@ -130,6 +130,9 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
   let priorRegularClose = rawCandles[0]?.close ?? 100;
   let sessionGapPct = 0;
 
+  // Strictly causal price-impact normalization computed once in O(N) over rawCandles
+  const impactSeries = computeCausalPriceImpactSeries(rawCandles);
+
   for (let i = 0; i < rawCandles.length; i++) {
     const c = rawCandles[i];
     const dayKey = extractSessionDateKey(c.timestamp);
@@ -471,6 +474,9 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       czarTailExcess,
       czarYield,
       czarElasticState,
+      ...(typeof impactSeries[i]?.obsRangeImpactZ === 'number'
+        ? { obsRangeImpactZ: impactSeries[i].obsRangeImpactZ }
+        : {}),
     });
   }
 

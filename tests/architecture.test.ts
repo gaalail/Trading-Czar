@@ -1,4 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  analyzeWfoShadowDataset,
+  DEFAULT_SHADOW_REPLAY_FILTERS,
+  isWfoShadowCsvText,
+  parseWfoShadowCsv,
+  replayShadowFilters,
+} from '../src/engine/intelligence/shadowCsvAnalyzer';
 import {
   generateRawSeries,
   generateSampleScenarioSeries,
@@ -5017,7 +5026,434 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(breakoutEval.wouldVetoBuy).toBe(false);
     expect(breakoutEval.shadowScoreDelta).toBeLessThanOrEqual(0);
   });
+
+  it('parses WFO Shadow Diagnostic CSVs, surfaces gate inversion & feature separation, and replays counterfactual filters cleanly', () => {
+    const header = [
+      'Scope',
+      'Strategy',
+      'Symbol',
+      'OpenedAt',
+      'OpenedIndex',
+      'Status',
+      'FinalAction',
+      'BlockedStage',
+      'AdmissionEffect',
+      'PreCzarProb',
+      'PostCzarProb',
+      'CzarScoreDelta',
+      'CzarSizeScale',
+      'MetaPassProb',
+      'NetEvBps',
+      'CzarFactor',
+      'CzarYield',
+      'CzarElasticState',
+      'CzarTrendDelta',
+      'CzarVolZ',
+      'CzarRegimeScale',
+      'Regime',
+      'AtrNorm',
+      'BreadthSupport',
+      'VolumeSource',
+      'ObsRangeImpactZ',
+      'ObsSectorBench',
+      'ObsSectorRes4Bps',
+      'RLE',
+      'RLE_Z',
+      'RLE_RankPct',
+      'RLE_Persistence',
+      'RLE_InfoRatio',
+      'LAA',
+      'CIS',
+      'VTP',
+      'PreQuantProb',
+      'PostQuantProb',
+      'QuantScoreDelta',
+      'QuantSizeScale',
+      'QuantAdmissionEffect',
+      'ExitReason',
+      'BarsHeld',
+      'VirtualNetPnlPct',
+      'OutcomeLabel',
+    ].join(',');
+
+    const fixtureCsv = [
+      header,
+      [
+        'OOS',
+        'mean-reversion',
+        'NVDA',
+        '11-17 11:00',
+        '10',
+        'RESOLVED',
+        'BUY',
+        'NONE',
+        'admitted-by-czar',
+        '0.54',
+        '0.63',
+        '0.09',
+        '1.05',
+        '0.68',
+        '18.5',
+        '1.25',
+        '0.08',
+        'stretched-high',
+        '0.12',
+        '0.60',
+        '1.00',
+        'Mean Reverting',
+        '0.92',
+        '0.68',
+        'alpaca',
+        '-0.75',
+        'XLK',
+        '14.2',
+        '0.12',
+        '-0.45',
+        '0.40',
+        '0.62',
+        '0.85',
+        '0.30',
+        '0.22',
+        '0.20',
+        '0.54',
+        '0.54',
+        '0.00',
+        '1.00',
+        'pass-unchanged',
+        'TP',
+        '5',
+        '1.20',
+        '1',
+      ].join(','),
+      [
+        'OOS',
+        'neural-perceptron',
+        'TSLA',
+        '11-18 10:00',
+        '14',
+        'RESOLVED',
+        'BUY',
+        'NONE',
+        'pass-unchanged',
+        '0.59',
+        '0.58',
+        '-0.01',
+        '0.95',
+        '0.61',
+        '4.0',
+        '-0.20',
+        '-0.02',
+        'neutral',
+        '-0.15',
+        '0.10',
+        '0.85',
+        'High Volatility',
+        '1.48',
+        '0.24',
+        'alpaca',
+        '1.45',
+        'XLY',
+        '-18.5',
+        '-0.30',
+        '1.60',
+        '0.91',
+        '0.35',
+        '-0.40',
+        '-0.40',
+        '-0.25',
+        '-0.10',
+        '0.59',
+        '0.59',
+        '0.00',
+        '1.00',
+        'pass-unchanged',
+        'SL',
+        '1',
+        '-1.50',
+        '0',
+      ].join(','),
+      [
+        'OOS',
+        'mean-reversion',
+        'AAPL',
+        '11-17 11:30',
+        '16',
+        'RESOLVED',
+        'HOLD',
+        'EV_GATE',
+        'pass-unchanged',
+        '0.56',
+        '0.57',
+        '0.01',
+        '1.00',
+        '0.64',
+        '-12.0',
+        '0.35',
+        '0.04',
+        'neutral',
+        '0.05',
+        '0.20',
+        '1.00',
+        'Consolidation',
+        '0.65',
+        '0.64',
+        'alpaca',
+        '-0.62',
+        'XLK',
+        '9.5',
+        '0.05',
+        '-0.30',
+        '0.44',
+        '0.55',
+        '0.48',
+        '0.22',
+        '0.18',
+        '0.15',
+        '0.52',
+        '0.56',
+        '0.04',
+        '1.08',
+        'admitted-by-quant',
+        'TP',
+        '6',
+        '0.80',
+        '1',
+      ].join(','),
+    ].join('\n');
+
+    expect(isWfoShadowCsvText(fixtureCsv)).toBe(true);
+    expect(isWfoShadowCsvText('timestamp,open,high,low,close,volume\n2025-01-01,100,101,99,100.5,1000')).toBe(false);
+
+    const parsed = parseWfoShadowCsv(fixtureCsv, 'fixture-shadow.csv');
+    expect(parsed.totalRows).toBe(3);
+    expect(parsed.resolvedRows).toBe(3);
+    const analysis = analyzeWfoShadowDataset(parsed.rows);
+    expect(analysis.executedCount).toBe(2);
+    expect(analysis.resolvedCount).toBe(3);
+    expect(analysis.byBlockedStage.some((s) => s.key === 'EV_GATE' && s.totalCount === 1)).toBe(true);
+    expect(analysis.byClockSlot.some((s) => s.key === '10:00' && s.totalCount === 1)).toBe(true);
+
+    const filtered = replayShadowFilters(parsed.rows, {
+      ...DEFAULT_SHADOW_REPLAY_FILTERS,
+      scopeMode: 'PASSED_META_OR_EV',
+      excludeMorningWindow: true,
+      maxObsRangeImpactZ: 0.5,
+    });
+    expect(filtered.matchedCount).toBe(2);
+    expect(filtered.winRatePct).toBeCloseTo(100, 3);
+    expect(filtered.avgNetPnlPct).toBeCloseTo(1.0, 3);
+    expect(filtered.deltaAvgPnlPct).toBeGreaterThan(0);
+
+    const attachedPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/trading-czar-wfo-shadow-all_d0e06e57.csv'
+    );
+    if (fs.existsSync(attachedPath)) {
+      const attachedText = fs.readFileSync(attachedPath, 'utf8');
+      expect(isWfoShadowCsvText(attachedText)).toBe(true);
+      const attachedDs = parseWfoShadowCsv(attachedText, 'trading-czar-wfo-shadow-all.csv');
+      expect(attachedDs.totalRows).toBe(5276);
+      expect(attachedDs.resolvedRows).toBe(5273);
+      const attachedAnalysis = analyzeWfoShadowDataset(attachedDs.rows);
+      expect(attachedAnalysis.executedCount).toBe(154);
+      expect(attachedAnalysis.featureSeparation.length).toBeGreaterThan(5);
+      expect(attachedAnalysis.findings.some((f) => f.id === 'ev-gate-inversion')).toBe(true);
+      expect(attachedAnalysis.findings.some((f) => f.id === 'adverse-gate-selectivity')).toBe(true);
+
+      const cleanReplay = replayShadowFilters(attachedDs.rows, {
+        ...DEFAULT_SHADOW_REPLAY_FILTERS,
+        scopeMode: 'PASSED_META_OR_EV',
+        excludeMorningWindow: true,
+        maxObsRangeImpactZ: 0.0,
+      });
+      expect(cleanReplay.avgNetPnlPct).not.toBeNull();
+      expect(cleanReplay.baselineExecutedAvgPnlPct).not.toBeNull();
+      expect(cleanReplay.avgNetPnlPct!).toBeGreaterThan(cleanReplay.baselineExecutedAvgPnlPct!);
+    }
+  });
+
+  it('scales EV reward and risk horizons symmetrically, enforces O(1) causal obsRangeImpactZ chop guard, de-inflates Open Drive, and separates COOLDOWN_GUARD / RISK_GATEWAY attribution', () => {
+    const { rawCandles } = generateRawSeries('NVDA', 90, 9191);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const prefixEnriched = enrichMarketIntelligence(rawCandles.slice(0, 60));
+    const impactSeries = computeCausalPriceImpactSeries(rawCandles);
+
+    // 1. Causal obsRangeImpactZ is stamped in O(N) on Candle and matches prefix computation strictly
+    expect(enriched[59].obsRangeImpactZ).toBe(impactSeries[59].obsRangeImpactZ);
+    expect(prefixEnriched[59].obsRangeImpactZ).toBe(enriched[59].obsRangeImpactZ);
+
+    // 2. EV Gate horizon symmetry: afternoon 14:30 bar scales both reward and risk instead of collapsing EV while 15:30 ultra-late bar still fails
+    const baseTail = enriched[enriched.length - 1];
+    const config = STRATEGIES['neural-perceptron'];
+    const guards = computeAtrScaledRiskGuards(baseTail, config);
+    const afternoonEv = computeSessionEvAndKelly({
+      candle: { ...baseTail, timestamp: '12-09 14:30', isRegularHours: true, er5: 0.72 },
+      config,
+      guards,
+      winProb: 0.56,
+      effectiveMaxBars: 14,
+      flattenBeforeClose: true,
+    });
+    const morningEv = computeSessionEvAndKelly({
+      candle: { ...baseTail, timestamp: '12-09 10:15', isRegularHours: true, er5: 0.72 },
+      config,
+      guards,
+      winProb: 0.56,
+      effectiveMaxBars: 14,
+      flattenBeforeClose: true,
+    });
+    expect(afternoonEv.remainingSessionBars).toBe(4);
+    expect(afternoonEv.netEvBps).toBeGreaterThan(0);
+    expect(Math.abs(morningEv.netEvBps - afternoonEv.netEvBps)).toBeLessThan(80);
+
+    // 3. O(1) fragile obsRangeImpactZ spike blocks neural-perceptron at LIQUIDITY_CHOP_GUARD without altering mean-reversion
+    const highImpactCandle: Candle = {
+      ...baseTail,
+      timestamp: '12-09 13:30',
+      sessionWindow: 'Midday Chop',
+      isRegularHours: true,
+      regime: 'Trend Up',
+      ema9: baseTail.ema21 * 1.03,
+      macdHist: baseTail.atr14 * 2.0,
+      adx14: 34,
+      plusDi14: 32,
+      minusDi14: 12,
+      rsi14: 58,
+      zScore20: 0.65,
+      volumeZ: 1.1,
+      rvol20: 1.35,
+      clv: 0.58,
+      er5: 0.68,
+      er20: 0.58,
+      atrPct20Norm: 0.95,
+      vwap: baseTail.close * 0.99,
+      vwapDistancePct: 1.0,
+      vwapReclaim: false,
+      liquiditySweepReclaim: false,
+      obsRangeImpactZ: 1.62,
+    };
+    const highImpactSeries = [...enriched.slice(0, -1), highImpactCandle];
+    const momImpactDec = evaluateModel(
+      'NVDA',
+      highImpactSeries,
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_META_WEIGHTS }
+    );
+    expect(momImpactDec.action).toBe('HOLD');
+    expect(momImpactDec.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
+    expect(momImpactDec.rationale).toContain('ImpactZ 1.62');
+
+    const mrImpactDec = evaluateModel(
+      'NVDA',
+      [
+        ...enriched.slice(0, -1),
+        {
+          ...highImpactCandle,
+          regime: 'Mean Reverting',
+          zScore20: -1.65,
+          rsi14: 29,
+          clv: 0.35,
+        },
+      ],
+      STRATEGIES['mean-reversion'],
+      DEFAULT_WEIGHTS,
+      false,
+      0,
+      undefined,
+      { metaWeights: DEFAULT_META_WEIGHTS }
+    );
+    expect(mrImpactDec.czarAttribution?.blockedStage).not.toBe('LIQUIDITY_CHOP_GUARD');
+
+    // 4. Open Drive weak/wide bar applies confirmation threshold shift instead of 1.2x inflation
+    const openWeakBar: Candle = {
+      ...baseTail,
+      timestamp: '12-09 10:15',
+      sessionWindow: 'Open Drive',
+      isRegularHours: true,
+      regime: 'High Volatility',
+      rvol20: 0.72,
+      clv: -0.05,
+      atrPct20Norm: 1.25,
+    };
+    const openWeakDec = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), openWeakBar],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(openWeakDec.effectiveEntryThreshold).toBeGreaterThan(config.confidenceThreshold);
+
+    // 5. Phase 3 attribution honesty: cooldown-skipped BUY becomes COOLDOWN_GUARD, risk-rejected BUY becomes RISK_GATEWAY
+    const buyReadyCandle: Candle = {
+      ...baseTail,
+      timestamp: '12-09 13:30',
+      sessionWindow: 'Midday Chop',
+      isRegularHours: true,
+      regime: 'Trend Up',
+      ema9: baseTail.ema21 * 1.03,
+      macdHist: baseTail.atr14 * 2.0,
+      adx14: 34,
+      plusDi14: 32,
+      minusDi14: 12,
+      rsi14: 58,
+      zScore20: 0.65,
+      volumeZ: 1.2,
+      rvol20: 1.45,
+      clv: 0.62,
+      er5: 0.72,
+      er20: 0.62,
+      atrPct20Norm: 0.95,
+      obsRangeImpactZ: -0.25,
+      vwap: baseTail.close * 0.99,
+      vwapDistancePct: 1.0,
+    };
+    const buySeries = [...enriched.slice(0, -1), buyReadyCandle];
+    const cleanConfig = {
+      ...STRATEGIES['neural-perceptron'],
+      useMetaLabeling: false,
+      useEvKellyGate: false,
+      useCzarFactor: false,
+      useLiveQuantSignals: false,
+    };
+    const previewBuy = evaluateModel('NVDA', buySeries, cleanConfig, DEFAULT_WEIGHTS, false, 0);
+    expect(previewBuy.action).toBe('BUY');
+
+    const marketMap: Record<SymbolId, Candle[]> = { NVDA: buySeries };
+    const cooldownPortfolio = createInitialPortfolio('neural-perceptron', 100000, marketMap);
+    cooldownPortfolio.cooldownTriggeredAtTimestampBySymbol = { NVDA: buyReadyCandle.timestamp };
+    const afterCooldown = stepAISignals(
+      cooldownPortfolio,
+      marketMap,
+      cleanConfig,
+      true,
+      DEFAULT_RISK_LIMITS,
+      { recordAttributionLog: true }
+    );
+    expect(afterCooldown.portfolio.trades).toHaveLength(0);
+    expect(afterCooldown.portfolio.attributionLog?.[0]?.finalAction).toBe('HOLD');
+    expect(afterCooldown.portfolio.attributionLog?.[0]?.blockedStage).toBe('COOLDOWN_GUARD');
+
+    const riskPortfolio = createInitialPortfolio('neural-perceptron', 100000, marketMap);
+    const afterRisk = stepAISignals(
+      riskPortfolio,
+      marketMap,
+      cleanConfig,
+      true,
+      { ...DEFAULT_RISK_LIMITS, maxOrderNotional: 1 },
+      { recordAttributionLog: true }
+    );
+    expect(afterRisk.portfolio.trades).toHaveLength(0);
+    expect(afterRisk.portfolio.attributionLog?.[0]?.finalAction).toBe('HOLD');
+    expect(afterRisk.portfolio.attributionLog?.[0]?.blockedStage).toBe('RISK_GATEWAY');
+  });
 });
+
 
 
 

@@ -1966,11 +1966,14 @@ export function stepAISignals(
 
     // Phase 3: Rank BUY candidates cross-sectionally by highest conviction & score (eliminates NVDA-first bias)
     if (entriesEnabled) {
+      const cooldownSkippedSymbols = new Set<SymbolId>();
+      const riskRejectedSymbols = new Set<SymbolId>();
       const buyCandidates = evaluated
         .filter((item) => {
           if (item.decision.action !== 'BUY') return false;
           const latestBar = item.candles[item.candles.length - 1];
           const cooldownTs = nextPortfolio.cooldownTriggeredAtTimestampBySymbol?.[item.symbol];
+          let passedCooldown = true;
           if (cooldownTs) {
             let triggeredPos = -1;
             for (let k = item.candles.length - 1; k >= 0; k--) {
@@ -1980,12 +1983,16 @@ export function stepAISignals(
               }
             }
             if (triggeredPos >= 0) {
-              return (item.candles.length - 1) - triggeredPos > 3;
+              passedCooldown = (item.candles.length - 1) - triggeredPos > 3;
             }
-            return true;
+          } else {
+            const cooldownUntil = nextPortfolio.cooldownUntilIndexBySymbol?.[item.symbol] ?? -1;
+            passedCooldown = latestBar.index > cooldownUntil;
           }
-          const cooldownUntil = nextPortfolio.cooldownUntilIndexBySymbol?.[item.symbol] ?? -1;
-          return latestBar.index > cooldownUntil;
+          if (!passedCooldown) {
+            cooldownSkippedSymbols.add(item.symbol);
+          }
+          return passedCooldown;
         })
         .sort((a, b) => {
           const scoreA =
@@ -2066,7 +2073,9 @@ export function stepAISignals(
               : {}),
           }
         );
-        if (options?.deskExposures && nextPortfolio.trades.length > beforeTrades) {
+        if (nextPortfolio.trades.length === beforeTrades) {
+          riskRejectedSymbols.add(item.symbol);
+        } else if (options?.deskExposures) {
           const fill = nextPortfolio.trades[0];
           const eq = Math.max(1, computeTotalEquity(nextPortfolio, marketBySymbol));
           const addedWeight = (fill.quantity * fill.price) / eq;
@@ -2074,6 +2083,29 @@ export function stepAISignals(
           options.deskExposures.symbolStackRatio[item.symbol] =
             (options.deskExposures.symbolStackRatio[item.symbol] ?? 0) + addedWeight;
         }
+      }
+
+      if (
+        options?.recordAttributionLog !== false &&
+        (cooldownSkippedSymbols.size > 0 || riskRejectedSymbols.size > 0) &&
+        nextPortfolio.attributionLog &&
+        nextPortfolio.attributionLog.length > 0
+      ) {
+        nextPortfolio = {
+          ...nextPortfolio,
+          attributionLog: nextPortfolio.attributionLog.map((rec) => {
+            if (rec.status !== 'OPEN' || rec.finalAction !== 'BUY') return rec;
+            const latestTs = marketBySymbol[rec.symbol]?.slice(-1)[0]?.timestamp;
+            if (!latestTs || rec.openedAtTimestamp !== latestTs) return rec;
+            if (cooldownSkippedSymbols.has(rec.symbol)) {
+              return { ...rec, finalAction: 'HOLD', blockedStage: 'COOLDOWN_GUARD' };
+            }
+            if (riskRejectedSymbols.has(rec.symbol)) {
+              return { ...rec, finalAction: 'HOLD', blockedStage: 'RISK_GATEWAY' };
+            }
+            return rec;
+          }),
+        };
       }
     }
   }

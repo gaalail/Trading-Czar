@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  FileSpreadsheet,
   FlaskConical,
   HelpCircle,
   Menu,
@@ -28,6 +29,7 @@ import {
   type AlpacaBridgeStatus,
   type LiveServerMeta,
 } from './components/RiskGovernanceView';
+import { ShadowCsvAnalyzer } from './components/ShadowCsvAnalyzer';
 import { StrategyConfigView } from './components/StrategyConfigView';
 import { TradeLedgerView } from './components/TradeLedgerView';
 import { AnimatedNumber } from './components/ui/AnimatedNumber';
@@ -83,6 +85,7 @@ import {
   STRATEGIES,
   STRATEGY_LIST,
 } from './engine/strategies';
+import type { WfoShadowDataset } from './engine/intelligence/shadowCsvAnalyzer';
 import type {
   BacktestRow,
   Candle,
@@ -104,7 +107,7 @@ import type {
   UniverseEligibilitySummary,
 } from './engine/types';
 
-type NavTab = 'desk' | 'strategy' | 'ledger' | 'risk' | 'backtest' | 'experiments';
+type NavTab = 'desk' | 'strategy' | 'ledger' | 'risk' | 'backtest' | 'shadow' | 'experiments';
 
 interface MarketWorkspace {
   candlesBySymbol: Record<SymbolId, Candle[]>;
@@ -230,6 +233,7 @@ export function App() {
   const [speedMs, setSpeedMs] = useState<number>(900);
   const [autoExecuteAI, setAutoExecuteAI] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [uploadedShadowDataset, setUploadedShadowDataset] = useState<WfoShadowDataset | null>(null);
   const [resetSalt, setResetSalt] = useState(101);
   const [alpacaStatus, setAlpacaStatus] = useState<AlpacaBridgeStatus>({
     configured: false,
@@ -1807,6 +1811,7 @@ export function App() {
     { id: 'ledger', label: 'Execution Ledger', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'risk', label: 'Risk & Governance', icon: <Shield className="w-4 h-4" /> },
     { id: 'backtest', label: 'Walk-Forward Lab', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'shadow', label: 'Shadow Forensics', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'experiments', label: 'Experiments', icon: <FlaskConical className="w-4 h-4" /> },
   ];
 
@@ -3718,6 +3723,19 @@ export function App() {
               }}
               onSaveExperiment={handleSaveBacktestExperiment}
               onSavePortfolioExperiment={handleSavePortfolioExperiment}
+              onOpenShadowCsv={(dataset) => {
+                if (dataset) {
+                  setUploadedShadowDataset(dataset);
+                }
+                setActiveTab('shadow');
+              }}
+            />
+          )}
+
+          {activeTab === 'shadow' && (
+            <ShadowCsvAnalyzer
+              externalDataset={uploadedShadowDataset}
+              onDatasetLoaded={setUploadedShadowDataset}
             />
           )}
 

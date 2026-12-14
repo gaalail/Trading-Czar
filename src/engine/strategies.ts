@@ -410,10 +410,9 @@ export function computeSessionEvAndKelly(params: {
       ? Math.max(0, Math.floor((15 * 60 + 45 - minsCloseEt) / 15))
       : effectiveMaxBars;
 
-  const horizonFactor = Math.min(
-    1,
-    Math.pow(Math.max(0.25, remainingSessionBars) / Math.max(1, effectiveMaxBars), 0.75)
-  );
+  const horizonRatio = Math.max(0.25, remainingSessionBars) / Math.max(1, effectiveMaxBars);
+  const rewardHorizonFactor = Math.min(1, Math.pow(horizonRatio, 0.62));
+  const riskHorizonFactor = Math.min(1, Math.max(0.42, Math.pow(horizonRatio, 0.45)));
 
   const estShares = Math.floor(
     (assumedEquity * config.maxPositionPct * guards.sizeScale) / Math.max(0.01, candle.close)
@@ -454,8 +453,8 @@ export function computeSessionEvAndKelly(params: {
       ? (1 - empWeight) * guards.stopLossPct + empWeight * calibration.avgLossPct
       : guards.stopLossPct;
 
-  const rewardBps = empRewardPct * 10000 * horizonFactor;
-  const riskBps = Math.max(25, empLossPct * 10000);
+  const rewardBps = empRewardPct * 10000 * rewardHorizonFactor;
+  const riskBps = Math.max(25, empLossPct * 10000 * riskHorizonFactor);
   const grossEvBps = pWin * rewardBps - (1 - pWin) * riskBps;
   const netEvBps = Number((grossEvBps - roundTripCostBps).toFixed(2));
   const evFloorBps = Number(Math.max(6, roundTripCostBps * 0.4).toFixed(2));
@@ -935,11 +934,17 @@ export function evaluateModel(
 
   if (config.useTimeOfDayFilter && !hasOpenPosition) {
     if (current.sessionWindow === 'Open Drive') {
-      todTrendScale = 1.2;
-      todRevertScale = 0.78;
-      trendScale *= 1.2;
-      revertScale *= 0.78;
-      if (barRvol < 0.85) {
+      // Avoid 1.2x opening-volatility inflation after 10:00 ET; require extra confirmation on wide/weak open bars
+      todTrendScale = 0.96;
+      todRevertScale = 0.82;
+      trendScale *= 0.96;
+      revertScale *= 0.82;
+      if (
+        barRvol < 0.85 ||
+        barClv < 0.12 ||
+        (current.atrPct20Norm ?? 1) > 1.15 ||
+        current.regime === 'High Volatility'
+      ) {
         entryThresholdShift += 0.025;
       }
     } else if (current.sessionWindow === 'Midday Chop') {
@@ -1523,12 +1528,19 @@ export function evaluateModel(
     (effRvolForGuard < 0.45 &&
       (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
       (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28));
+  const barRangeImpactZ = current.obsRangeImpactZ;
+  const isFragileImpactSpike =
+    config.id !== 'mean-reversion' &&
+    typeof barRangeImpactZ === 'number' &&
+    ((barRangeImpactZ >= 1.35 && !current.vwapReclaim && !current.liquiditySweepReclaim) ||
+      barRangeImpactZ >= 1.85);
   const isDeadVolumeOrChopChase =
     !hasOpenPosition &&
     config.id !== 'mean-reversion' &&
     config.useAdxRegimeGate &&
     config.useMetaLabeling &&
     (isChronicallyThin ||
+      isFragileImpactSpike ||
       ((current.er5 ?? 0.5) < 0.16 && (current.er20 ?? 0.5) < 0.25) ||
       (current.rsi14 >= 66 && barClv <= -0.25));
 
@@ -1564,7 +1576,9 @@ export function evaluateModel(
         rawValue: `RVOL ${barRvol.toFixed(2)}x · ER5 ${((current.er5 ?? 0.5) * 100).toFixed(0)}% · RSI ${current.rsi14.toFixed(0)}`,
         contribution: -1.1,
       });
-      rationale = `Momentum quality guard blocked thin/choppy chase (RVOL ${barRvol.toFixed(2)}x, ER5 ${((current.er5 ?? 0.5) * 100).toFixed(0)}%, CLV ${barClv.toFixed(2)}, RSI ${current.rsi14.toFixed(1)}).`;
+      rationale = isFragileImpactSpike
+        ? `Momentum quality guard blocked fragile price-impact spike (ImpactZ ${(barRangeImpactZ ?? 0).toFixed(2)}, RVOL ${barRvol.toFixed(2)}x, CLV ${barClv.toFixed(2)}).`
+        : `Momentum quality guard blocked thin/choppy chase (RVOL ${barRvol.toFixed(2)}x, ER5 ${((current.er5 ?? 0.5) * 100).toFixed(0)}%, CLV ${barClv.toFixed(2)}, RSI ${current.rsi14.toFixed(1)}).`;
     } else if (!postPassedGate && vetoedOnPreCzarPass) {
       action = 'HOLD';
       czarVetoed = true;
@@ -1936,7 +1950,9 @@ export function adaptMetaWeights(
             : 0;
         const trendRegimeFit = isBearish
           ? -clampValue(0.35 + Math.max(0, adx - 16) / 15, 0.35, 1.3)
-          : clampValue((adx - 18) / 16, -0.5, 1.1) - stretchPen;
+          : s.emaSpread > 0
+            ? clampValue((adx - 18) / 16, -0.25, 1.1) - stretchPen
+            : clampValue((adx - 22) / 18, -0.6, 0.5) - stretchPen * 0.7;
         const vwapFairness =
           vwapDist >= -0.35 && vwapDist <= 0.9
             ? 0.42

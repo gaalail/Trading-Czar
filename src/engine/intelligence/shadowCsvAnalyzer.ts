@@ -1,0 +1,881 @@
+export interface WfoShadowRow {
+  rowNumber: number;
+  scope: string;
+  strategy: string;
+  symbol: string;
+  openedAt: string;
+  openedDate: string;
+  openedTime: string;
+  openedIndex: number;
+  status: string;
+  finalAction: string;
+  blockedStage: string;
+  admissionEffect: string;
+  preCzarProb: number | null;
+  postCzarProb: number | null;
+  czarScoreDelta: number | null;
+  czarSizeScale: number | null;
+  metaPassProb: number | null;
+  netEvBps: number | null;
+  czarFactor: number | null;
+  czarYield: number | null;
+  czarElasticState: string;
+  czarTrendDelta: number | null;
+  czarVolZ: number | null;
+  czarRegimeScale: number | null;
+  regime: string;
+  atrNorm: number | null;
+  breadthSupport: number | null;
+  volumeSource: string;
+  obsRangeImpactZ: number | null;
+  obsSectorBench: string;
+  obsSectorRes4Bps: number | null;
+  rle: number | null;
+  rleZ: number | null;
+  rleRankPct: number | null;
+  rlePersistence: number | null;
+  rleInfoRatio: number | null;
+  laa: number | null;
+  cis: number | null;
+  vtp: number | null;
+  preQuantProb: number | null;
+  postQuantProb: number | null;
+  quantScoreDelta: number | null;
+  quantSizeScale: number | null;
+  quantAdmissionEffect: string;
+  exitReason: string;
+  barsHeld: number | null;
+  virtualNetPnlPct: number | null;
+  outcomeLabel: number | null;
+}
+
+export interface WfoShadowDataset {
+  fileName: string;
+  totalRows: number;
+  resolvedRows: number;
+  openRows: number;
+  strategies: string[];
+  symbols: string[];
+  regimes: string[];
+  blockedStages: string[];
+  dateRangeLabel: string;
+  rows: WfoShadowRow[];
+}
+
+export interface ShadowSliceStats {
+  key: string;
+  label: string;
+  totalCount: number;
+  sharePct: number;
+  resolvedCount: number;
+  winCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+  sumNetPnlPct: number;
+  tpCount: number;
+  slCount: number;
+  verticalCount: number;
+  eodCount: number;
+}
+
+export interface ShadowDailyStats {
+  date: string;
+  allCount: number;
+  allResolved: number;
+  allWinRatePct: number | null;
+  allAvgNetPnlPct: number | null;
+  executedCount: number;
+  executedWinCount: number;
+  executedWinRatePct: number | null;
+  executedAvgNetPnlPct: number | null;
+  executedSumNetPnlPct: number;
+  evGateCount: number;
+  evGateWinRatePct: number | null;
+  evGateSumNetPnlPct: number;
+}
+
+export interface ShadowFeatureSeparationRow {
+  field: keyof WfoShadowRow;
+  label: string;
+  sampleCount: number;
+  meanWin: number;
+  meanLoss: number;
+  deltaWinMinusLoss: number;
+  bottomQuartileWinRatePct: number | null;
+  bottomQuartileAvgPnlPct: number | null;
+  topQuartileWinRatePct: number | null;
+  topQuartileAvgPnlPct: number | null;
+  quartileSpreadWrPct: number | null;
+  signalDirection: 'Aligned' | 'Inverted' | 'Flat';
+}
+
+export interface ShadowForensicFinding {
+  id: string;
+  severity: 'critical' | 'warning' | 'positive';
+  title: string;
+  metricSummary: string;
+  detail: string;
+}
+
+export interface ShadowReplayFilters {
+  scopeMode: 'EXECUTED_ONLY' | 'ALL_RESOLVED' | 'PASSED_META_OR_EV';
+  strategy: string;
+  regime: string;
+  blockedStage: string;
+  excludeMorningWindow: boolean;
+  maxObsRangeImpactZ: number | null;
+  minBreadthSupport: number | null;
+  minMetaPassProb: number | null;
+  rleZBand: 'ALL' | 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
+}
+
+export interface ShadowReplayOutcome {
+  matchedCount: number;
+  winCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+  sumNetPnlPct: number;
+  tpCount: number;
+  slCount: number;
+  verticalCount: number;
+  eodCount: number;
+  baselineExecutedCount: number;
+  baselineExecutedWinRatePct: number | null;
+  baselineExecutedAvgPnlPct: number | null;
+  deltaWinRatePct: number | null;
+  deltaAvgPnlPct: number | null;
+}
+
+export interface WfoShadowAnalysis {
+  totalRows: number;
+  resolvedCount: number;
+  openCount: number;
+  executedCount: number;
+  executedWinCount: number;
+  executedWinRatePct: number | null;
+  executedAvgNetPnlPct: number | null;
+  executedSumNetPnlPct: number;
+  allResolvedWinRatePct: number | null;
+  allResolvedAvgNetPnlPct: number | null;
+  selectivityLiftWrPct: number | null;
+  selectivityLiftAvgPnlPct: number | null;
+  avgBarsHeld: number | null;
+  byBlockedStage: ShadowSliceStats[];
+  byCzarAdmission: ShadowSliceStats[];
+  byQuantAdmission: ShadowSliceStats[];
+  byStrategy: ShadowSliceStats[];
+  byRegime: ShadowSliceStats[];
+  byElasticState: ShadowSliceStats[];
+  byExitReason: ShadowSliceStats[];
+  byBarsHeldBucket: ShadowSliceStats[];
+  byClockSlot: ShadowSliceStats[];
+  bySessionDate: ShadowDailyStats[];
+  topSymbolsByPnl: ShadowSliceStats[];
+  bottomSymbolsByPnl: ShadowSliceStats[];
+  featureSeparation: ShadowFeatureSeparationRow[];
+  findings: ShadowForensicFinding[];
+}
+
+export const DEFAULT_SHADOW_REPLAY_FILTERS: ShadowReplayFilters = {
+  scopeMode: 'EXECUTED_ONLY',
+  strategy: 'ALL',
+  regime: 'ALL',
+  blockedStage: 'ALL',
+  excludeMorningWindow: false,
+  maxObsRangeImpactZ: null,
+  minBreadthSupport: null,
+  minMetaPassProb: null,
+  rleZBand: 'ALL',
+};
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current);
+  return result;
+}
+
+function toOptNumber(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function isWfoShadowCsvText(csvText: string): boolean {
+  const firstLine = csvText.trim().split(/\r?\n/, 1)[0] ?? '';
+  const cols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
+  return (
+    cols.includes('blockedstage') &&
+    cols.includes('strategy') &&
+    cols.includes('symbol') &&
+    cols.includes('virtualnetpnlpct')
+  );
+}
+
+export function parseWfoShadowCsv(
+  csvText: string,
+  fileName = 'wfo-shadow.csv'
+): WfoShadowDataset {
+  const lines = csvText
+    .trim()
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error('WFO Shadow CSV is empty or missing data rows.');
+  }
+
+  const headers = parseCsvLine(lines[0]).map((h) => h.trim());
+  const idx = new Map<string, number>();
+  headers.forEach((h, i) => idx.set(h, i));
+
+  const required = ['Strategy', 'Symbol', 'OpenedAt', 'Status', 'FinalAction', 'BlockedStage'];
+  for (const col of required) {
+    if (!idx.has(col)) {
+      throw new Error(
+        `Missing required WFO Shadow column "${col}". Expected an exported trading-czar-wfo-shadow-*.csv file.`
+      );
+    }
+  }
+
+  const get = (cols: string[], name: string): string => {
+    const pos = idx.get(name);
+    return pos !== undefined && cols[pos] !== undefined ? cols[pos].trim() : '';
+  };
+
+  const rows: WfoShadowRow[] = [];
+  const strategiesSet = new Set<string>();
+  const symbolsSet = new Set<string>();
+  const regimesSet = new Set<string>();
+  const blockedStagesSet = new Set<string>();
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvLine(lines[i]);
+    if (cols.length < 6) continue;
+
+    const strategy = get(cols, 'Strategy');
+    const symbol = get(cols, 'Symbol');
+    const openedAt = get(cols, 'OpenedAt');
+    if (!strategy || !symbol || !openedAt) continue;
+
+    const [openedDateRaw, openedTimeRaw] = openedAt.split(' ');
+    const openedDate = openedDateRaw || openedAt;
+    const openedTime = openedTimeRaw || '00:00';
+    const regime = get(cols, 'Regime') || 'Unknown';
+    const blockedStage = get(cols, 'BlockedStage') || 'NONE';
+
+    strategiesSet.add(strategy);
+    symbolsSet.add(symbol);
+    regimesSet.add(regime);
+    blockedStagesSet.add(blockedStage);
+
+    rows.push({
+      rowNumber: i,
+      scope: get(cols, 'Scope') || 'ALL',
+      strategy,
+      symbol,
+      openedAt,
+      openedDate,
+      openedTime,
+      openedIndex: toOptNumber(get(cols, 'OpenedIndex')) ?? i,
+      status: get(cols, 'Status') || 'RESOLVED',
+      finalAction: get(cols, 'FinalAction') || 'HOLD',
+      blockedStage,
+      admissionEffect: get(cols, 'AdmissionEffect') || 'pass-unchanged',
+      preCzarProb: toOptNumber(get(cols, 'PreCzarProb')),
+      postCzarProb: toOptNumber(get(cols, 'PostCzarProb')),
+      czarScoreDelta: toOptNumber(get(cols, 'CzarScoreDelta')),
+      czarSizeScale: toOptNumber(get(cols, 'CzarSizeScale')),
+      metaPassProb: toOptNumber(get(cols, 'MetaPassProb')),
+      netEvBps: toOptNumber(get(cols, 'NetEvBps')),
+      czarFactor: toOptNumber(get(cols, 'CzarFactor')),
+      czarYield: toOptNumber(get(cols, 'CzarYield')),
+      czarElasticState: get(cols, 'CzarElasticState') || 'neutral',
+      czarTrendDelta: toOptNumber(get(cols, 'CzarTrendDelta')),
+      czarVolZ: toOptNumber(get(cols, 'CzarVolZ')),
+      czarRegimeScale: toOptNumber(get(cols, 'CzarRegimeScale')),
+      regime,
+      atrNorm: toOptNumber(get(cols, 'AtrNorm')),
+      breadthSupport: toOptNumber(get(cols, 'BreadthSupport')),
+      volumeSource: get(cols, 'VolumeSource') || 'sim',
+      obsRangeImpactZ: toOptNumber(get(cols, 'ObsRangeImpactZ')),
+      obsSectorBench: get(cols, 'ObsSectorBench'),
+      obsSectorRes4Bps: toOptNumber(get(cols, 'ObsSectorRes4Bps')),
+      rle: toOptNumber(get(cols, 'RLE')),
+      rleZ: toOptNumber(get(cols, 'RLE_Z')),
+      rleRankPct: toOptNumber(get(cols, 'RLE_RankPct')),
+      rlePersistence: toOptNumber(get(cols, 'RLE_Persistence')),
+      rleInfoRatio: toOptNumber(get(cols, 'RLE_InfoRatio')),
+      laa: toOptNumber(get(cols, 'LAA')),
+      cis: toOptNumber(get(cols, 'CIS')),
+      vtp: toOptNumber(get(cols, 'VTP')),
+      preQuantProb: toOptNumber(get(cols, 'PreQuantProb')),
+      postQuantProb: toOptNumber(get(cols, 'PostQuantProb')),
+      quantScoreDelta: toOptNumber(get(cols, 'QuantScoreDelta')),
+      quantSizeScale: toOptNumber(get(cols, 'QuantSizeScale')),
+      quantAdmissionEffect: get(cols, 'QuantAdmissionEffect') || 'none',
+      exitReason: get(cols, 'ExitReason') || 'OPEN',
+      barsHeld: toOptNumber(get(cols, 'BarsHeld')),
+      virtualNetPnlPct: toOptNumber(get(cols, 'VirtualNetPnlPct')),
+      outcomeLabel: toOptNumber(get(cols, 'OutcomeLabel')),
+    });
+  }
+
+  if (rows.length === 0) {
+    throw new Error('No valid candidate rows found in WFO Shadow CSV.');
+  }
+
+  const resolvedRows = rows.filter(
+    (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+  ).length;
+  const dates = Array.from(new Set(rows.map((r) => r.openedDate))).sort();
+  const dateRangeLabel =
+    dates.length > 1 ? `${dates[0]} to ${dates[dates.length - 1]}` : (dates[0] ?? 'Unknown');
+
+  return {
+    fileName,
+    totalRows: rows.length,
+    resolvedRows,
+    openRows: rows.length - resolvedRows,
+    strategies: Array.from(strategiesSet).sort(),
+    symbols: Array.from(symbolsSet).sort(),
+    regimes: Array.from(regimesSet).sort(),
+    blockedStages: Array.from(blockedStagesSet),
+    dateRangeLabel,
+    rows,
+  };
+}
+
+function isResolvedWin(r: WfoShadowRow): boolean {
+  if (r.outcomeLabel !== null) return r.outcomeLabel === 1;
+  return (r.virtualNetPnlPct ?? 0) > 0;
+}
+
+function summarizeGroup(
+  key: string,
+  label: string,
+  subset: ReadonlyArray<WfoShadowRow>,
+  denominatorCount: number
+): ShadowSliceStats {
+  const resolved = subset.filter(
+    (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+  );
+  let winCount = 0;
+  let sumPnl = 0;
+  let tpCount = 0;
+  let slCount = 0;
+  let verticalCount = 0;
+  let eodCount = 0;
+
+  for (const r of resolved) {
+    if (isResolvedWin(r)) winCount += 1;
+    sumPnl += r.virtualNetPnlPct ?? 0;
+    if (r.exitReason === 'TP') tpCount += 1;
+    else if (r.exitReason === 'SL') slCount += 1;
+    else if (r.exitReason === 'VERTICAL') verticalCount += 1;
+    else if (r.exitReason === 'EOD') eodCount += 1;
+  }
+
+  return {
+    key,
+    label,
+    totalCount: subset.length,
+    sharePct:
+      denominatorCount > 0 ? Number(((subset.length / denominatorCount) * 100).toFixed(1)) : 0,
+    resolvedCount: resolved.length,
+    winCount,
+    winRatePct:
+      resolved.length > 0 ? Number(((winCount / resolved.length) * 100).toFixed(1)) : null,
+    avgNetPnlPct:
+      resolved.length > 0 ? Number((sumPnl / resolved.length).toFixed(3)) : null,
+    sumNetPnlPct: Number(sumPnl.toFixed(2)),
+    tpCount,
+    slCount,
+    verticalCount,
+    eodCount,
+  };
+}
+
+function groupByField(
+  rows: ReadonlyArray<WfoShadowRow>,
+  getKey: (r: WfoShadowRow) => string,
+  labelMap?: Record<string, string>,
+  preferredOrder?: ReadonlyArray<string>
+): ShadowSliceStats[] {
+  const buckets = new Map<string, WfoShadowRow[]>();
+  for (const r of rows) {
+    const k = getKey(r);
+    const list = buckets.get(k);
+    if (list) list.push(r);
+    else buckets.set(k, [r]);
+  }
+  const keys = Array.from(buckets.keys());
+  keys.sort((a, b) => {
+    if (preferredOrder) {
+      const ia = preferredOrder.indexOf(a);
+      const ib = preferredOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+    }
+    return (buckets.get(b)?.length ?? 0) - (buckets.get(a)?.length ?? 0);
+  });
+  return keys.map((k) =>
+    summarizeGroup(k, labelMap?.[k] ?? k, buckets.get(k) ?? [], rows.length)
+  );
+}
+
+const STAGE_LABELS: Record<string, string> = {
+  NONE: 'NONE (Executed BUY)',
+  EV_GATE: 'EV_GATE (Session EV Blocked)',
+  META_LABELER: 'META_LABELER (Meta Prob Blocked)',
+  CZAR_HARD_VETO: 'CZAR_HARD_VETO (Stall / Fracture)',
+  CONFIDENCE_GATE: 'CONFIDENCE_GATE (Score Below Gate)',
+  LIQUIDITY_CHOP_GUARD: 'LIQUIDITY_CHOP_GUARD (Thin / Chop / Spike)',
+  OPEN_STABILIZATION: 'OPEN_STABILIZATION (09:30–09:59)',
+  COOLDOWN_GUARD: 'COOLDOWN_GUARD (Post-Loss Cooldown)',
+  RISK_GATEWAY: 'RISK_GATEWAY (Exposure / Sector Cap)',
+};
+
+const STAGE_ORDER = [
+  'NONE',
+  'EV_GATE',
+  'META_LABELER',
+  'CZAR_HARD_VETO',
+  'CONFIDENCE_GATE',
+  'LIQUIDITY_CHOP_GUARD',
+  'OPEN_STABILIZATION',
+  'COOLDOWN_GUARD',
+  'RISK_GATEWAY',
+];
+
+const FEATURE_SPECS: Array<{ field: keyof WfoShadowRow; label: string }> = [
+  { field: 'obsRangeImpactZ', label: 'ObsRangeImpactZ (Bar Range Impact)' },
+  { field: 'breadthSupport', label: 'BreadthSupport (% Above EMA21)' },
+  { field: 'netEvBps', label: 'NetEvBps (Expected Value)' },
+  { field: 'metaPassProb', label: 'MetaPassProb (Meta-Labeler)' },
+  { field: 'postCzarProb', label: 'PostCzarProb (Final Entry Prob)' },
+  { field: 'preCzarProb', label: 'PreCzarProb (Base Model Prob)' },
+  { field: 'rleZ', label: 'RLE_Z (Residual Leadership Z)' },
+  { field: 'laa', label: 'LAA (Liquidity-Adj Acceleration)' },
+  { field: 'cis', label: 'CIS (Cross-Sectional Impulse)' },
+  { field: 'vtp', label: 'VTP (Volatility Tension Pressure)' },
+  { field: 'czarFactor', label: 'CzarFactor (CF2 Strain)' },
+  { field: 'czarYield', label: 'CzarYield (Fracture Index Y)' },
+  { field: 'czarTrendDelta', label: 'CzarTrendDelta (dT Curl)' },
+  { field: 'czarVolZ', label: 'CzarVolZ (Clock Volume Z)' },
+  { field: 'atrNorm', label: 'AtrNorm (Relative Volatility)' },
+];
+
+export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoShadowAnalysis {
+  const resolved = rows.filter(
+    (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+  );
+  const openCount = rows.length - resolved.length;
+  const executed = resolved.filter((r) => r.blockedStage === 'NONE');
+
+  const execStats = summarizeGroup('NONE', 'Executed BUY', executed, rows.length);
+  const allStats = summarizeGroup('ALL', 'All Resolved', resolved, rows.length);
+
+  const selectivityLiftWrPct =
+    execStats.winRatePct !== null && allStats.winRatePct !== null
+      ? Number((execStats.winRatePct - allStats.winRatePct).toFixed(1))
+      : null;
+  const selectivityLiftAvgPnlPct =
+    execStats.avgNetPnlPct !== null && allStats.avgNetPnlPct !== null
+      ? Number((execStats.avgNetPnlPct - allStats.avgNetPnlPct).toFixed(3))
+      : null;
+
+  const heldVals = resolved
+    .map((r) => r.barsHeld)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const avgBarsHeld =
+    heldVals.length > 0
+      ? Number((heldVals.reduce((s, v) => s + v, 0) / heldVals.length).toFixed(2))
+      : null;
+
+  const byBlockedStage = groupByField(
+    rows,
+    (r) => r.blockedStage,
+    STAGE_LABELS,
+    STAGE_ORDER
+  );
+  const byCzarAdmission = groupByField(
+    rows,
+    (r) => r.admissionEffect,
+    undefined,
+    ['admitted-by-czar', 'rejected-by-czar-score', 'pass-unchanged', 'fail-unchanged']
+  );
+  const byQuantAdmission = groupByField(
+    rows,
+    (r) => r.quantAdmissionEffect,
+    undefined,
+    ['admitted-by-quant', 'rejected-by-quant', 'pass-unchanged', 'fail-unchanged']
+  );
+  const byStrategy = groupByField(rows, (r) => r.strategy);
+  const byRegime = groupByField(rows, (r) => r.regime);
+  const byElasticState = groupByField(rows, (r) => r.czarElasticState);
+  const byExitReason = groupByField(
+    resolved,
+    (r) => r.exitReason,
+    undefined,
+    ['TP', 'SL', 'VERTICAL', 'EOD']
+  );
+
+  const byBarsHeldBucket = groupByField(
+    resolved,
+    (r) => {
+      const b = r.barsHeld ?? 0;
+      if (b <= 1) return '1 bar';
+      if (b <= 4) return '2–4 bars';
+      if (b <= 9) return '5–9 bars';
+      return '10+ bars';
+    },
+    undefined,
+    ['1 bar', '2–4 bars', '5–9 bars', '10+ bars']
+  );
+
+  const byClockSlot = groupByField(rows, (r) => r.openedTime).sort((a, b) =>
+    a.key.localeCompare(b.key)
+  );
+
+  // Daily breakdown comparing All Candidates vs Executed vs EV_GATE
+  const dayMap = new Map<string, WfoShadowRow[]>();
+  for (const r of rows) {
+    const list = dayMap.get(r.openedDate);
+    if (list) list.push(r);
+    else dayMap.set(r.openedDate, [r]);
+  }
+  const bySessionDate: ShadowDailyStats[] = Array.from(dayMap.keys())
+    .sort()
+    .map((date) => {
+      const dayRows = dayMap.get(date) ?? [];
+      const dayAll = summarizeGroup(date, date, dayRows, dayRows.length);
+      const dayExec = summarizeGroup(
+        `${date}-exec`,
+        date,
+        dayRows.filter((r) => r.blockedStage === 'NONE'),
+        dayRows.length
+      );
+      const dayEv = summarizeGroup(
+        `${date}-ev`,
+        date,
+        dayRows.filter((r) => r.blockedStage === 'EV_GATE'),
+        dayRows.length
+      );
+      return {
+        date,
+        allCount: dayAll.totalCount,
+        allResolved: dayAll.resolvedCount,
+        allWinRatePct: dayAll.winRatePct,
+        allAvgNetPnlPct: dayAll.avgNetPnlPct,
+        executedCount: dayExec.resolvedCount,
+        executedWinCount: dayExec.winCount,
+        executedWinRatePct: dayExec.winRatePct,
+        executedAvgNetPnlPct: dayExec.avgNetPnlPct,
+        executedSumNetPnlPct: dayExec.sumNetPnlPct,
+        evGateCount: dayEv.resolvedCount,
+        evGateWinRatePct: dayEv.winRatePct,
+        evGateSumNetPnlPct: dayEv.sumNetPnlPct,
+      };
+    });
+
+  const symbolSlices = groupByField(resolved, (r) => r.symbol).filter(
+    (s) => s.resolvedCount >= 5
+  );
+  const topSymbolsByPnl = [...symbolSlices]
+    .sort((a, b) => (b.avgNetPnlPct ?? -999) - (a.avgNetPnlPct ?? -999))
+    .slice(0, 8);
+  const bottomSymbolsByPnl = [...symbolSlices]
+    .sort((a, b) => (a.avgNetPnlPct ?? 999) - (b.avgNetPnlPct ?? 999))
+    .slice(0, 8);
+
+  // Feature separation (Wins vs Losses + Top/Bottom Quartile hit rate)
+  const featureSeparation: ShadowFeatureSeparationRow[] = [];
+  for (const spec of FEATURE_SPECS) {
+    const pairs: Array<{ val: number; win: boolean; pnl: number }> = [];
+    for (const r of resolved) {
+      const raw = r[spec.field];
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        pairs.push({
+          val: raw,
+          win: isResolvedWin(r),
+          pnl: r.virtualNetPnlPct ?? 0,
+        });
+      }
+    }
+    if (pairs.length < 20) continue;
+
+    let winSum = 0;
+    let winCount = 0;
+    let lossSum = 0;
+    let lossCount = 0;
+    for (const p of pairs) {
+      if (p.win) {
+        winSum += p.val;
+        winCount += 1;
+      } else {
+        lossSum += p.val;
+        lossCount += 1;
+      }
+    }
+    const meanWin = winCount > 0 ? winSum / winCount : 0;
+    const meanLoss = lossCount > 0 ? lossSum / lossCount : 0;
+    const deltaWinMinusLoss = meanWin - meanLoss;
+
+    const sorted = [...pairs].sort((a, b) => a.val - b.val);
+    const qSize = Math.max(5, Math.floor(sorted.length * 0.25));
+    const bot = sorted.slice(0, qSize);
+    const top = sorted.slice(sorted.length - qSize);
+
+    const botWr = (bot.filter((x) => x.win).length / bot.length) * 100;
+    const botAvg = bot.reduce((s, x) => s + x.pnl, 0) / bot.length;
+    const topWr = (top.filter((x) => x.win).length / top.length) * 100;
+    const topAvg = top.reduce((s, x) => s + x.pnl, 0) / top.length;
+    const spreadWr = topWr - botWr;
+
+    const signalDirection: ShadowFeatureSeparationRow['signalDirection'] =
+      Math.abs(spreadWr) < 1.5 && Math.abs(deltaWinMinusLoss) < 0.01
+        ? 'Flat'
+        : spreadWr >= 0
+          ? 'Aligned'
+          : 'Inverted';
+
+    featureSeparation.push({
+      field: spec.field,
+      label: spec.label,
+      sampleCount: pairs.length,
+      meanWin: Number(meanWin.toFixed(3)),
+      meanLoss: Number(meanLoss.toFixed(3)),
+      deltaWinMinusLoss: Number(deltaWinMinusLoss.toFixed(3)),
+      bottomQuartileWinRatePct: Number(botWr.toFixed(1)),
+      bottomQuartileAvgPnlPct: Number(botAvg.toFixed(3)),
+      topQuartileWinRatePct: Number(topWr.toFixed(1)),
+      topQuartileAvgPnlPct: Number(topAvg.toFixed(3)),
+      quartileSpreadWrPct: Number(spreadWr.toFixed(1)),
+      signalDirection,
+    });
+  }
+
+  // Deterministic forensic findings extracted directly from dataset statistics
+  const findings: ShadowForensicFinding[] = [];
+  if (
+    execStats.resolvedCount > 0 &&
+    execStats.winRatePct !== null &&
+    allStats.winRatePct !== null &&
+    selectivityLiftWrPct !== null &&
+    selectivityLiftWrPct < -3
+  ) {
+    findings.push({
+      id: 'adverse-gate-selectivity',
+      severity: 'critical',
+      title: 'Active Gate Funnel Exhibits Adverse Selection vs. Unfiltered Baseline',
+      metricSummary: `Executed (${execStats.resolvedCount}): ${execStats.winRatePct.toFixed(1)}% WR (${execStats.avgNetPnlPct?.toFixed(3)}%) vs All (${allStats.resolvedCount}): ${allStats.winRatePct.toFixed(1)}% WR (${allStats.avgNetPnlPct?.toFixed(3)}%)`,
+      detail: `Candidates clearing all active gates underperformed the unfiltered candidate pool by ${Math.abs(selectivityLiftWrPct).toFixed(1)} WR pts. Inspect EV_GATE and morning session clustering below.`,
+    });
+  }
+
+  const evGateSlice = byBlockedStage.find((s) => s.key === 'EV_GATE');
+  if (
+    evGateSlice &&
+    evGateSlice.resolvedCount >= 10 &&
+    evGateSlice.winRatePct !== null &&
+    execStats.winRatePct !== null &&
+    evGateSlice.winRatePct > execStats.winRatePct + 5
+  ) {
+    findings.push({
+      id: 'ev-gate-inversion',
+      severity: 'critical',
+      title: 'EV_GATE Blocked Higher-Expectancy Candidates Than Executed Trades',
+      metricSummary: `EV_GATE (${evGateSlice.resolvedCount}): ${evGateSlice.winRatePct.toFixed(1)}% WR (${evGateSlice.avgNetPnlPct?.toFixed(3)}%) vs NONE (${execStats.resolvedCount}): ${execStats.winRatePct.toFixed(1)}% WR`,
+      detail:
+        'Session-horizon decay shrinks rewardBps while keeping riskBps fixed at stopLossPct, rejecting higher-WR afternoon setups and concentrating executions in early-session volatility.',
+    });
+  }
+
+  const czarAdmitted = byCzarAdmission.find((s) => s.key === 'admitted-by-czar');
+  const quantAdmitted = byQuantAdmission.find((s) => s.key === 'admitted-by-quant');
+  if (
+    czarAdmitted &&
+    czarAdmitted.resolvedCount >= 10 &&
+    (czarAdmitted.avgNetPnlPct ?? 0) > 0
+  ) {
+    findings.push({
+      id: 'czar-quant-admission-edge',
+      severity: 'positive',
+      title: 'Czar & Quant Score Admissions Outperformed Base Unchanged Passes',
+      metricSummary: `admitted-by-czar (${czarAdmitted.resolvedCount}): ${czarAdmitted.winRatePct?.toFixed(1)}% WR, +${czarAdmitted.avgNetPnlPct?.toFixed(3)}%${
+        quantAdmitted && quantAdmitted.resolvedCount >= 10
+          ? ` · admitted-by-quant (${quantAdmitted.resolvedCount}): ${quantAdmitted.winRatePct?.toFixed(1)}% WR, ${(quantAdmitted.avgNetPnlPct ?? 0) >= 0 ? '+' : ''}${quantAdmitted.avgNetPnlPct?.toFixed(3)}%`
+          : ''
+      }`,
+      detail:
+        'Marginal candidates lifted over the threshold by Czar 2.1 or cross-sectional Quant signals delivered positive virtual net expectancy.',
+    });
+  }
+
+  const impactSep = featureSeparation.find((f) => f.field === 'obsRangeImpactZ');
+  if (impactSep && impactSep.quartileSpreadWrPct !== null && impactSep.quartileSpreadWrPct <= -5) {
+    findings.push({
+      id: 'range-impact-toxicity',
+      severity: 'warning',
+      title: 'High Bar Range Impact (ObsRangeImpactZ) Predicts Immediate Stop-Outs',
+      metricSummary: `Bottom Q25 WR ${impactSep.bottomQuartileWinRatePct?.toFixed(1)}% (${impactSep.bottomQuartileAvgPnlPct?.toFixed(3)}%) vs Top Q25 WR ${impactSep.topQuartileWinRatePct?.toFixed(1)}% (${impactSep.topQuartileAvgPnlPct?.toFixed(3)}%)`,
+      detail:
+        'Wide intrabar range expansion relative to trailing volume produces adverse fill selection and rapid stop-loss hits.',
+    });
+  }
+
+  const mrRegime = byRegime.find((r) => r.key === 'Mean Reverting');
+  const consRegime = byRegime.find((r) => r.key === 'Consolidation');
+  if (mrRegime && (mrRegime.avgNetPnlPct ?? 0) > 0.1) {
+    findings.push({
+      id: 'regime-edge',
+      severity: 'positive',
+      title: 'Mean Reverting & Consolidation Regimes Capture Positive Expectancy',
+      metricSummary: `Mean Reverting (${mrRegime.resolvedCount}): ${mrRegime.winRatePct?.toFixed(1)}% WR, +${mrRegime.avgNetPnlPct?.toFixed(3)}%${
+        consRegime
+          ? ` · Consolidation (${consRegime.resolvedCount}): ${consRegime.winRatePct?.toFixed(1)}% WR, ${(consRegime.avgNetPnlPct ?? 0) >= 0 ? '+' : ''}${consRegime.avgNetPnlPct?.toFixed(3)}%`
+          : ''
+      }`,
+      detail:
+        'Non-trending range regimes show positive virtual net return while High Volatility and Trend Up chases suffer elevated stop-loss rates.',
+    });
+  }
+
+  return {
+    totalRows: rows.length,
+    resolvedCount: resolved.length,
+    openCount,
+    executedCount: execStats.resolvedCount,
+    executedWinCount: execStats.winCount,
+    executedWinRatePct: execStats.winRatePct,
+    executedAvgNetPnlPct: execStats.avgNetPnlPct,
+    executedSumNetPnlPct: execStats.sumNetPnlPct,
+    allResolvedWinRatePct: allStats.winRatePct,
+    allResolvedAvgNetPnlPct: allStats.avgNetPnlPct,
+    selectivityLiftWrPct,
+    selectivityLiftAvgPnlPct,
+    avgBarsHeld,
+    byBlockedStage,
+    byCzarAdmission,
+    byQuantAdmission,
+    byStrategy,
+    byRegime,
+    byElasticState,
+    byExitReason,
+    byBarsHeldBucket,
+    byClockSlot,
+    bySessionDate,
+    topSymbolsByPnl,
+    bottomSymbolsByPnl,
+    featureSeparation,
+    findings,
+  };
+}
+
+export function replayShadowFilters(
+  rows: ReadonlyArray<WfoShadowRow>,
+  filters: ShadowReplayFilters
+): ShadowReplayOutcome {
+  const resolved = rows.filter(
+    (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+  );
+  const baselineExec = resolved.filter((r) => r.blockedStage === 'NONE');
+  const baselineStats = summarizeGroup('BASE', 'Baseline', baselineExec, resolved.length);
+
+  const matched = resolved.filter((r) => {
+    if (filters.scopeMode === 'EXECUTED_ONLY' && r.blockedStage !== 'NONE') return false;
+    if (
+      filters.scopeMode === 'PASSED_META_OR_EV' &&
+      r.blockedStage !== 'NONE' &&
+      r.blockedStage !== 'EV_GATE'
+    ) {
+      return false;
+    }
+    if (filters.strategy !== 'ALL' && r.strategy !== filters.strategy) return false;
+    if (filters.regime !== 'ALL' && r.regime !== filters.regime) return false;
+    if (filters.blockedStage !== 'ALL' && r.blockedStage !== filters.blockedStage) return false;
+    if (
+      filters.excludeMorningWindow &&
+      (r.openedTime === '09:30' ||
+        r.openedTime === '09:45' ||
+        r.openedTime === '10:00' ||
+        r.openedTime === '10:15')
+    ) {
+      return false;
+    }
+    if (
+      filters.maxObsRangeImpactZ !== null &&
+      (r.obsRangeImpactZ === null || r.obsRangeImpactZ > filters.maxObsRangeImpactZ)
+    ) {
+      return false;
+    }
+    if (
+      filters.minBreadthSupport !== null &&
+      (r.breadthSupport === null || r.breadthSupport < filters.minBreadthSupport)
+    ) {
+      return false;
+    }
+    if (
+      filters.minMetaPassProb !== null &&
+      (r.metaPassProb === null || r.metaPassProb < filters.minMetaPassProb)
+    ) {
+      return false;
+    }
+    if (filters.rleZBand === 'POSITIVE' && (r.rleZ === null || r.rleZ <= 0.5)) return false;
+    if (
+      filters.rleZBand === 'NEUTRAL' &&
+      (r.rleZ === null || r.rleZ < -0.5 || r.rleZ > 0.5)
+    ) {
+      return false;
+    }
+    if (filters.rleZBand === 'NEGATIVE' && (r.rleZ === null || r.rleZ >= -0.5)) return false;
+    return true;
+  });
+
+  const stats = summarizeGroup('REPLAY', 'Filtered', matched, resolved.length);
+  const deltaWinRatePct =
+    stats.winRatePct !== null && baselineStats.winRatePct !== null
+      ? Number((stats.winRatePct - baselineStats.winRatePct).toFixed(1))
+      : null;
+  const deltaAvgPnlPct =
+    stats.avgNetPnlPct !== null && baselineStats.avgNetPnlPct !== null
+      ? Number((stats.avgNetPnlPct - baselineStats.avgNetPnlPct).toFixed(3))
+      : null;
+
+  return {
+    matchedCount: stats.resolvedCount,
+    winCount: stats.winCount,
+    winRatePct: stats.winRatePct,
+    avgNetPnlPct: stats.avgNetPnlPct,
+    sumNetPnlPct: stats.sumNetPnlPct,
+    tpCount: stats.tpCount,
+    slCount: stats.slCount,
+    verticalCount: stats.verticalCount,
+    eodCount: stats.eodCount,
+    baselineExecutedCount: baselineStats.resolvedCount,
+    baselineExecutedWinRatePct: baselineStats.winRatePct,
+    baselineExecutedAvgPnlPct: baselineStats.avgNetPnlPct,
+    deltaWinRatePct,
+    deltaAvgPnlPct,
+  };
+}
