@@ -252,7 +252,9 @@ export function App() {
     lastFlattenDateEt: null,
     serverTimeEt: null,
     heartbeatAlert: null,
+    omsStatus: null,
   });
+  const [reconcilingOms, setReconcilingOms] = useState(false);
   const liveStateVersionRef = useRef<number | null>(null);
   const [macroContext, setMacroContext] = useState<MacroRegimeContext | null>(null);
   const [liveResearchState, setLiveResearchState] = useState<{
@@ -400,13 +402,14 @@ export function App() {
     if (typeof data.stateVersion === 'number' && Number.isFinite(data.stateVersion)) {
       liveStateVersionRef.current = data.stateVersion;
     }
-    setLiveServerMeta({
+    setLiveServerMeta((prev) => ({
       active: data.active,
       lastPollAtIso: data.lastPollAtIso,
       lastFlattenDateEt: data.lastFlattenDateEt,
       serverTimeEt: data.serverTimeEt,
       heartbeatAlert: data.heartbeatAlert,
-    });
+      omsStatus: data.omsStatus !== undefined ? data.omsStatus : prev.omsStatus ?? null,
+    }));
     setIsRunning(Boolean(data.active));
     setAutoExecuteAI(Boolean(data.autoExecuteAI));
     if (data.unchanged) {
@@ -746,6 +749,35 @@ export function App() {
       )
     );
   }, [feedMode, syncAlpacaLiveWorkspace, resetSalt, strategyConfigs, riskLimits]);
+
+  const handleReconcileOms = useCallback(async () => {
+    if (feedMode !== 'alpaca') return;
+    setReconcilingOms(true);
+    try {
+      const res = await fetch('/api/alpaca/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ syncProtectiveStops: true }),
+      });
+      const payload = await parseJsonResponse<{
+        omsStatus?: LiveDeskServerState['omsStatus'];
+        error?: string;
+      }>(res, 'Alpaca OMS Reconcile API');
+      if (!res.ok) {
+        throw new Error(payload.error || `OMS reconciliation failed (${res.status}).`);
+      }
+      setLiveServerMeta((prev) => ({
+        ...prev,
+        omsStatus: payload.omsStatus ?? prev.omsStatus ?? null,
+      }));
+    } catch (err) {
+      setAlpacaFeedError(
+        err instanceof Error ? err.message : 'Unable to reconcile Alpaca paper OMS.'
+      );
+    } finally {
+      setReconcilingOms(false);
+    }
+  }, [feedMode]);
 
   const handleEmergencyFlatten = useCallback(() => {
     if (feedMode === 'alpaca') {
@@ -3693,6 +3725,9 @@ export function App() {
               riskEvents={activePortfolio.riskEvents}
               alpacaStatus={alpacaStatus}
               serverMeta={feedMode === 'alpaca' ? liveServerMeta : undefined}
+              omsStatus={feedMode === 'alpaca' ? liveServerMeta.omsStatus : undefined}
+              reconcilingOms={reconcilingOms}
+              onReconcileOms={feedMode === 'alpaca' ? handleReconcileOms : undefined}
               macroContext={macroContext}
               spectralControl={activeSpectralSummary}
               volumeFeedMode={volumeFeedMode}

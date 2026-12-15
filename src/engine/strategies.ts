@@ -34,6 +34,7 @@ export const DEFAULT_META_WEIGHTS: MetaLabelWeights = {
   breadthAlignment: 0.4,
   residualSpread: 0.3,
   volatilityPenalty: -0.35,
+  overlayAlignment: 0.32,
   bias: -0.15,
 };
 
@@ -65,7 +66,8 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     breadthAlignment: 0.58,
     residualSpread: 0.2,
     volatilityPenalty: -0.55,
-    bias: -0.05,
+    overlayAlignment: 0.25,
+    bias: -0.06,
   },
   'mean-reversion': {
     primaryConviction: 0.38,
@@ -74,7 +76,8 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     breadthAlignment: 0.42,
     residualSpread: 0.45,
     volatilityPenalty: -0.5,
-    bias: -0.02,
+    overlayAlignment: 0.24,
+    bias: -0.03,
   },
   'regime-ensemble': {
     primaryConviction: 0.4,
@@ -83,7 +86,8 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     breadthAlignment: 0.52,
     residualSpread: 0.35,
     volatilityPenalty: -0.55,
-    bias: -0.06,
+    overlayAlignment: 0.26,
+    bias: -0.07,
   },
 };
 
@@ -321,6 +325,19 @@ export function extractModelFeatures(
           quantSizeScale: quantSignal.quantSizeScale,
         }
       : {}),
+    overlayAlignment: computeOverlayAlignmentFromPrimitives({
+      czarFactor: current.czarFactor,
+      czarPriceZ: current.czarPriceZ,
+      czarTrend: current.czarTrend,
+      czarTrendDelta: current.czarTrendDelta,
+      czarYield: current.czarYield,
+      obsRangeImpactZ: current.obsRangeImpactZ,
+      clv,
+      rleZ: quantSignal?.rleZ,
+      rlePersistence: quantSignal?.rlePersistence,
+      laaScore: quantSignal?.laaScore,
+      vtpScore: quantSignal?.vtpScore,
+    }),
   };
 }
 
@@ -331,6 +348,96 @@ export interface MetaFeatureVector {
   breadthAlignment: number;
   residualSpread: number;
   volatilityPenalty: number;
+  overlayAlignment?: number;
+}
+
+export function computeOverlayAlignmentFromPrimitives(
+  input: {
+    czarFactor?: number;
+    czarPriceZ?: number;
+    czarTrend?: number;
+    czarTrendDelta?: number;
+    czarYield?: number;
+    obsRangeImpactZ?: number;
+    clv?: number;
+    rleZ?: number;
+    rlePersistence?: number;
+    laaScore?: number;
+    vtpScore?: number;
+  },
+  strategyId?: StrategyId,
+  isTrendingEnsemble?: boolean
+): number {
+  const cf2 = input.czarFactor ?? 0;
+  const zp = input.czarPriceZ ?? 0;
+  const cTrend = input.czarTrend ?? 0;
+  const cDelta = input.czarTrendDelta ?? 0;
+  const cYield = input.czarYield ?? 0;
+  const clv = input.clv ?? 0;
+  const impactZ = input.obsRangeImpactZ;
+  const rleZ = input.rleZ;
+  const rlePers = input.rlePersistence ?? 0.5;
+  const laa = input.laaScore;
+  const vtp = input.vtpScore;
+
+  const isRevertMode =
+    strategyId === 'mean-reversion' || (strategyId === 'regime-ensemble' && !isTrendingEnsemble);
+
+  let czarAlign = 0;
+  if (isRevertMode) {
+    if (zp < 0 && cYield >= 0.18) {
+      czarAlign = -0.68;
+    } else if (cf2 <= -0.8 && cYield < 0.12 && cDelta > 0) {
+      czarAlign = 0.22;
+    } else if (cf2 >= 1.25 && cYield < 0.05) {
+      czarAlign = -0.42;
+    }
+  } else {
+    if (zp < 0 && cYield >= 0.18) {
+      czarAlign = -0.62;
+    } else if (cTrend >= 0.4 && cf2 <= -0.55 && cYield < 0.12 && clv >= 0) {
+      czarAlign = 0.22;
+    } else if (cf2 >= 1.4 && cYield < 0.05) {
+      czarAlign = -0.55;
+    }
+  }
+
+  let quantAlign = 0;
+  if (typeof rleZ === 'number') {
+    if (isRevertMode) {
+      if (rleZ < -0.25 && rlePers < 0.72 && clv >= 0.1) {
+        quantAlign += 0.14 * clampValue((-rleZ - 0.2) / 1.1, 0, 1);
+      } else if (rleZ > 0.55) {
+        quantAlign -= 0.34 * clampValue((rleZ - 0.55) / 1.0, 0, 1);
+      }
+      if (typeof laa === 'number' && laa < -0.05) {
+        quantAlign += clampValue(laa * 1.1, -0.25, 0);
+      }
+      if (typeof vtp === 'number' && vtp > 0.25) {
+        quantAlign -= 0.22;
+      }
+    } else {
+      if (rleZ >= 0.2 && rlePers >= 0.6 && (laa ?? 0) > 0) {
+        quantAlign += clampValue(rleZ * 0.14, 0, 0.2);
+      } else if (rleZ < -0.25) {
+        quantAlign -= clampValue((-rleZ - 0.2) * 0.28, 0, 0.38);
+      }
+      if (typeof laa === 'number' && laa < -0.05) {
+        quantAlign += clampValue(laa * 0.9, -0.25, 0);
+      }
+      if (typeof vtp === 'number' && vtp > 0.35 && (impactZ ?? 0) > 0.65) {
+        quantAlign -= 0.26;
+      }
+    }
+  }
+
+  // Microstructure impact penalty is captured inside volatilityPenalty; overlayAlignment captures cross-overlay agreement (CF2.1 + Quant)
+  const severeImpactDivergence =
+    typeof impactZ === 'number' && impactZ > 1.1 && (rleZ ?? 0) <= 0
+      ? -clampValue((impactZ - 1.1) * 0.25, 0, 0.35)
+      : 0;
+
+  return Number(clampValue(czarAlign + quantAlign + severeImpactDivergence, -1.35, 0.45).toFixed(4));
 }
 
 export function computeErAtrChopPenalty(er5 = 0.5, er20 = 0.5, atrNorm = 1): number {
@@ -485,7 +592,11 @@ export function extractMetaFeatures(
   candle: Candle,
   primaryConfidence: number,
   breadth?: MarketBreadthSnapshot,
-  strategyId?: StrategyId
+  strategyId?: StrategyId,
+  overlayOptions?: {
+    quantSignal?: QuantSignalSnapshot;
+    isTrendingEnsemble?: boolean;
+  }
 ): MetaFeatureVector {
   const er5 = candle.er5 ?? 0.5;
   const er20 = candle.er20 ?? 0.5;
@@ -579,6 +690,24 @@ export function extractMetaFeatures(
       2.4
     );
 
+    const overlayAlignment = computeOverlayAlignmentFromPrimitives(
+      {
+        czarFactor: candle.czarFactor,
+        czarPriceZ: candle.czarPriceZ,
+        czarTrend: candle.czarTrend,
+        czarTrendDelta: candle.czarTrendDelta,
+        czarYield: candle.czarYield,
+        obsRangeImpactZ: candle.obsRangeImpactZ,
+        clv,
+        rleZ: overlayOptions?.quantSignal?.rleZ,
+        rlePersistence: overlayOptions?.quantSignal?.rlePersistence,
+        laaScore: overlayOptions?.quantSignal?.laaScore,
+        vtpScore: overlayOptions?.quantSignal?.vtpScore,
+      },
+      strategyId,
+      false
+    );
+
     return {
       primaryConviction,
       trendRegimeFit: clampValue(trendRegimeFit, -1.5, 1.25),
@@ -588,6 +717,7 @@ export function extractMetaFeatures(
         ? clampValue(-(breadth.residualZScore20 ?? 0) / 2, -1.2, 1.2) * corrConfidence
         : 0,
       volatilityPenalty: mrVolPenalty,
+      overlayAlignment,
     };
   }
 
@@ -643,6 +773,24 @@ export function extractMetaFeatures(
       -0.9,
       0.55
     );
+    const ensOverlayAlignment = computeOverlayAlignmentFromPrimitives(
+      {
+        czarFactor: candle.czarFactor,
+        czarPriceZ: candle.czarPriceZ,
+        czarTrend: candle.czarTrend,
+        czarTrendDelta: candle.czarTrendDelta,
+        czarYield: candle.czarYield,
+        obsRangeImpactZ: candle.obsRangeImpactZ,
+        clv,
+        rleZ: overlayOptions?.quantSignal?.rleZ,
+        rlePersistence: overlayOptions?.quantSignal?.rlePersistence,
+        laaScore: overlayOptions?.quantSignal?.laaScore,
+        vtpScore: overlayOptions?.quantSignal?.vtpScore,
+      },
+      strategyId,
+      overlayOptions?.isTrendingEnsemble ?? inUptrend
+    );
+
     return {
       primaryConviction,
       trendRegimeFit: clampValue(trendRegimeFit, -1.4, 1.35),
@@ -656,6 +804,7 @@ export function extractMetaFeatures(
           ? clampValue(-(breadth.residualZScore20 ?? 0) / 2.2, -1.2, 1.2) * corrConfidence
           : 0,
       volatilityPenalty,
+      overlayAlignment: ensOverlayAlignment,
     };
   }
 
@@ -696,6 +845,24 @@ export function extractMetaFeatures(
         ? clampValue(0.42 - (candle.vwapDistancePct - 0.9) * 0.55, -0.9, 0.42)
         : clampValue(candle.vwapDistancePct * 0.55, -0.9, 0);
 
+  const momOverlayAlignment = computeOverlayAlignmentFromPrimitives(
+    {
+      czarFactor: candle.czarFactor,
+      czarPriceZ: candle.czarPriceZ,
+      czarTrend: candle.czarTrend,
+      czarTrendDelta: candle.czarTrendDelta,
+      czarYield: candle.czarYield,
+      obsRangeImpactZ: candle.obsRangeImpactZ,
+      clv,
+      rleZ: overlayOptions?.quantSignal?.rleZ,
+      rlePersistence: overlayOptions?.quantSignal?.rlePersistence,
+      laaScore: overlayOptions?.quantSignal?.laaScore,
+      vtpScore: overlayOptions?.quantSignal?.vtpScore,
+    },
+    strategyId,
+    true
+  );
+
   return {
     primaryConviction,
     trendRegimeFit: clampValue(momTrendFit, -1.4, 1.35),
@@ -705,6 +872,7 @@ export function extractMetaFeatures(
       ? clampValue((breadth.intradayRelStrengthVsSpy ?? 0) / 1.5, -1.0, 1.0)
       : 0,
     volatilityPenalty,
+    overlayAlignment: momOverlayAlignment,
   };
 }
 
@@ -719,6 +887,7 @@ export function evaluateMetaProbability(
     metaWeights.breadthAlignment * metaFeatures.breadthAlignment +
     metaWeights.residualSpread * metaFeatures.residualSpread +
     metaWeights.volatilityPenalty * metaFeatures.volatilityPenalty +
+    (metaWeights.overlayAlignment ?? 0) * (metaFeatures.overlayAlignment ?? 0) +
     metaWeights.bias;
   return sigmoid(logit);
 }
@@ -1576,11 +1745,13 @@ export function evaluateModel(
       (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
       (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28));
   const barRangeImpactZ = current.obsRangeImpactZ;
+  // Extreme safety circuit-breaker only: moderate impact & early-open expansion risk are adjudicated jointly by the unified Meta-Labeler
   const isFragileImpactSpike =
     config.id !== 'mean-reversion' &&
     typeof barRangeImpactZ === 'number' &&
-    ((barRangeImpactZ >= 1.35 && !current.vwapReclaim && !current.liquiditySweepReclaim) ||
-      barRangeImpactZ >= 1.85);
+    barRangeImpactZ >= 1.60 &&
+    !current.vwapReclaim &&
+    !current.liquiditySweepReclaim;
   const isEarlyOpenExpansionChase =
     config.id !== 'mean-reversion' &&
     config.useTimeOfDayFilter &&
@@ -1588,8 +1759,8 @@ export function evaluateModel(
     minsEt !== null &&
     minsEt >= 10 * 60 &&
     minsEt < 10 * 60 + 30 &&
-    (current.atrPct20Norm ?? 1) >= 1.1 &&
-    ((typeof barRangeImpactZ === 'number' && barRangeImpactZ >= 0.75) || barClv < 0.12);
+    (current.atrPct20Norm ?? 1) >= 1.15 &&
+    ((typeof barRangeImpactZ === 'number' && barRangeImpactZ >= 0.95) || barClv < 0.05);
   const isDeadVolumeOrChopChase =
     !hasOpenPosition &&
     config.id !== 'mean-reversion' &&
@@ -1598,15 +1769,21 @@ export function evaluateModel(
     (isChronicallyThin ||
       isFragileImpactSpike ||
       isEarlyOpenExpansionChase ||
-      ((current.er5 ?? 0.5) < 0.16 && (current.er20 ?? 0.5) < 0.25) ||
-      (current.rsi14 >= 66 && barClv <= -0.25));
+      ((current.er5 ?? 0.5) < 0.14 && (current.er20 ?? 0.5) < 0.22) ||
+      (current.rsi14 >= 68 && barClv <= -0.25));
 
   const effMetaThreshold = metaContext?.cusumLocked
     ? Math.min(0.75, config.metaThreshold + 0.02)
     : config.metaThreshold;
 
+  const isExtremeCzarVeto =
+    czarPreEval.applied &&
+    Boolean(czarPreEval.vetoReason) &&
+    (czarPreEval.wouldFlagDipFracture ||
+      czarPreEval.context.czarFactor >= 1.65 ||
+      !config.useMetaLabeling);
   const vetoedOnPreCzarPass =
-    !hasOpenPosition && prePassedGate && czarPreEval.applied && Boolean(czarPreEval.vetoReason);
+    !hasOpenPosition && prePassedGate && isExtremeCzarVeto;
 
   if (isRestrictedExtendedHours) {
     action = 'HOLD';
@@ -1654,7 +1831,10 @@ export function evaluateModel(
 
       if (config.useMetaLabeling) {
         const metaWeights = metaContext?.metaWeights ?? getDefaultMetaWeightsForStrategy(config.id);
-        const metaFeatures = extractMetaFeatures(current, buyProb, breadth, config.id);
+        const metaFeatures = extractMetaFeatures(current, buyProb, breadth, config.id, {
+          quantSignal: config.useLiveQuantSignals !== false ? quantSignal : undefined,
+          isTrendingEnsemble,
+        });
         metaPassProb = evaluateMetaProbability(metaWeights, metaFeatures);
         const er5 = current.er5 ?? 0.5;
         const er20 = current.er20 ?? 0.5;
@@ -1676,7 +1856,7 @@ export function evaluateModel(
             rawValue: `P=${(metaPassProb * 100).toFixed(0)}% < ${(effMetaThreshold * 100).toFixed(0)}%`,
             contribution: -(effMetaThreshold - metaPassProb) * 2,
           });
-          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(effMetaThreshold * 100).toFixed(0)}% precision gate; chop=${metaFeatures.volatilityPenalty.toFixed(2)}).`;
+          rationale = `Meta-Labeler vetoed primary BUY (pass prob ${(metaPassProb * 100).toFixed(0)}% < ${(effMetaThreshold * 100).toFixed(0)}% precision gate; chop=${metaFeatures.volatilityPenalty.toFixed(2)}, align=${(metaFeatures.overlayAlignment ?? 0).toFixed(2)}).`;
         } else {
           metaVetoed = false;
           contributions.push({
@@ -1684,11 +1864,11 @@ export function evaluateModel(
             rawValue: `P=${(metaPassProb * 100).toFixed(0)}% PASS`,
             contribution: (metaPassProb - 0.5) * 0.8,
           });
-          rationale = `Bullish primary (+${rawScore.toFixed(2)}) & Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob, ER5 ${(er5 * 100).toFixed(0)}%) approved in ${current.regime}.`;
+          rationale = `Bullish primary (+${rawScore.toFixed(2)}) & unified Meta-Labeler (${(metaPassProb * 100).toFixed(0)}% pass prob, align=${(metaFeatures.overlayAlignment ?? 0).toFixed(2)}) approved in ${current.regime}.`;
         }
       }
 
-      if (action === 'BUY' && czarPreEval.applied && czarPreEval.vetoReason) {
+      if (action === 'BUY' && isExtremeCzarVeto) {
         action = 'HOLD';
         czarVetoed = true;
         blockedStage = 'CZAR_HARD_VETO';
@@ -1992,6 +2172,9 @@ export function adaptMetaWeights(
               ? clampValue(-vwapDist / 2.2, 0, 0.65)
               : clampValue(vwapDist / 2.2, -0.75, 0)
             : clampValue(0.25 - vwapDist / 2.0, -0.6, 0.3);
+        const overlayAlignSnap =
+          s.overlayAlignment ??
+          computeOverlayAlignmentFromPrimitives(s, strategyId, false);
         metaFeatures = {
           primaryConviction,
           trendRegimeFit: clampValue(trendRegimeFit, -1.5, 1.25),
@@ -1999,6 +2182,7 @@ export function adaptMetaWeights(
           breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
           residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.2, 1.2) * corrConfidence,
           volatilityPenalty: clv >= 0.15 ? Math.max(0, mrVolPenalty * 0.7) : mrVolPenalty,
+          overlayAlignment: overlayAlignSnap,
         };
       } else if (strategyId === 'regime-ensemble') {
         const inUptrendSnap = s.emaSpread > 0.1;
@@ -2024,6 +2208,9 @@ export function adaptMetaWeights(
               : 0
             : clampValue(-(s.residualZScore20 ?? 0) / 2.2, -1.2, 1.2) * corrConfidence,
           volatilityPenalty,
+          overlayAlignment:
+            s.overlayAlignment ??
+            computeOverlayAlignmentFromPrimitives(s, strategyId, inUptrendSnap),
         };
       } else {
         const stretchPen =
@@ -2055,6 +2242,9 @@ export function adaptMetaWeights(
               ? clampValue(s.intradayRelStrengthVsSpy / 1.5, -1.0, 1.0)
               : 0,
           volatilityPenalty,
+          overlayAlignment:
+            s.overlayAlignment ??
+            computeOverlayAlignmentFromPrimitives(s, strategyId, true),
         };
       }
     }
@@ -2072,6 +2262,17 @@ export function adaptMetaWeights(
   const shrink = 1 - 0.012 * scale;
   const prior = 1 - shrink;
   const clamp = (v: number) => Number(Math.max(-2.5, Math.min(2.5, v)).toFixed(3));
+
+  const nextOverlayWeight =
+    typeof metaWeights.overlayAlignment === 'number' || typeof metaFeatures.overlayAlignment === 'number'
+      ? {
+          overlayAlignment: clamp(
+            (metaWeights.overlayAlignment ?? priorMeta.overlayAlignment ?? 0.32) * shrink +
+              (priorMeta.overlayAlignment ?? 0.32) * prior +
+              effLr * error * (metaFeatures.overlayAlignment ?? 0)
+          ),
+        }
+      : {};
 
   return {
     primaryConviction: clamp(
@@ -2104,8 +2305,128 @@ export function adaptMetaWeights(
         priorMeta.volatilityPenalty * prior +
         effLr * error * metaFeatures.volatilityPenalty
     ),
+    ...nextOverlayWeight,
     bias: clamp(
       metaWeights.bias * shrink + priorMeta.bias * prior + effLr * error * 0.4
     ),
+  };
+}
+
+/**
+ * Batch L2-regularized logistic calibration (ridge toward priorMetaWeights).
+ * Minimizes weighted binary cross-entropy + 0.5 * ridgeLambda * ||w - w_prior||^2
+ * over resolved in-sample outcomes so stacked gating overlays generalize without OOS drift.
+ */
+export function fitRegularizedMetaWeights(
+  samples: ReadonlyArray<{
+    features: MetaFeatureVector;
+    label: 0 | 1;
+    sampleWeight?: number;
+  }>,
+  priorWeights: MetaLabelWeights = DEFAULT_META_WEIGHTS,
+  ridgeLambda = 0.08,
+  epochs = 36,
+  stepSize = 0.14
+): MetaLabelWeights {
+  if (samples.length === 0) {
+    return { ...priorWeights };
+  }
+  const priorOverlay = priorWeights.overlayAlignment ?? 0.32;
+  let w: Required<MetaLabelWeights> = {
+    primaryConviction: priorWeights.primaryConviction,
+    trendRegimeFit: priorWeights.trendRegimeFit,
+    vwapFairness: priorWeights.vwapFairness,
+    breadthAlignment: priorWeights.breadthAlignment,
+    residualSpread: priorWeights.residualSpread,
+    volatilityPenalty: priorWeights.volatilityPenalty,
+    overlayAlignment: priorOverlay,
+    bias: priorWeights.bias,
+  };
+
+  const totalWeight = samples.reduce((s, item) => s + Math.max(0.1, item.sampleWeight ?? 1), 0);
+  const invTotal = 1 / Math.max(1e-6, totalWeight);
+
+  for (let epoch = 0; epoch < epochs; epoch++) {
+    let gPrimary = 0;
+    let gTrend = 0;
+    let gVwap = 0;
+    let gBreadth = 0;
+    let gResidual = 0;
+    let gVol = 0;
+    let gOverlay = 0;
+    let gBias = 0;
+
+    for (const sample of samples) {
+      const sw = Math.max(0.1, sample.sampleWeight ?? 1);
+      const pred = evaluateMetaProbability(w, sample.features);
+      const err = (sample.label - pred) * sw;
+      gPrimary += err * sample.features.primaryConviction;
+      gTrend += err * sample.features.trendRegimeFit;
+      gVwap += err * sample.features.vwapFairness;
+      gBreadth += err * sample.features.breadthAlignment;
+      gResidual += err * sample.features.residualSpread;
+      gVol += err * sample.features.volatilityPenalty;
+      gOverlay += err * (sample.features.overlayAlignment ?? 0);
+      gBias += err;
+    }
+
+    const lr = stepSize / (1 + epoch * 0.05);
+    w = {
+      primaryConviction: clampValue(
+        w.primaryConviction +
+          lr * (gPrimary * invTotal - ridgeLambda * (w.primaryConviction - priorWeights.primaryConviction)),
+        -2.5,
+        2.5
+      ),
+      trendRegimeFit: clampValue(
+        w.trendRegimeFit +
+          lr * (gTrend * invTotal - ridgeLambda * (w.trendRegimeFit - priorWeights.trendRegimeFit)),
+        -2.5,
+        2.5
+      ),
+      vwapFairness: clampValue(
+        w.vwapFairness +
+          lr * (gVwap * invTotal - ridgeLambda * (w.vwapFairness - priorWeights.vwapFairness)),
+        -2.5,
+        2.5
+      ),
+      breadthAlignment: clampValue(
+        w.breadthAlignment +
+          lr * (gBreadth * invTotal - ridgeLambda * (w.breadthAlignment - priorWeights.breadthAlignment)),
+        -2.5,
+        2.5
+      ),
+      residualSpread: clampValue(
+        w.residualSpread +
+          lr * (gResidual * invTotal - ridgeLambda * (w.residualSpread - priorWeights.residualSpread)),
+        -2.5,
+        2.5
+      ),
+      volatilityPenalty: clampValue(
+        w.volatilityPenalty +
+          lr * (gVol * invTotal - ridgeLambda * (w.volatilityPenalty - priorWeights.volatilityPenalty)),
+        -2.5,
+        2.5
+      ),
+      overlayAlignment: clampValue(
+        w.overlayAlignment +
+          lr * (gOverlay * invTotal - ridgeLambda * (w.overlayAlignment - priorOverlay)),
+        -2.5,
+        2.5
+      ),
+      bias: clampValue(w.bias + lr * (gBias * invTotal - ridgeLambda * (w.bias - priorWeights.bias)), -2.5, 2.5),
+    };
+  }
+
+  const round3 = (n: number) => Number(n.toFixed(3));
+  return {
+    primaryConviction: round3(w.primaryConviction),
+    trendRegimeFit: round3(w.trendRegimeFit),
+    vwapFairness: round3(w.vwapFairness),
+    breadthAlignment: round3(w.breadthAlignment),
+    residualSpread: round3(w.residualSpread),
+    volatilityPenalty: round3(w.volatilityPenalty),
+    overlayAlignment: round3(w.overlayAlignment),
+    bias: round3(w.bias),
   };
 }

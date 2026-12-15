@@ -3,6 +3,7 @@ import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   LiveDeskServerState,
   MacroRegimeContext,
+  OmsReconciliationSnapshot,
   RiskEvent,
   RiskLimits,
   SpectralControlSummary,
@@ -34,6 +35,7 @@ export interface LiveServerMeta {
   lastFlattenDateEt?: string | null;
   serverTimeEt?: string | null;
   heartbeatAlert?: string | null;
+  omsStatus?: OmsReconciliationSnapshot | null;
 }
 
 interface RiskGovernanceViewProps {
@@ -41,6 +43,9 @@ interface RiskGovernanceViewProps {
   riskEvents: RiskEvent[];
   alpacaStatus: AlpacaBridgeStatus;
   serverMeta?: LiveServerMeta;
+  omsStatus?: OmsReconciliationSnapshot | null;
+  reconcilingOms?: boolean;
+  onReconcileOms?: () => void;
   macroContext?: MacroRegimeContext | null;
   spectralControl?: SpectralControlSummary | null;
   volumeFeedMode?: LiveDeskServerState['volumeFeedMode'];
@@ -54,6 +59,9 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
   riskEvents,
   alpacaStatus,
   serverMeta,
+  omsStatus,
+  reconcilingOms = false,
+  onReconcileOms,
   macroContext,
   spectralControl,
   volumeFeedMode,
@@ -62,6 +70,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
   onUpdateLimits,
 }) => {
   const blockedCount = riskEvents.filter((e) => e.status === 'BLOCKED').length;
+  const activeOms = omsStatus ?? serverMeta?.omsStatus ?? null;
 
   return (
     <div className="space-y-6">
@@ -175,6 +184,78 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {(activeOms || onReconcileOms) && (
+                <div className="col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Two-Way OMS Reconciliation
+                    </span>
+                    {onReconcileOms && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={onReconcileOms}
+                        disabled={reconcilingOms}
+                      >
+                        {reconcilingOms ? 'Reconciling…' : 'Reconcile & Sync Stops'}
+                      </Button>
+                    )}
+                  </div>
+                  {activeOms ? (
+                    <>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+                        <span
+                          className={
+                            activeOms.discrepancyCount > 0 || activeOms.lastSyncError
+                              ? 'font-semibold text-amber-600 dark:text-amber-400'
+                              : activeOms.brokerConnected
+                                ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                          }
+                        >
+                          {activeOms.lastSyncError
+                            ? activeOms.lastSyncError
+                            : activeOms.discrepancyCount === 0
+                              ? 'MATCHED (Desk & Broker Aligned)'
+                              : `${activeOms.discrepancyCount} Position Mismatch${activeOms.discrepancyCount > 1 ? 'es' : ''}`}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Stops {activeOms.openStopCount} · Open Orders {activeOms.openOrderCount}
+                        </span>
+                      </div>
+                      {activeOms.positionDiffs.length > 0 && (
+                        <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+                          {activeOms.positionDiffs.slice(0, 6).map((diff) => (
+                            <div
+                              key={diff.symbol}
+                              className="flex items-center justify-between border border-slate-200/80 dark:border-slate-800/80 px-2 py-1"
+                            >
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {diff.symbol}
+                              </span>
+                              <span
+                                className={
+                                  diff.status === 'MATCHED'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }
+                              >
+                                {diff.deskQty}/{diff.brokerQty} · {diff.status}
+                                {diff.protectiveStopPrice ? ` · SL $${diff.protectiveStopPrice}` : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      Awaiting first broker order/position reconciliation cycle.
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="col-span-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
                 <div className="flex items-center justify-between gap-2">

@@ -123,12 +123,71 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     diagnostics: CzarWalkForwardDiagnostics | null;
   }>({ summaries: [], diagnostics: null });
   const [rawRows, setRawRows] = useState<BacktestRow[]>([]);
+  const workerRef = useRef<Worker | null>(null);
+  const latestRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof Worker === 'undefined') return;
+    const worker = new Worker(new URL('../workers/wfo.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    workerRef.current = worker;
+
+    worker.onmessage = (
+      event: MessageEvent<{
+        requestId: number;
+        portfolioRun: {
+          summaries: PortfolioBacktestSummary[];
+          diagnostics: CzarWalkForwardDiagnostics | null;
+        };
+        rawRows: BacktestRow[];
+        error?: string;
+      }>
+    ) => {
+      if (event.data.requestId !== latestRequestIdRef.current) return;
+      if (event.data.error) {
+        setDatasetError(event.data.error);
+      } else {
+        setPortfolioRun(event.data.portfolioRun);
+        setRawRows(event.data.rawRows);
+      }
+      setComputingWfo(false);
+    };
+
+    worker.onerror = () => {
+      setComputingWfo(false);
+    };
+
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     setComputingWfo(true);
+    const requestId = ++latestRequestIdRef.current;
+
+    if (workerRef.current) {
+      workerRef.current.postMessage({
+        requestId,
+        initialCapital,
+        horizonBars,
+        inSamplePct,
+        feeBps,
+        customDatasets,
+        strategyConfigs,
+        riskLimits,
+        universeSymbols,
+        showDiagnostics,
+        diagnosticScope,
+      });
+      return;
+    }
+
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      if (cancelled) return;
+      if (cancelled || requestId !== latestRequestIdRef.current) return;
       const nextPortfolio = showDiagnostics
         ? runPortfolioWalkForwardWithDiagnostics(
             initialCapital,
@@ -154,7 +213,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             ),
             diagnostics: null,
           };
-      if (cancelled) return;
+      if (cancelled || requestId !== latestRequestIdRef.current) return;
       const nextRawRows = runWalkForwardMatrix(
         initialCapital,
         horizonBars,
@@ -165,7 +224,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         riskLimits,
         universeSymbols
       );
-      if (cancelled) return;
+      if (cancelled || requestId !== latestRequestIdRef.current) return;
       setPortfolioRun(nextPortfolio);
       setRawRows(nextRawRows);
       setComputingWfo(false);

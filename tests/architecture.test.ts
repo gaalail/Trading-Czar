@@ -121,6 +121,7 @@ import {
   computeAtrScaledRiskGuards,
   computeDynamicVerticalBarrier,
   computeErAtrChopPenalty,
+  computeOverlayAlignmentFromPrimitives,
   computeSessionEvAndKelly,
   DEFAULT_META_WEIGHTS,
   DEFAULT_STRATEGY_META_WEIGHTS,
@@ -130,8 +131,16 @@ import {
   evaluateModel,
   extractMetaFeatures,
   extractModelFeatures,
+  fitRegularizedMetaWeights,
   STRATEGIES,
 } from '../src/engine/strategies';
+import {
+  aggregateDeskTargetPositions,
+  reconcileBrokerHoldings,
+  submitAlpacaPaperOrder,
+} from '../src/server/alpacaOms';
+import { createEmptyLiveState } from '../src/server/config';
+import { createSqlitePersistence } from '../src/server/persistence';
 import type { Candle, CzarAttributionRecord, RawCandle, SymbolId, TradeFill } from '../src/engine/types';
 
 describe('Layer Separation & Research Integrity', () => {
@@ -5751,5 +5760,306 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     });
     expect(afternoonEv.netEvBps).toBeGreaterThan(afternoonEv.evFloorBps);
     expect(afternoonEv.remainingSessionBars).toBe(4);
+  });
+
+  it('SQLite WAL persistence round-trips live state, normalized trades/attribution, OMS orders, and migrates legacy JSON safely', () => {
+    const tmpDir = path.resolve(process.cwd(), 'knowledge', `.test-sqlite-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const legacyWorkspacePath = path.join(tmpDir, 'workspace.json');
+    const legacyRegistryPath = path.join(tmpDir, 'registry.json');
+    const dbPath = path.join(tmpDir, 'trading-czar.db');
+
+    try {
+      const { rawCandles } = generateRawSeries('NVDA', 45, 777);
+      const { rawCandles: spyCandles } = generateRawSeries('SPY', 45, 778);
+      const market: Record<SymbolId, Candle[]> = {
+        NVDA: enrichMarketIntelligence(rawCandles),
+        SPY: enrichMarketIntelligence(spyCandles),
+      };
+      const pf = createInitialPortfolio('neural-perceptron', 100000, market);
+      const stepped = stepAISignals(pf, market, STRATEGIES['neural-perceptron'], true, DEFAULT_RISK_LIMITS);
+      const dummyTrade: TradeFill = {
+        id: 'tr-mig-1',
+        clientOrderId: 'czar-test-nvda-1',
+        strategyId: 'neural-perceptron',
+        timestamp: market.NVDA[market.NVDA.length - 1].timestamp,
+        candleIndex: market.NVDA[market.NVDA.length - 1].index,
+        symbol: 'NVDA',
+        side: 'BUY',
+        origin: 'AI',
+        quantity: 10,
+        price: market.NVDA[market.NVDA.length - 1].close,
+        fee: 0.1,
+        impactBps: 0.5,
+        realizedPnl: null,
+        confidence: 0.7,
+        reason: 'Migration roundtrip test fill',
+      };
+      stepped.portfolio.trades = [dummyTrade];
+
+      const legacyState = createEmptyLiveState();
+      legacyState.initialized = true;
+      legacyState.candlesBySymbol = {
+        NVDA: market.NVDA.map(stripCandleToRaw) as unknown as Candle[],
+        SPY: market.SPY.map(stripCandleToRaw) as unknown as Candle[],
+      };
+      legacyState.sleeves = {
+        'neural-perceptron': stepped.portfolio,
+        'mean-reversion': createInitialPortfolio('mean-reversion', 100000, market),
+        'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, market),
+      };
+      // Attempt tampering riskLimits to verify fail-closed hydration lock
+      legacyState.riskLimits = {
+        ...DEFAULT_RISK_LIMITS,
+        executionMode: 'LIVE_UNSAFE' as unknown as 'PAPER_ONLY',
+        allowShortSelling: true as unknown as false,
+        allowMargin: true as unknown as false,
+      };
+      fs.writeFileSync(legacyWorkspacePath, JSON.stringify(legacyState), 'utf8');
+      fs.writeFileSync(
+        legacyRegistryPath,
+        JSON.stringify([
+          {
+            id: 'exp-mig-1',
+            createdAt: '2026-12-15T00:00:00.000Z',
+            strategyId: 'neural-perceptron',
+            symbol: 'NVDA',
+            title: 'Migrated Experiment',
+            verdict: 'Promising',
+          },
+        ]),
+        'utf8'
+      );
+
+      const persistence = createSqlitePersistence({
+        dbPath,
+        legacyWorkspacePath,
+        legacyRegistryPath,
+      });
+
+      const hydrated = persistence.readLiveState();
+      expect(hydrated.initialized).toBe(true);
+      expect(hydrated.riskLimits.executionMode).toBe('PAPER_ONLY');
+      expect(hydrated.riskLimits.allowShortSelling).toBe(false);
+      expect(hydrated.riskLimits.allowMargin).toBe(false);
+      expect(hydrated.candlesBySymbol?.NVDA).toHaveLength(45);
+      expect(hydrated.sleeves?.['neural-perceptron'].trades).toHaveLength(1);
+      expect(hydrated.sleeves?.['neural-perceptron'].trades[0].clientOrderId).toBe('czar-test-nvda-1');
+
+      const exps = persistence.listExperiments();
+      expect(exps).toHaveLength(1);
+      expect(exps[0].id).toBe('exp-mig-1');
+
+      const patched = persistence.patchExperiment('exp-mig-1', { verdict: 'Validated' });
+      expect(patched?.verdict).toBe('Validated');
+
+      persistence.upsertOmsOrder({
+        clientOrderId: 'czar-oms-test-1',
+        alpacaOrderId: 'alp-123',
+        strategyId: 'neural-perceptron',
+        symbol: 'NVDA',
+        side: 'buy',
+        orderType: 'market',
+        qty: 10,
+        status: 'filled',
+        filledQty: 10,
+        filledAvgPrice: 140.5,
+        createdAt: '2026-12-15T10:00:00.000Z',
+        updatedAt: '2026-12-15T10:00:01.000Z',
+      });
+      const fetchedOrder = persistence.getOmsOrder('czar-oms-test-1');
+      expect(fetchedOrder?.filledQty).toBe(10);
+      expect(fetchedOrder?.filledAvgPrice).toBeCloseTo(140.5, 4);
+
+      persistence.close();
+
+      // Path confinement check
+      expect(() =>
+        createSqlitePersistence({ dbPath: '/tmp/outside-knowledge.db' })
+      ).toThrow(/escapes knowledge directory/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Alpaca two-way OMS reconciles position diffs, computes protective stop ticks, and fails closed on non-paper URLs', async () => {
+    const { rawCandles } = generateRawSeries('NVDA', 40, 888);
+    const market: Record<SymbolId, Candle[]> = {
+      NVDA: enrichMarketIntelligence(rawCandles),
+    };
+    const nePf = createInitialPortfolio('neural-perceptron', 100000, market);
+    const rePf = createInitialPortfolio('regime-ensemble', 100000, market);
+    const mrPf = createInitialPortfolio('mean-reversion', 100000, market);
+    nePf.positions.NVDA.quantity = 12;
+    nePf.positions.NVDA.avgEntryPrice = 140.0;
+    rePf.positions.NVDA.quantity = 8;
+    rePf.positions.NVDA.avgEntryPrice = 142.0;
+
+    const targets = aggregateDeskTargetPositions(
+      {
+        'neural-perceptron': nePf,
+        'regime-ensemble': rePf,
+        'mean-reversion': mrPf,
+      },
+      market,
+      {
+        'neural-perceptron': STRATEGIES['neural-perceptron'],
+        'regime-ensemble': STRATEGIES['regime-ensemble'],
+        'mean-reversion': STRATEGIES['mean-reversion'],
+      }
+    );
+    expect(targets.NVDA.deskQty).toBe(20);
+    expect(targets.NVDA.protectiveStopPrice).not.toBeNull();
+    expect(targets.NVDA.protectiveStopPrice!).toBeLessThan(141);
+
+    const matchedSnap = reconcileBrokerHoldings({
+      deskTargets: targets,
+      brokerConnected: true,
+      paperOnlyLocked: true,
+      brokerAccount: { equity: '300000', cash: '297184', buying_power: '297184' },
+      brokerPositions: [{ symbol: 'NVDA', qty: '20', side: 'long' }],
+      openBrokerOrders: [
+        {
+          id: 'stop-1',
+          symbol: 'NVDA',
+          side: 'sell',
+          type: 'stop',
+          qty: '20',
+          stop_price: String(targets.NVDA.protectiveStopPrice),
+        },
+      ],
+    });
+    expect(matchedSnap.discrepancyCount).toBe(0);
+    expect(matchedSnap.openStopCount).toBe(1);
+    expect(matchedSnap.positionDiffs[0].status).toBe('MATCHED');
+
+    const mismatchSnap = reconcileBrokerHoldings({
+      deskTargets: targets,
+      brokerConnected: true,
+      paperOnlyLocked: true,
+      brokerPositions: [
+        { symbol: 'NVDA', qty: '15', side: 'long' },
+        { symbol: 'TSLA', qty: '5', side: 'long' },
+      ],
+    });
+    expect(mismatchSnap.discrepancyCount).toBe(2);
+    expect(mismatchSnap.positionDiffs.find((d) => d.symbol === 'NVDA')?.status).toBe('QTY_MISMATCH');
+    expect(mismatchSnap.positionDiffs.find((d) => d.symbol === 'TSLA')?.status).toBe('BROKER_ONLY');
+
+    const memDb = createSqlitePersistence({ dbPath: ':memory:' });
+    try {
+      await expect(
+        submitAlpacaPaperOrder({
+          cfg: {
+            configured: true,
+            isPaperUrl: false,
+            apiKey: 'dummy',
+            apiSecret: 'dummy',
+            baseUrl: 'https://api.alpaca.markets',
+            feed: 'iex',
+          },
+          persistence: memDb,
+          symbol: 'NVDA',
+          side: 'buy',
+          qty: 5,
+        })
+      ).rejects.toThrow(/non-paper/i);
+    } finally {
+      memDb.close();
+    }
+  });
+
+  it('Unified Meta-Labeler overlayAlignment integrates CF2.1, Quant, and Impact cleanly with bounded Ridge L2 calibration', () => {
+    const cleanScore = computeOverlayAlignmentFromPrimitives(
+      {
+        czarFactor: -0.65,
+        czarTrend: 0.55,
+        czarYield: 0.04,
+        obsRangeImpactZ: -0.25,
+        clv: 0.35,
+        rleZ: 0.65,
+        rlePersistence: 0.72,
+        laaScore: 0.08,
+        vtpScore: 0.02,
+      },
+      'neural-perceptron'
+    );
+    const stressedScore = computeOverlayAlignmentFromPrimitives(
+      {
+        czarFactor: -0.35,
+        czarPriceZ: -0.45,
+        czarYield: 0.25,
+        obsRangeImpactZ: 1.9,
+        rleZ: -0.8,
+        rlePersistence: 0.35,
+        laaScore: -0.15,
+        vtpScore: 0.45,
+      },
+      'neural-perceptron'
+    );
+    expect(cleanScore).toBeGreaterThan(stressedScore);
+
+    const { rawCandles } = generateRawSeries('NVDA', 50, 505);
+    const { rawCandles: spyRaw } = generateRawSeries('SPY', 50, 506);
+    const enriched = enrichMarketIntelligence(rawCandles);
+    const spyEnriched = enrichMarketIntelligence(spyRaw);
+    const tail = enriched[enriched.length - 1];
+    const quantPanel = computeCrossSectionalQuantSignals(
+      { NVDA: enriched, SPY: spyEnriched },
+      { skipHorizonValidation: true }
+    );
+    const metaFeats = extractMetaFeatures(
+      tail,
+      0.66,
+      computeMarketBreadth({ NVDA: enriched, SPY: spyEnriched }, 'NVDA'),
+      'neural-perceptron',
+      {
+        quantSignal: quantPanel.symbols.NVDA,
+      }
+    );
+    expect(typeof metaFeats.overlayAlignment).toBe('number');
+    expect(Number.isFinite(metaFeats.overlayAlignment!)).toBe(true);
+
+    const prior = DEFAULT_STRATEGY_META_WEIGHTS['neural-perceptron'];
+    const baseProb = evaluateMetaProbability(prior, metaFeats);
+    expect(baseProb).toBeGreaterThan(0);
+    expect(baseProb).toBeLessThan(1);
+
+    // Ridge logistic calibration converges cleanly on winning vs losing OOS feature vectors without exploding weights
+    const winFeatures = {
+      primaryConviction: 0.45,
+      trendRegimeFit: 0.72,
+      vwapFairness: 0.42,
+      breadthAlignment: 0.65,
+      residualSpread: 0.35,
+      volatilityPenalty: 0.12,
+      overlayAlignment: 0.38,
+    };
+    const lossFeatures = {
+      primaryConviction: 0.08,
+      trendRegimeFit: -0.55,
+      vwapFairness: -0.45,
+      breadthAlignment: -0.4,
+      residualSpread: -0.5,
+      volatilityPenalty: 1.45,
+      overlayAlignment: -0.95,
+    };
+    const fitted = fitRegularizedMetaWeights(
+      [
+        { features: winFeatures, label: 1 },
+        { features: winFeatures, label: 1 },
+        { features: lossFeatures, label: 0 },
+        { features: lossFeatures, label: 0 },
+      ],
+      prior,
+      0.08,
+      30,
+      0.05
+    );
+    expect(fitted.overlayAlignment ?? 0).toBeGreaterThanOrEqual(prior.overlayAlignment ?? 0);
+    for (const val of Object.values(fitted)) {
+      expect(Number.isFinite(val as number)).toBe(true);
+      expect(Math.abs(val as number)).toBeLessThanOrEqual(2.5);
+    }
   });
 });

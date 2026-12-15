@@ -371,6 +371,7 @@ export interface MetaLabelWeights {
   breadthAlignment: number;
   residualSpread: number;
   volatilityPenalty: number;
+  overlayAlignment?: number;
   bias: number;
 }
 
@@ -765,6 +766,7 @@ export interface EntryFeatureSnapshot {
   vtpScore?: number;
   quantScoreDelta?: number;
   quantSizeScale?: number;
+  overlayAlignment?: number;
 }
 
 export interface ShadowTrade {
@@ -980,6 +982,48 @@ export interface PortfolioState {
   sessionStartEquity?: number;
 }
 
+export interface OmsOrderRecord {
+  clientOrderId: string;
+  alpacaOrderId?: string | null;
+  strategyId?: StrategyId | null;
+  symbol: SymbolId;
+  side: 'buy' | 'sell';
+  orderType: 'market' | 'stop';
+  qty: number;
+  stopPrice?: number | null;
+  status: string;
+  filledQty: number;
+  filledAvgPrice?: number | null;
+  protectiveStopOrderId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OmsPositionDiff {
+  symbol: SymbolId;
+  deskQty: number;
+  brokerQty: number;
+  deltaQty: number;
+  protectiveStopPrice?: number | null;
+  protectiveStopOrderId?: string | null;
+  status: 'MATCHED' | 'DESK_ONLY' | 'BROKER_ONLY' | 'QTY_MISMATCH';
+}
+
+export interface OmsReconciliationSnapshot {
+  syncedAtIso: string;
+  brokerConnected: boolean;
+  paperOnlyLocked: boolean;
+  brokerEquity: number | null;
+  brokerCash: number | null;
+  brokerBuyingPower: number | null;
+  openOrderCount: number;
+  openStopCount: number;
+  discrepancyCount: number;
+  routedOrdersCount: number;
+  positionDiffs: OmsPositionDiff[];
+  lastSyncError?: string | null;
+}
+
 export interface LiveDeskServerState {
   initialized: boolean;
   active: boolean;
@@ -990,6 +1034,7 @@ export interface LiveDeskServerState {
   spectralControl?: SpectralControlSummary | null;
   informationTheory?: InformationTheoryDiagnostics | null;
   liveQuant?: LiveQuantControlSummary | null;
+  omsStatus?: OmsReconciliationSnapshot | null;
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;
