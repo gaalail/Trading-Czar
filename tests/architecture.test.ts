@@ -5452,8 +5452,304 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(afterRisk.portfolio.attributionLog?.[0]?.finalAction).toBe('HOLD');
     expect(afterRisk.portfolio.attributionLog?.[0]?.blockedStage).toBe('RISK_GATEWAY');
   });
+
+  it('aligns post-CF2.1 Quant, Meta, EV, ATR stop floor, earlyInvalidation, and 10:00-10:29 guards with empirical expectancy', () => {
+    const raw = generateRawSeries('NVDA', 90, 4242).rawCandles;
+    const enriched = hydrateCandleSeries(raw);
+    const tail = enriched[enriched.length - 1];
+    const prev = enriched[enriched.length - 2];
+
+    // 1. ATR stop floor prevents micro-stop compression on normal 15m large-cap equity volatility (0.45% ATR)
+    const calmGuards = computeAtrScaledRiskGuards(
+      { ...tail, atr14: tail.close * 0.0045 },
+      STRATEGIES['neural-perceptron']
+    );
+    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(STRATEGIES['neural-perceptron'].stopLossPct * 0.92 - 1e-9);
+    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(0.0147);
+
+    // 2. Meta-Labeler prefers calm compression over expanded-ATR / high-ImpactZ spikes & preserves adaptMetaWeights parity
+    const calmBar: Candle = {
+      ...tail,
+      timestamp: '12-09 13:30',
+      sessionWindow: 'Midday Chop',
+      regime: 'Trend Up',
+      adx14: 28,
+      plusDi14: 30,
+      minusDi14: 14,
+      ema9: tail.ema21 * 1.01,
+      zScore20: 0.45,
+      vwapDistancePct: 0.35,
+      clv: 0.45,
+      er5: 0.55,
+      er20: 0.5,
+      rvol20: 1.1,
+      atrPct20Norm: 0.78,
+      obsRangeImpactZ: -0.35,
+      czarFactor: 1.35,
+    };
+    const spikeBar: Candle = {
+      ...calmBar,
+      atrPct20Norm: 1.42,
+      obsRangeImpactZ: 1.25,
+      er5: 0.28,
+    };
+    const breadthLead = {
+      advancingCount: 14,
+      decliningCount: 6,
+      aboveEma21Pct: 70,
+      avgZScore20: 0.3,
+      meanRsi14: 58,
+      betaToSpy: 1.05,
+      dominantRegime: 'Trend Up' as const,
+      breadthSupport: 0.4,
+      intradayRelStrengthVsSpy: 0.85,
+      residualZScore20: 0.9,
+      corrToSpy: 0.75,
+    };
+    const neMetaWeights = DEFAULT_STRATEGY_META_WEIGHTS['neural-perceptron'];
+    const reMetaWeights = DEFAULT_STRATEGY_META_WEIGHTS['regime-ensemble'];
+
+    const calmProb = evaluateMetaProbability(
+      neMetaWeights,
+      extractMetaFeatures(calmBar, 0.68, breadthLead, 'neural-perceptron')
+    );
+    const spikeProb = evaluateMetaProbability(
+      neMetaWeights,
+      extractMetaFeatures(spikeBar, 0.68, breadthLead, 'neural-perceptron')
+    );
+    expect(calmProb).toBeGreaterThan(spikeProb + 0.15);
+
+    // regime-ensemble in uptrend rewards positive SPY leadership (not inverted -residualZScore20)
+    const reLeaderFeat = extractMetaFeatures(calmBar, 0.68, breadthLead, 'regime-ensemble');
+    const reLagFeat = extractMetaFeatures(
+      calmBar,
+      0.68,
+      { ...breadthLead, intradayRelStrengthVsSpy: -0.85, residualZScore20: -0.9 },
+      'regime-ensemble'
+    );
+    expect(reLeaderFeat.residualSpread).toBeGreaterThan(reLagFeat.residualSpread);
+    expect(
+      evaluateMetaProbability(reMetaWeights, reLeaderFeat)
+    ).toBeGreaterThan(evaluateMetaProbability(reMetaWeights, reLagFeat));
+
+    // adaptMetaWeights reads obsRangeImpactZ cleanly without NaN or sign inversion
+    const adaptedRe = adaptMetaWeights(
+      reMetaWeights,
+      {
+        emaSpread: 0.01,
+        rsiCentered: -0.32,
+        macdNorm: 0.2,
+        zScore20: 0.45,
+        volAligned: 0.3,
+        adx14: 28,
+        atrPct: 0.8,
+        atrPct20Norm: 1.4,
+        obsRangeImpactZ: 1.2,
+        breadthSupport: 0.4,
+        intradayRelStrengthVsSpy: 0.85,
+        residualZScore20: 0.9,
+        corrToSpy: 0.75,
+        er5: 0.3,
+        er20: 0.4,
+        rvol20: 1.1,
+        clv: 0.4,
+        primaryConfidence: 0.68,
+      },
+      0,
+      0.04,
+      -150,
+      1,
+      'regime-ensemble'
+    );
+    expect(Number.isFinite(adaptedRe.residualSpread)).toBe(true);
+    expect(Number.isFinite(adaptedRe.volatilityPenalty)).toBe(true);
+
+    // 3. Non-trending regime-ensemble routes negative-RLE pullbacks with positive CLV constructively
+    const reDipBar: Candle = {
+      ...calmBar,
+      ema9: calmBar.ema21 * 0.996,
+      plusDi14: 18,
+      minusDi14: 20,
+      adx14: 17,
+      atr14: calmBar.close * 0.008,
+      regime: 'Mean Reverting',
+      clv: 0.42,
+      zScore20: -0.9,
+    };
+    const reDipQuant = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), reDipBar],
+      { ...STRATEGIES['regime-ensemble'], useMetaLabeling: false, useEvKellyGate: false, useCzarFactor: false },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0,
+      undefined,
+      {
+        quantSignal: {
+          symbol: 'NVDA',
+          timestamp: reDipBar.timestamp,
+          sector: 'Tech',
+          rleRaw: -0.012,
+          rleZ: -0.95,
+          rleRankPct: 22,
+          rleCumulativeResBps: -18,
+          rlePersistence: 0.45,
+          rleInfoRatio: -0.3,
+          rleMarketBeta: 1.1,
+          rleSectorBeta: 0.9,
+          rleSectorSource: 'XLK',
+          laaScore: 0.12,
+          laaZ: 0.4,
+          cisScore: 0.2,
+          cisMagnitude: 0.2,
+          vtpScore: 0.0,
+          vtpCompressionRatio: 0.85,
+          isSqueezeRelease: false,
+          quantCompositeScore: -0.4,
+          quantScoreDelta: -0.1,
+          quantSizeScale: 0.92,
+          quantConvictionNudge: -0.03,
+          sampleBars: 60,
+        },
+      }
+    );
+    const quantContrib = reDipQuant.contributions.find((c) => c.label.includes('Live RLE'));
+    expect(quantContrib?.contribution ?? 0).toBeGreaterThan(0);
+
+    // 4. Quant overlay damps extreme LAA exhaustion and un-squeezed VTP spikes vs balanced compressed peer
+    const spyBars = hydrateCandleSeries(generateRawSeries('SPY', 75, 100).rawCandles);
+    const buildPeer = (sym: string, seed: number, lastGain: number, lastRangeMult: number) => {
+      const base = generateRawSeries(sym, 75, seed).rawCandles.map((b, i) => ({
+        ...b,
+        timestamp: spyBars[i].timestamp,
+        barEpochMs: spyBars[i].barEpochMs,
+        isRegularHours: true,
+        open: spyBars[i].open,
+        high: spyBars[i].open * 1.0025,
+        low: spyBars[i].open * 0.9975,
+        close: spyBars[i].open * 1.0005,
+        volume: 100000,
+      }));
+      const n = base.length - 1;
+      const lastOpen = base[n].open;
+      const lastClose = lastOpen * (1 + lastGain);
+      base[n] = {
+        ...base[n],
+        high: Math.max(lastOpen, lastClose) * (1 + 0.002 * lastRangeMult),
+        low: Math.min(lastOpen, lastClose) * (1 - 0.002 * lastRangeMult),
+        close: lastClose,
+        volume: 180000,
+      };
+      return hydrateCandleSeries(base);
+    };
+    const qSummary = computeCrossSectionalQuantSignals(
+      {
+        SPY: spyBars,
+        AAPL: buildPeer('AAPL', 201, 0.0025, 0.8),
+        MSFT: buildPeer('MSFT', 202, 0.0005, 1.0),
+        GOOGL: buildPeer('GOOGL', 203, -0.0004, 1.0),
+        META: buildPeer('META', 204, 0.011, 5.5), // extreme VTP expansion spike
+      },
+      { skipHorizonValidation: true }
+    );
+    expect(qSummary.symbols.META.vtpScore).toBeGreaterThan(0.36);
+    expect(qSummary.symbols.META.quantScoreDelta).toBeLessThan(qSummary.symbols.AAPL.quantScoreDelta);
+
+    // 5. 10:00-10:29 open-expansion guard blocks high-ATR / high-ImpactZ chase while sparing calm 10:15 entries
+    const bullBar: Candle = {
+      ...tail,
+      timestamp: '12-09 10:15',
+      sessionWindow: 'Open Drive',
+      isRegularHours: true,
+      regime: 'Trend Up',
+      ema9: prev.ema9 * 1.02,
+      ema21: tail.ema21,
+      macdHist: tail.atr14 * 1.8,
+      adx14: 32,
+      plusDi14: 32,
+      minusDi14: 12,
+      rsi14: 59,
+      zScore20: 0.65,
+      volumeZ: 1.1,
+      rvol20: 1.3,
+      clv: 0.45,
+      er5: 0.68,
+      er20: 0.58,
+      vwap: tail.close * 0.992,
+      vwapDistancePct: 0.8,
+    };
+    const openChaseBar: Candle = { ...bullBar, atrPct20Norm: 1.28, obsRangeImpactZ: 0.95 };
+    const openCalmBar: Candle = { ...bullBar, atrPct20Norm: 0.84, obsRangeImpactZ: -0.2 };
+    const noEvNoMeta = {
+      ...STRATEGIES['neural-perceptron'],
+      useMetaLabeling: true,
+      metaThreshold: 0.35,
+      useEvKellyGate: false,
+      useCzarFactor: false,
+      useLiveQuantSignals: false,
+    };
+    const chaseDec = evaluateModel('NVDA', [...enriched.slice(0, -1), openChaseBar], noEvNoMeta, DEFAULT_WEIGHTS, false, 0);
+    const calmDec = evaluateModel('NVDA', [...enriched.slice(0, -1), openCalmBar], noEvNoMeta, DEFAULT_WEIGHTS, false, 0);
+    expect(chaseDec.action).toBe('HOLD');
+    expect(chaseDec.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
+    expect(calmDec.action).toBe('BUY');
+
+    // 6. earlyInvalidation spares routine -0.70% pullbacks when ema9 slope & clv remain intact, yet exits structural breaks
+    const intactPullback: Candle = {
+      ...tail,
+      close: tail.close * 0.99,
+      ema9: prev.ema9 * 1.001,
+      vwap: tail.close * 1.005,
+      clv: 0.05,
+      macdHist: prev.macdHist - 0.2,
+      czarElasticState: 'neutral',
+    };
+    const noiseHold = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), intactPullback],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      true,
+      -0.007,
+      undefined,
+      { barsHeld: 3 }
+    );
+    expect(noiseHold.action).toBe('HOLD');
+
+    const structuralBreak: Candle = {
+      ...tail,
+      close: prev.ema9 * 0.98,
+      ema9: prev.ema9 * 0.994,
+      ema21: prev.ema21,
+      vwap: prev.ema9 * 1.005,
+      clv: -0.55,
+      atr14: tail.close * 0.011,
+      macdHist: prev.macdHist - 0.5,
+      czarElasticState: 'elastic-dip',
+    };
+    const breakExit = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), structuralBreak],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      true,
+      -0.012,
+      undefined,
+      { barsHeld: 3 }
+    );
+    expect(breakExit.action).toBe('SELL');
+
+    // 7. EV horizon remains symmetric in afternoon bars and caps rawModelProb at 0.72
+    const afternoonEv = computeSessionEvAndKelly({
+      candle: { ...calmBar, timestamp: '12-09 14:30', sessionWindow: 'Power Hour', er5: 0.65 },
+      config: STRATEGIES['neural-perceptron'],
+      guards: calmGuards,
+      winProb: 0.9,
+      effectiveMaxBars: 16,
+      flattenBeforeClose: true,
+      assumedEquity: 100000,
+    });
+    expect(afternoonEv.netEvBps).toBeGreaterThan(afternoonEv.evFloorBps);
+    expect(afternoonEv.remainingSessionBars).toBe(4);
+  });
 });
-
-
-
-

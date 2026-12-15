@@ -310,14 +310,16 @@ export function evaluateCzarAdvisory(
     }
   } else {
     // Momentum Perceptron (and Regime Ensemble in trending mode): Breakout vs. Stall Filter
+    const atrNorm = candle.atrPct20Norm ?? 1;
     if (wouldFlagChasing) {
       rawDelta -= 0.45;
       thresholdShift += 0.05;
       rawSizeScale *= 0.78;
     } else if (isMildElasticStall) {
-      rawDelta -= 0.28;
-      thresholdShift += 0.02;
-      rawSizeScale *= 0.84;
+      const calmClimb = atrNorm < 0.9 && czarTrendDelta >= 0;
+      rawDelta -= calmClimb ? 0.1 : 0.28;
+      thresholdShift += calmClimb ? 0 : 0.02;
+      rawSizeScale *= calmClimb ? 0.94 : 0.84;
     } else if (isDipFracture || isDeepFallingKnife) {
       rawDelta -= 0.45;
       thresholdShift += 0.05;
@@ -330,8 +332,11 @@ export function evaluateCzarAdvisory(
       rawDelta += czarTrendDelta >= 0 ? 0.34 : 0.22;
       rawSizeScale *= 1.08;
     } else if (wouldFlagUpsideBreakout) {
-      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto, but do not chase with positive score/size boost
-      rawSizeScale *= 0.96;
+      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto, but gently damp expanded-ATR breakout chasing
+      if (atrNorm >= 1.0 || czarFactor >= 1.5) {
+        rawDelta -= atrNorm >= 1.05 ? 0.14 : 0.06;
+      }
+      rawSizeScale *= 0.94;
     } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && czarTrendDelta > 0 && !isDipTension) {
       rawDelta += 0.2;
       rawSizeScale *= 1.04;

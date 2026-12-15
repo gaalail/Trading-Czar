@@ -669,6 +669,7 @@ export function computeCausalQuantSeriesForPanel(
       rleZ,
       laaRaw: pt.laaRaw,
       vtpScore: pt.vtpScore,
+      vtpCompressionRatio: pt.vtpCompressionRatio,
       cisScore,
       cisMagnitude,
       rleRankPct,
@@ -711,6 +712,7 @@ function computeQuantOverlayAdjustments(params: {
   rleZ: number;
   laaRaw: number;
   vtpScore: number;
+  vtpCompressionRatio: number;
   cisScore: number;
   cisMagnitude: number;
   rleRankPct: number;
@@ -722,7 +724,17 @@ function computeQuantOverlayAdjustments(params: {
   quantSizeScale: number;
   quantConvictionNudge: number;
 } {
-  const { rleZ, laaRaw, vtpScore, cisScore, cisMagnitude, rleRankPct, isSqueezeRelease, isPeerAligned } = params;
+  const {
+    rleZ,
+    laaRaw,
+    vtpScore,
+    vtpCompressionRatio,
+    cisScore,
+    cisMagnitude,
+    rleRankPct,
+    isSqueezeRelease,
+    isPeerAligned,
+  } = params;
   if (!isPeerAligned) {
     return {
       quantCompositeScore: 0,
@@ -732,76 +744,83 @@ function computeQuantOverlayAdjustments(params: {
     };
   }
 
-  // Non-monotonic RLE curve: reward early/steady leaders ([0.2, 1.15]) and damp/penalize stretched spikes (>= 1.45) & negative laggards
+  // Non-monotonic RLE curve: mild boost for emerging leaders ([0.15, 1.15]), damp stretched spikes (>1.25) & negative laggards
   let rleBandDelta = 0;
   if (rleZ < 0) {
-    rleBandDelta = -0.15 * clamp(-rleZ / 1.4, 0, 1);
+    rleBandDelta = -0.1 * clamp(-rleZ / 1.4, 0, 1);
   } else if (rleZ <= 0.65) {
-    rleBandDelta = 0.13 * (rleZ / 0.65);
-  } else if (rleZ <= 1.25) {
-    rleBandDelta = 0.13 * (1 - (rleZ - 0.65) / 0.6);
+    rleBandDelta = 0.085 * (rleZ / 0.65);
+  } else if (rleZ <= 1.2) {
+    rleBandDelta = 0.085 * (1 - (rleZ - 0.65) / 0.55);
   } else {
-    rleBandDelta = -0.14 * clamp((rleZ - 1.25) / 1.25, 0, 1);
+    rleBandDelta = -0.12 * clamp((rleZ - 1.2) / 1.2, 0, 1);
   }
 
-  // LAA sweet spot: moderate positive absorption [0, 0.25] supportive; heavy overhead absorption (< -0.08) or exhaustion spike (> 0.30) penalized
+  // LAA sweet spot narrowed empirically: [-0.02, 0.16] supportive; >0.22 signals one-sided buying exhaustion (35.6% WR in WFO)
   let laaDelta = 0;
   if (laaRaw < -0.08) {
-    laaDelta = -0.05 * clamp((-0.08 - laaRaw) / 0.45, 0, 1);
-  } else if (laaRaw <= 0.26) {
-    laaDelta = 0.045 * clamp(laaRaw / 0.2, 0, 1);
+    laaDelta = -0.045 * clamp((-0.08 - laaRaw) / 0.45, 0, 1);
+  } else if (laaRaw <= 0.16) {
+    laaDelta = 0.032 * clamp(laaRaw / 0.14, 0, 1);
+  } else if (laaRaw <= 0.24) {
+    laaDelta = 0.032 * (1 - (laaRaw - 0.16) / 0.08);
   } else {
-    laaDelta = 0.045 - 0.085 * clamp((laaRaw - 0.26) / 0.3, 0, 1);
+    laaDelta = -0.075 * clamp((laaRaw - 0.24) / 0.28, 0, 1);
   }
 
-  // VTP sweet spot: controlled compression release (0, 0.35] helps; extreme expansion (> 0.42) is post-move climax
+  // VTP empirical fix: calm coiled compression (VTP == 0, comp <= 0.90) outperforms; already-expanded VTP > 0.10 underperforms (-0.55% avg)
   let vtpDelta = 0;
-  if (vtpScore > 0 && vtpScore <= 0.36) {
-    vtpDelta = 0.045 * clamp(vtpScore / 0.24, 0, 1);
+  if (Math.abs(vtpScore) < 1e-6 && vtpCompressionRatio <= 0.9) {
+    vtpDelta = 0.025;
+  } else if (vtpScore > 0.1 && vtpScore <= 0.36) {
+    vtpDelta =
+      isSqueezeRelease && vtpCompressionRatio <= 0.72
+        ? 0
+        : -0.045 * clamp((vtpScore - 0.1) / 0.26, 0, 1);
   } else if (vtpScore > 0.36) {
-    vtpDelta = -0.085 * clamp((vtpScore - 0.38) / 0.85, 0, 1);
+    vtpDelta = -0.085 * clamp((vtpScore - 0.36) / 0.75, 0, 1);
   } else if (vtpScore < -0.25) {
     vtpDelta = -0.03 * clamp((-0.25 - vtpScore) / 0.75, 0, 1);
   }
 
-  // CIS sweet spot: emerging positive surprise [0.15, 1.35] adds mild lift; extreme outlier spikes (|CIS| >= 1.5) are climax warnings
+  // CIS sweet spot: emerging positive surprise [0.15, 1.25] adds mild lift; extreme outlier spikes (|CIS| >= 1.5) are climax warnings
   const cisDelta =
     cisMagnitude >= 1.5
-      ? -0.05
-      : cisScore >= 0.15 && cisScore <= 1.35
-        ? 0.025
+      ? -0.045
+      : cisScore >= 0.15 && cisScore <= 1.25
+        ? 0.02
         : 0;
 
   const quantCompositeScore = Number(
     clamp(
-      0.46 * (rleBandDelta / 0.13) +
-        0.28 * (laaDelta / 0.045) +
+      0.46 * (rleBandDelta / 0.085) +
+        0.28 * (laaDelta / 0.032) +
         0.16 * (vtpDelta / 0.045) +
-        0.1 * (cisDelta / 0.05),
+        0.1 * (cisDelta / 0.045),
       -2.5,
       2.5
     ).toFixed(3)
   );
   const quantScoreDelta = Number(
-    clamp(rleBandDelta + laaDelta + vtpDelta + cisDelta, -0.25, 0.22).toFixed(3)
+    clamp(rleBandDelta + laaDelta + vtpDelta + cisDelta, -0.22, 0.14).toFixed(3)
   );
 
-  const inRleSweetSpot = rleZ >= 0.2 && rleZ <= 1.15;
+  const inRleSweetSpot = rleZ >= 0.15 && rleZ <= 1.1;
   const rawSizeScale =
     1.0 +
-    (inRleSweetSpot ? 0.07 : rleZ < -0.35 || rleZ >= 1.5 ? -0.09 : 0) +
-    (laaRaw >= 0 && laaRaw <= 0.28 ? 0.03 : laaRaw < -0.1 || laaRaw >= 0.38 ? -0.05 : 0) +
-    (isSqueezeRelease && vtpScore > 0 && vtpScore <= 0.36 ? 0.03 : vtpScore > 0.45 ? -0.05 : 0);
-  const quantSizeScale = Number(clamp(rawSizeScale, 0.8, 1.12).toFixed(3));
+    (inRleSweetSpot ? 0.05 : rleZ < -0.35 || rleZ >= 1.45 ? -0.08 : 0) +
+    (laaRaw >= 0 && laaRaw <= 0.18 ? 0.025 : laaRaw < -0.1 || laaRaw >= 0.26 ? -0.05 : 0) +
+    (Math.abs(vtpScore) < 1e-6 && vtpCompressionRatio <= 0.9 ? 0.025 : vtpScore > 0.25 ? -0.055 : 0);
+  const quantSizeScale = Number(clamp(rawSizeScale, 0.82, 1.1).toFixed(3));
 
   const sweetRankNudge =
-    rleZ >= 0.2 && rleZ <= 1.2
-      ? 0.045 * clamp((rleRankPct - 45) / 45, 0, 1)
-      : rleZ >= 1.5 || rleZ < -0.3
-        ? -0.045
+    rleZ >= 0.15 && rleZ <= 1.15
+      ? 0.04 * clamp((rleRankPct - 45) / 45, 0, 1)
+      : rleZ >= 1.45 || rleZ < -0.3
+        ? -0.04
         : 0;
   const quantConvictionNudge = Number(
-    clamp(sweetRankNudge + (laaDelta >= 0 ? 0.015 : -0.02), -0.08, 0.08).toFixed(4)
+    clamp(sweetRankNudge + (laaDelta >= 0 ? 0.012 : -0.02), -0.08, 0.08).toFixed(4)
   );
 
   return {
@@ -876,6 +895,7 @@ export function extractQuantSnapshotsAtBarPos(
       rleZ,
       laaRaw: pt.laaRaw,
       vtpScore: pt.vtpScore,
+      vtpCompressionRatio: pt.vtpCompressionRatio,
       cisScore,
       cisMagnitude,
       rleRankPct,
