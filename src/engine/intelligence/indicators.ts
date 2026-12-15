@@ -1034,6 +1034,10 @@ export function needsMarketIntelligenceHydration(
     typeof latest.czarTrendDelta !== 'number' ||
     typeof latest.czarVolNormTier !== 'string' ||
     typeof latest.czarYield !== 'number' ||
+    (candles.length >= 20 &&
+      typeof latest.volume === 'number' &&
+      latest.volume > 0 &&
+      typeof latest.obsRangeImpactZ !== 'number') ||
     typeof first.czarFactor !== 'number'
   );
 }

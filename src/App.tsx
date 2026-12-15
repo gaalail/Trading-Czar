@@ -79,9 +79,9 @@ import {
 } from './engine/portfolio';
 import { DEFAULT_RISK_LIMITS } from './engine/risk';
 import {
-  DEFAULT_META_WEIGHTS,
-  DEFAULT_WEIGHTS,
   evaluateModel,
+  getDefaultMetaWeightsForStrategy,
+  getDefaultWeightsForStrategy,
   STRATEGIES,
   STRATEGY_LIST,
 } from './engine/strategies';
@@ -1319,9 +1319,9 @@ export function App() {
         ...prev.sleeves,
         [activeStrategyId]: {
           ...prev.sleeves[activeStrategyId],
-          weights: { ...DEFAULT_WEIGHTS },
+          weights: getDefaultWeightsForStrategy(activeStrategyId),
           weightUpdates: 0,
-          metaWeights: { ...DEFAULT_META_WEIGHTS },
+          metaWeights: getDefaultMetaWeightsForStrategy(activeStrategyId),
           metaUpdates: 0,
           metaTruePositives: 0,
           metaTotalEvaluated: 0,

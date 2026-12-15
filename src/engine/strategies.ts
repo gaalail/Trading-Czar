@@ -102,7 +102,7 @@ export function getDefaultMetaWeightsForStrategy(strategyId?: StrategyId): MetaL
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.9.0',
+    version: '1.9.1',
     name: 'Momentum Perceptron',
     summary:
       'Online regularized logistic scorer with Czar Factor 2.1, live cross-sectional RLE/LAA/CIS/VTP leadership overlay, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
@@ -128,7 +128,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.9.0',
+    version: '1.9.1',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip protection, live RLE/LAA/CIS/VTP quality overlay, dynamic ER×RVOL exits, and EV/Kelly sizing.',
@@ -154,7 +154,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.9.0',
+    version: '1.9.1',
     name: 'Regime-Adaptive Ensemble',
     summary:
       'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 routing, live RLE/LAA/CIS/VTP cross-sectional leadership signals, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
