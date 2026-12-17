@@ -555,29 +555,28 @@ export function computeCausalQuantSeriesForPanel(
         quantEligible = hasValidStep && causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS;
       }
 
-      // Compute LAA over trailing valid same-session bars
+      // Compute LAA (Liquidity-Adjusted Absorption) over trailing valid same-session bars:
+      // Volume-weighted close-location flow rewards heavy relative dollar volume supporting closes without thin-tape spikes
       let laaRaw = 0;
       if (causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS) {
         const laaWin = causalValidReturns.slice(-windowBars);
-        let upMove = 0;
-        let upCost = 0;
-        let dnMove = 0;
-        let dnCost = 0;
+        let weightedFlow = 0;
+        let weightSum = 0;
+        let fragileUpSum = 0;
+        let fragileDnSum = 0;
         for (const item of laaWin) {
-          if (item.ret > 0) {
-            upMove += item.ret * (1 + 0.35 * Math.max(0, item.clv));
-            upCost += item.relDv;
-          } else if (item.ret < 0) {
-            dnMove += Math.abs(item.ret) * (1 + 0.35 * Math.max(0, -item.clv));
-            dnCost += item.relDv;
+          const w = clamp(item.relDv, 0.15, 3.5);
+          weightedFlow += w * item.clv;
+          weightSum += w;
+          if (item.ret > 0 && item.relDv < 0.85) {
+            fragileUpSum += item.ret * (0.85 - item.relDv);
+          } else if (item.ret < 0 && item.relDv < 0.85) {
+            fragileDnSum += Math.abs(item.ret) * (0.85 - item.relDv);
           }
         }
-        const upEff = upMove / (upCost + 0.75);
-        const dnEff = dnMove / (dnCost + 0.75);
-        const denom = upEff + dnEff;
-        if (denom > 1e-9) {
-          laaRaw = clamp((upEff - dnEff) / denom, -1, 1);
-        }
+        const flowBalance = weightSum > 1e-6 ? weightedFlow / weightSum : 0;
+        const fragilityAdj = clamp((fragileDnSum - fragileUpSum) * 18, -0.25, 0.25);
+        laaRaw = clamp(flowBalance + fragilityAdj, -1, 1);
       }
 
       points[i] = {
@@ -744,28 +743,24 @@ function computeQuantOverlayAdjustments(params: {
     };
   }
 
-  // Non-monotonic RLE curve: mild boost for emerging leaders ([0.15, 1.15]), damp stretched spikes (>1.25) & negative laggards
+  // Non-monotonic RLE curve: mild boost for emerging leaders ([0.10, 0.95]), damp stretched spikes (>1.05) & negative laggards
   let rleBandDelta = 0;
   if (rleZ < 0) {
     rleBandDelta = -0.1 * clamp(-rleZ / 1.4, 0, 1);
-  } else if (rleZ <= 0.65) {
-    rleBandDelta = 0.085 * (rleZ / 0.65);
-  } else if (rleZ <= 1.2) {
-    rleBandDelta = 0.085 * (1 - (rleZ - 0.65) / 0.55);
+  } else if (rleZ <= 0.55) {
+    rleBandDelta = 0.08 * (rleZ / 0.55);
+  } else if (rleZ <= 1.05) {
+    rleBandDelta = 0.08 * (1 - (rleZ - 0.55) / 0.5);
   } else {
-    rleBandDelta = -0.12 * clamp((rleZ - 1.2) / 1.2, 0, 1);
+    rleBandDelta = -0.14 * clamp((rleZ - 1.05) / 1.15, 0, 1);
   }
 
-  // LAA sweet spot narrowed empirically: [-0.02, 0.16] supportive; >0.22 signals one-sided buying exhaustion (35.6% WR in WFO)
+  // True LAA measures volume-backed buyer absorption: monotonic reward above +0.02, penalty for distribution < -0.05
   let laaDelta = 0;
-  if (laaRaw < -0.08) {
-    laaDelta = -0.045 * clamp((-0.08 - laaRaw) / 0.45, 0, 1);
-  } else if (laaRaw <= 0.16) {
-    laaDelta = 0.032 * clamp(laaRaw / 0.14, 0, 1);
-  } else if (laaRaw <= 0.24) {
-    laaDelta = 0.032 * (1 - (laaRaw - 0.16) / 0.08);
-  } else {
-    laaDelta = -0.075 * clamp((laaRaw - 0.24) / 0.28, 0, 1);
+  if (laaRaw < -0.05) {
+    laaDelta = -0.06 * clamp((-0.05 - laaRaw) / 0.45, 0, 1);
+  } else if (laaRaw >= 0.02) {
+    laaDelta = 0.038 * clamp((laaRaw - 0.02) / 0.25, 0, 1);
   }
 
   // VTP empirical fix: calm coiled compression (VTP == 0, comp <= 0.90) outperforms; already-expanded VTP > 0.10 underperforms (-0.55% avg)
@@ -793,8 +788,8 @@ function computeQuantOverlayAdjustments(params: {
 
   const quantCompositeScore = Number(
     clamp(
-      0.46 * (rleBandDelta / 0.085) +
-        0.28 * (laaDelta / 0.032) +
+      0.46 * (rleBandDelta / 0.08) +
+        0.28 * (laaDelta / 0.038) +
         0.16 * (vtpDelta / 0.045) +
         0.1 * (cisDelta / 0.045),
       -2.5,
@@ -802,21 +797,21 @@ function computeQuantOverlayAdjustments(params: {
     ).toFixed(3)
   );
   const quantScoreDelta = Number(
-    clamp(rleBandDelta + laaDelta + vtpDelta + cisDelta, -0.22, 0.14).toFixed(3)
+    clamp(rleBandDelta + laaDelta + vtpDelta + cisDelta, -0.24, 0.14).toFixed(3)
   );
 
-  const inRleSweetSpot = rleZ >= 0.15 && rleZ <= 1.1;
+  const inRleSweetSpot = rleZ >= 0.1 && rleZ <= 0.95;
   const rawSizeScale =
     1.0 +
-    (inRleSweetSpot ? 0.05 : rleZ < -0.35 || rleZ >= 1.45 ? -0.08 : 0) +
-    (laaRaw >= 0 && laaRaw <= 0.18 ? 0.025 : laaRaw < -0.1 || laaRaw >= 0.26 ? -0.05 : 0) +
+    (inRleSweetSpot ? 0.05 : rleZ < -0.35 || rleZ >= 1.25 ? -0.08 : 0) +
+    (laaRaw >= 0.04 ? 0.025 : laaRaw < -0.1 ? -0.05 : 0) +
     (Math.abs(vtpScore) < 1e-6 && vtpCompressionRatio <= 0.9 ? 0.025 : vtpScore > 0.25 ? -0.055 : 0);
   const quantSizeScale = Number(clamp(rawSizeScale, 0.82, 1.1).toFixed(3));
 
   const sweetRankNudge =
-    rleZ >= 0.15 && rleZ <= 1.15
+    rleZ >= 0.1 && rleZ <= 0.95
       ? 0.04 * clamp((rleRankPct - 45) / 45, 0, 1)
-      : rleZ >= 1.45 || rleZ < -0.3
+      : rleZ >= 1.25 || rleZ < -0.3
         ? -0.04
         : 0;
   const quantConvictionNudge = Number(

@@ -146,6 +146,44 @@ export interface ShadowReplayOutcome {
   deltaAvgPnlPct: number | null;
 }
 
+export interface ShadowSleeveGateBreakdown {
+  strategy: string;
+  totalCount: number;
+  resolvedCount: number;
+  executed: ShadowSliceStats;
+  rejected: ShadowSliceStats;
+  selectivityDeltaWrPct: number | null;
+  selectivityDeltaAvgPnlPct: number | null;
+  byBlockedStage: ShadowSliceStats[];
+}
+
+export interface ShadowDecisionStageReplayStep {
+  stageKey: string;
+  stageLabel: string;
+  gateApplied: string | null;
+  remainingCount: number;
+  remainingSharePct: number;
+  eliminatedHereCount: number;
+  eliminatedHereWrPct: number | null;
+  eliminatedHereAvgPnlPct: number | null;
+  winCount: number;
+  winRatePct: number | null;
+  avgNetPnlPct: number | null;
+  sumNetPnlPct: number;
+  deltaAvgPnlVsPriorPct: number | null;
+  tpCount: number;
+  slCount: number;
+  verticalCount: number;
+  eodCount: number;
+}
+
+export interface ShadowSleeveStageReplay {
+  strategy: string;
+  label: string;
+  totalResolved: number;
+  steps: ShadowDecisionStageReplayStep[];
+}
+
 export interface WfoShadowAnalysis {
   totalRows: number;
   resolvedCount: number;
@@ -164,6 +202,8 @@ export interface WfoShadowAnalysis {
   byCzarAdmission: ShadowSliceStats[];
   byQuantAdmission: ShadowSliceStats[];
   byStrategy: ShadowSliceStats[];
+  byStrategyAndStage: ShadowSleeveGateBreakdown[];
+  decisionStageReplayByStrategy: ShadowSleeveStageReplay[];
   byRegime: ShadowSliceStats[];
   byElasticState: ShadowSliceStats[];
   byExitReason: ShadowSliceStats[];
@@ -467,6 +507,134 @@ const STAGE_ORDER = [
   'RISK_GATEWAY',
 ];
 
+const PIPELINE_STAGE_SEQUENCE: ReadonlyArray<{
+  stageKey: string;
+  stageLabel: string;
+  gateApplied: string | null;
+  blockedStagesRemovedHere: ReadonlyArray<string>;
+}> = [
+  {
+    stageKey: 'UNFILTERED',
+    stageLabel: '0. Unfiltered Candidates (Base Signal Pool)',
+    gateApplied: null,
+    blockedStagesRemovedHere: [],
+  },
+  {
+    stageKey: 'AFTER_CONFIDENCE_GATE',
+    stageLabel: '1. After Confidence Gate (Primary + Czar + Quant)',
+    gateApplied: 'CONFIDENCE_GATE',
+    blockedStagesRemovedHere: ['CONFIDENCE_GATE'],
+  },
+  {
+    stageKey: 'AFTER_OPEN_STABILIZATION',
+    stageLabel: '2. After Open Stabilization (09:30–09:59 ET)',
+    gateApplied: 'OPEN_STABILIZATION',
+    blockedStagesRemovedHere: ['OPEN_STABILIZATION'],
+  },
+  {
+    stageKey: 'AFTER_LIQUIDITY_CHOP',
+    stageLabel: '3. After Liquidity / Chop / Range-Impact Guard',
+    gateApplied: 'LIQUIDITY_CHOP_GUARD',
+    blockedStagesRemovedHere: ['LIQUIDITY_CHOP_GUARD'],
+  },
+  {
+    stageKey: 'AFTER_CZAR_HARD_VETO',
+    stageLabel: '4. After Czar Hard Veto (Stall / Fracture)',
+    gateApplied: 'CZAR_HARD_VETO',
+    blockedStagesRemovedHere: ['CZAR_HARD_VETO'],
+  },
+  {
+    stageKey: 'AFTER_META_LABELER',
+    stageLabel: '5. After Meta-Labeler Probability Gate',
+    gateApplied: 'META_LABELER',
+    blockedStagesRemovedHere: ['META_LABELER'],
+  },
+  {
+    stageKey: 'AFTER_EV_GATE',
+    stageLabel: '6. After Session-Horizon EV Gate',
+    gateApplied: 'EV_GATE',
+    blockedStagesRemovedHere: ['EV_GATE'],
+  },
+  {
+    stageKey: 'FINAL_EXECUTED',
+    stageLabel: '7. Final Executed BUY (After Cooldown & Risk Caps)',
+    gateApplied: 'COOLDOWN_GUARD / RISK_GATEWAY',
+    blockedStagesRemovedHere: ['COOLDOWN_GUARD', 'RISK_GATEWAY'],
+  },
+];
+
+function buildDecisionStageReplay(
+  strategy: string,
+  label: string,
+  resolvedRows: ReadonlyArray<WfoShadowRow>
+): ShadowSleeveStageReplay {
+  const totalResolved = resolvedRows.length;
+  let surviving = [...resolvedRows];
+  const steps: ShadowDecisionStageReplayStep[] = [];
+  let priorAvgPnl: number | null = null;
+
+  for (let i = 0; i < PIPELINE_STAGE_SEQUENCE.length; i++) {
+    const spec = PIPELINE_STAGE_SEQUENCE[i];
+    const isFirst = i === 0;
+    const isLast = i === PIPELINE_STAGE_SEQUENCE.length - 1;
+    let eliminatedHere: WfoShadowRow[] = [];
+    if (!isFirst) {
+      if (isLast) {
+        eliminatedHere = surviving.filter((r) => r.blockedStage !== 'NONE');
+        surviving = surviving.filter((r) => r.blockedStage === 'NONE');
+      } else {
+        eliminatedHere = surviving.filter((r) =>
+          spec.blockedStagesRemovedHere.includes(r.blockedStage)
+        );
+        surviving = surviving.filter(
+          (r) => !spec.blockedStagesRemovedHere.includes(r.blockedStage)
+        );
+      }
+    }
+
+    const remStats = summarizeGroup(spec.stageKey, spec.stageLabel, surviving, totalResolved);
+    const elimStats = summarizeGroup(
+      `${spec.stageKey}-elim`,
+      spec.gateApplied ?? 'None',
+      eliminatedHere,
+      totalResolved
+    );
+    const deltaAvgPnlVsPriorPct =
+      priorAvgPnl !== null && remStats.avgNetPnlPct !== null
+        ? Number((remStats.avgNetPnlPct - priorAvgPnl).toFixed(3))
+        : null;
+    priorAvgPnl = remStats.avgNetPnlPct;
+
+    steps.push({
+      stageKey: spec.stageKey,
+      stageLabel: spec.stageLabel,
+      gateApplied: spec.gateApplied,
+      remainingCount: remStats.resolvedCount,
+      remainingSharePct:
+        totalResolved > 0 ? Number(((remStats.resolvedCount / totalResolved) * 100).toFixed(1)) : 0,
+      eliminatedHereCount: elimStats.resolvedCount,
+      eliminatedHereWrPct: elimStats.winRatePct,
+      eliminatedHereAvgPnlPct: elimStats.avgNetPnlPct,
+      winCount: remStats.winCount,
+      winRatePct: remStats.winRatePct,
+      avgNetPnlPct: remStats.avgNetPnlPct,
+      sumNetPnlPct: remStats.sumNetPnlPct,
+      deltaAvgPnlVsPriorPct,
+      tpCount: remStats.tpCount,
+      slCount: remStats.slCount,
+      verticalCount: remStats.verticalCount,
+      eodCount: remStats.eodCount,
+    });
+  }
+
+  return {
+    strategy,
+    label,
+    totalResolved,
+    steps,
+  };
+}
+
 const FEATURE_SPECS: Array<{ field: keyof WfoShadowRow; label: string }> = [
   { field: 'obsRangeImpactZ', label: 'ObsRangeImpactZ (Bar Range Impact)' },
   { field: 'breadthSupport', label: 'BreadthSupport (% Above EMA21)' },
@@ -761,6 +929,80 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
     });
   }
 
+  const strategyKeys = byStrategy.map((s) => s.key);
+  const byStrategyAndStage: ShadowSleeveGateBreakdown[] = strategyKeys.map((stratKey) => {
+    const stratRows = rows.filter((r) => r.strategy === stratKey);
+    const stratResolved = stratRows.filter(
+      (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+    );
+    const stratExec = summarizeGroup(
+      `${stratKey}:NONE`,
+      'Executed (BUY)',
+      stratResolved.filter((r) => r.blockedStage === 'NONE'),
+      stratResolved.length
+    );
+    const stratRej = summarizeGroup(
+      `${stratKey}:HOLD`,
+      'Rejected (All HOLD)',
+      stratResolved.filter((r) => r.blockedStage !== 'NONE'),
+      stratResolved.length
+    );
+    const selectivityDeltaWrPct =
+      stratExec.winRatePct !== null && stratRej.winRatePct !== null
+        ? Number((stratExec.winRatePct - stratRej.winRatePct).toFixed(1))
+        : null;
+    const selectivityDeltaAvgPnlPct =
+      stratExec.avgNetPnlPct !== null && stratRej.avgNetPnlPct !== null
+        ? Number((stratExec.avgNetPnlPct - stratRej.avgNetPnlPct).toFixed(3))
+        : null;
+    return {
+      strategy: stratKey,
+      totalCount: stratRows.length,
+      resolvedCount: stratResolved.length,
+      executed: stratExec,
+      rejected: stratRej,
+      selectivityDeltaWrPct,
+      selectivityDeltaAvgPnlPct,
+      byBlockedStage: groupByField(stratRows, (r) => r.blockedStage, STAGE_LABELS, STAGE_ORDER),
+    };
+  });
+
+  const decisionStageReplayByStrategy: ShadowSleeveStageReplay[] = [
+    buildDecisionStageReplay('ALL', 'All Sleeves Combined', resolved),
+    ...strategyKeys.map((stratKey) =>
+      buildDecisionStageReplay(
+        stratKey,
+        stratKey,
+        resolved.filter((r) => r.strategy === stratKey)
+      )
+    ),
+  ];
+
+  const divergentSleeves = byStrategyAndStage.filter(
+    (s) =>
+      s.executed.resolvedCount >= 3 &&
+      s.rejected.resolvedCount >= 3 &&
+      s.selectivityDeltaWrPct !== null &&
+      Math.abs(s.selectivityDeltaWrPct) >= 12
+  );
+  if (divergentSleeves.length > 0) {
+    const summaryParts = divergentSleeves.map(
+      (s) =>
+        `${s.strategy}: BUY ${s.executed.winRatePct?.toFixed(1)}% (${s.executed.resolvedCount}) vs HOLD ${s.rejected.winRatePct?.toFixed(1)}% (${s.rejected.resolvedCount})`
+    );
+    const hasInversion = divergentSleeves.some((s) => (s.selectivityDeltaWrPct ?? 0) < 0);
+    findings.push({
+      id: 'sleeve-conditioned-gate-divergence',
+      severity: hasInversion ? 'warning' : 'positive',
+      title: hasInversion
+        ? 'Sleeve-Conditioned Gate Divergence: Shared Filters Invert Certain Sleeves'
+        : 'Sleeve-Conditioned Gate Divergence Across Strategies',
+      metricSummary: summaryParts.join(' · '),
+      detail:
+        'Shared gates affect momentum, ensemble, and mean-reversion candidates asymmetrically. Audit the sleeve-conditioned Decision-Stage Replay table before adjusting thresholds.',
+    });
+  }
+
   return {
     totalRows: rows.length,
     resolvedCount: resolved.length,
@@ -779,6 +1021,8 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
     byCzarAdmission,
     byQuantAdmission,
     byStrategy,
+    byStrategyAndStage,
+    decisionStageReplayByStrategy,
     byRegime,
     byElasticState,
     byExitReason,

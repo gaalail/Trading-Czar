@@ -148,6 +148,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<AnalyzerSubTab>('funnel');
+  const [replayStageSleeve, setReplayStageSleeve] = useState<string>('ALL');
   const [replayFilters, setReplayFilters] = useState<ShadowReplayFilters>(
     DEFAULT_SHADOW_REPLAY_FILTERS
   );
@@ -220,6 +221,15 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     () => (dataset ? analyzeWfoShadowDataset(dataset.rows) : null),
     [dataset]
   );
+
+  const selectedStageReplay = useMemo(() => {
+    if (!analysis) return null;
+    return (
+      analysis.decisionStageReplayByStrategy.find((r) => r.strategy === replayStageSleeve) ??
+      analysis.decisionStageReplayByStrategy[0] ??
+      null
+    );
+  }, [analysis, replayStageSleeve]);
 
   const replayOutcome = useMemo(
     () => (dataset ? replayShadowFilters(dataset.rows, replayFilters) : null),
@@ -333,12 +343,12 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
         <SurfaceHeader>
           <div>
             <SurfaceTitle className="text-base">
-              WFO Shadow Diagnostic CSV Forensics
+              WFO Shadow &amp; Live Attribution CSV Forensics
             </SurfaceTitle>
             <SurfaceDescription className="font-mono tabular-nums">
               {dataset
                 ? `${dataset.fileName} · ${dataset.totalRows.toLocaleString()} candidates · ${dataset.resolvedRows.toLocaleString()} resolved · ${dataset.symbols.length} symbols · ${dataset.dateRangeLabel}`
-                : 'Load an exported trading-czar-wfo-shadow-*.csv log to audit gate attribution, feature separation, and counterfactual rules'}
+                : 'Load an exported trading-czar-wfo-shadow-*.csv or trading-czar-gate-attribution.csv log to audit sleeve-conditioned gate attribution and decision-stage replay'}
             </SurfaceDescription>
           </div>
 
@@ -662,6 +672,196 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* 9. Sleeve-Conditioned Gate Attribution (BUY vs HOLD) */}
+                <div>
+                  <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      9. Sleeve-Conditioned Gate Attribution (Executed BUY vs. Rejected HOLD)
+                    </h3>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      Isolates whether shared filters improve or invert each strategy sleeve
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <th scope="col" className="py-2 px-4">
+                            Strategy Sleeve
+                          </th>
+                          <th scope="col" className="py-2 px-4 text-right">
+                            BUY (N / WR / Avg%)
+                          </th>
+                          <th scope="col" className="py-2 px-4 text-right">
+                            HOLD (N / WR / Avg%)
+                          </th>
+                          <th scope="col" className="py-2 px-4 text-right">
+                            Selectivity Δ WR
+                          </th>
+                          <th scope="col" className="py-2 px-4 text-right">
+                            Selectivity Δ Avg%
+                          </th>
+                          <th scope="col" className="py-2 px-4 text-right">
+                            Top Blocking Gate (N / WR)
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                        {analysis.byStrategyAndStage.map((s) => {
+                          const topBlocker = s.byBlockedStage.find((st) => st.key !== 'NONE');
+                          return (
+                            <tr
+                              key={s.strategy}
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                            >
+                              <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                                {s.strategy}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                {s.executed.resolvedCount} / {fmtPct(s.executed.winRatePct)} /{' '}
+                                {fmtSigned(s.executed.avgNetPnlPct, 3, '%')}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {s.rejected.resolvedCount} / {fmtPct(s.rejected.winRatePct)} /{' '}
+                                {fmtSigned(s.rejected.avgNetPnlPct, 3, '%')}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right font-semibold ${
+                                  (s.selectivityDeltaWrPct ?? 0) >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {fmtSigned(s.selectivityDeltaWrPct, 1, ' pts')}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right font-semibold ${
+                                  (s.selectivityDeltaAvgPnlPct ?? 0) >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {fmtSigned(s.selectivityDeltaAvgPnlPct, 3, '%')}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {topBlocker
+                                  ? `${topBlocker.key} (${topBlocker.resolvedCount} · ${fmtPct(topBlocker.winRatePct)})`
+                                  : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 10. Cumulative Decision-Stage Replay Waterfall */}
+                {selectedStageReplay && (
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          10. Cumulative Decision-Stage Replay ({selectedStageReplay.label})
+                        </h3>
+                        <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          Sequential candidate survival across gates without modifying thresholds · {selectedStageReplay.totalResolved.toLocaleString()} resolved
+                        </p>
+                      </div>
+                      <SegmentedControl<string>
+                        ariaLabel="Decision-stage replay sleeve selector"
+                        value={selectedStageReplay.strategy}
+                        onChange={setReplayStageSleeve}
+                        options={analysis.decisionStageReplayByStrategy.map((r) => ({
+                          value: r.strategy,
+                          label: r.strategy === 'ALL' ? 'All Sleeves' : r.strategy,
+                        }))}
+                      />
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">
+                              Pipeline Stage
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Surviving N
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Survival %
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Blocked Here (N / WR / Avg%)
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Surviving WR
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Surviving Avg%
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              Stage Δ Avg%
+                            </th>
+                            <th scope="col" className="py-2 px-4 text-right">
+                              TP / SL
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {selectedStageReplay.steps.map((st) => (
+                            <tr
+                              key={st.stageKey}
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                            >
+                              <td className="py-1.5 px-4 font-sans font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                {st.stageLabel}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-800 dark:text-slate-200">
+                                {st.remainingCount.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-500 dark:text-slate-400">
+                                {st.remainingSharePct.toFixed(1)}%
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {st.eliminatedHereCount > 0
+                                  ? `${st.eliminatedHereCount} / ${fmtPct(st.eliminatedHereWrPct)} / ${fmtSigned(st.eliminatedHereAvgPnlPct, 3, '%')}`
+                                  : '—'}
+                              </td>
+                              <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                                {fmtPct(st.winRatePct)}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right font-semibold ${
+                                  (st.avgNetPnlPct ?? 0) >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {fmtSigned(st.avgNetPnlPct, 3, '%')}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right ${
+                                  st.deltaAvgPnlVsPriorPct === null
+                                    ? 'text-slate-400 dark:text-slate-600'
+                                    : st.deltaAvgPnlVsPriorPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {fmtSigned(st.deltaAvgPnlVsPriorPct, 3, '%')}
+                              </td>
+                              <td className="py-1.5 px-4 text-right text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {st.tpCount} / {st.slCount}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

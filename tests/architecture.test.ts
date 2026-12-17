@@ -93,6 +93,7 @@ import {
 import { evaluateUniverseEligibility } from '../src/engine/intelligence/universe';
 import {
   computePortfolioStats,
+  computePriorMarkedEquity,
   computeTotalEquity,
   createInitialPortfolio,
   executeOrder,
@@ -132,6 +133,7 @@ import {
   extractMetaFeatures,
   extractModelFeatures,
   fitRegularizedMetaWeights,
+  getDefaultWeightsForStrategy,
   STRATEGIES,
 } from '../src/engine/strategies';
 import {
@@ -141,7 +143,14 @@ import {
 } from '../src/server/alpacaOms';
 import { createEmptyLiveState } from '../src/server/config';
 import { createSqlitePersistence } from '../src/server/persistence';
-import type { Candle, CzarAttributionRecord, RawCandle, SymbolId, TradeFill } from '../src/engine/types';
+import type {
+  Candle,
+  CzarAttributionRecord,
+  EntryFeatureSnapshot,
+  RawCandle,
+  SymbolId,
+  TradeFill,
+} from '../src/engine/types';
 
 describe('Layer Separation & Research Integrity', () => {
   it('Data layer outputs pure OHLCV bars without indicator or regime leakage', () => {
@@ -6061,5 +6070,427 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       expect(Number.isFinite(val as number)).toBe(true);
       expect(Math.abs(val as number)).toBeLessThanOrEqual(2.5);
     }
+  });
+
+  it('SQLite persistence cleans orphaned WAL sidecars, checkpoints into main DB, mirrors JSON, and auto-recovers if .db is lost', () => {
+    const tmpDir = fs.mkdtempSync(path.join(process.cwd(), 'knowledge', '.tmp-persist-recover-'));
+    const dbPath = path.join(tmpDir, 'desk.db');
+    const workspacePath = path.join(tmpDir, 'workspace.json');
+    const registryPath = path.join(tmpDir, 'registry.json');
+
+    try {
+      // Simulate an orphaned -wal sidecar with missing main .db file + valid workspace.json backup
+      const { rawCandles } = generateRawSeries('NVDA', 40, 202);
+      const { rawCandles: spyRaw } = generateRawSeries('SPY', 40, 203);
+      const market: Record<SymbolId, Candle[]> = {
+        NVDA: enrichMarketIntelligence(rawCandles),
+        SPY: enrichMarketIntelligence(spyRaw),
+      };
+      const nePf = createInitialPortfolio('neural-perceptron', 100000, market);
+      const mrPf = createInitialPortfolio('mean-reversion', 100000, market);
+      const rePf = createInitialPortfolio('regime-ensemble', 100000, market);
+      nePf.trades.push({
+        id: 'tr-recover-1',
+        clientOrderId: 'ord-recover-1',
+        strategyId: 'neural-perceptron',
+        timestamp: '12-16 11:00',
+        candleIndex: 39,
+        symbol: 'NVDA',
+        side: 'BUY',
+        origin: 'AI',
+        quantity: 10,
+        price: 135,
+        fee: 0,
+        impactBps: 4.2,
+        confidence: 0.68,
+        realizedPnl: null,
+        reason: 'Recovery test trade',
+      });
+
+      const store1 = createSqlitePersistence({
+        dbPath,
+        legacyWorkspacePath: workspacePath,
+        legacyRegistryPath: registryPath,
+      });
+      store1.writeLiveState({
+        initialized: true,
+        active: true,
+        autoExecuteAI: true,
+        activeSymbols: ['SPY', 'NVDA'],
+        researchSymbols: ['SPY', 'NVDA'],
+        lastPollAtIso: '2026-12-16T16:00:00.000Z',
+        lastNewBarTimestamp: '12-16 11:00',
+        lastFlattenDateEt: null,
+        serverTimeEt: '12-16 11:00',
+        heartbeatAlert: null,
+        volumeFeedMode: 'alpaca-iex',
+        strategyConfigs: { ...STRATEGIES },
+        riskLimits: { ...DEFAULT_RISK_LIMITS },
+        candlesBySymbol: market,
+        sleeves: {
+          'neural-perceptron': nePf,
+          'mean-reversion': mrPf,
+          'regime-ensemble': rePf,
+        },
+        decisionsByStrategy: null,
+        metaAllocator: null,
+      });
+      store1.close();
+
+      // Verify WAL checkpoint truncated sidecar and JSON mirror exists
+      expect(fs.existsSync(workspacePath)).toBe(true);
+      expect(fs.existsSync(dbPath)).toBe(true);
+      const walSizeAfterClose = fs.existsSync(`${dbPath}-wal`)
+        ? fs.statSync(`${dbPath}-wal`).size
+        : 0;
+      expect(walSizeAfterClose).toBe(0);
+
+      // Simulate container snapshot dropping .db while leaving an orphaned corrupt -wal + workspace.json
+      fs.unlinkSync(dbPath);
+      fs.writeFileSync(`${dbPath}-wal`, Buffer.from('corrupt-orphaned-wal-bytes'));
+
+      const store2 = createSqlitePersistence({
+        dbPath,
+        legacyWorkspacePath: workspacePath,
+        legacyRegistryPath: registryPath,
+      });
+      const recovered = store2.readLiveState();
+      store2.close();
+
+      expect(recovered.initialized).toBe(true);
+      expect(recovered.sleeves?.['neural-perceptron'].trades.length).toBe(1);
+      expect(recovered.sleeves?.['neural-perceptron'].trades[0].id).toBe('tr-recover-1');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Shadow CSV analyzer computes sleeve-conditioned gate attribution and sequential decision-stage replay', () => {
+    const csvHeader = [
+      'Scope',
+      'Strategy',
+      'Symbol',
+      'OpenedAt',
+      'OpenedIndex',
+      'Status',
+      'FinalAction',
+      'BlockedStage',
+      'AdmissionEffect',
+      'PreCzarProb',
+      'PostCzarProb',
+      'MetaPassProb',
+      'NetEvBps',
+      'Regime',
+      'ExitReason',
+      'BarsHeld',
+      'VirtualNetPnlPct',
+      'OutcomeLabel',
+    ].join(',');
+
+    const makeRow = (
+      strategy: string,
+      symbol: string,
+      blockedStage: string,
+      exitReason: string,
+      pnl: number,
+      outcome: number
+    ) =>
+      [
+        'ALL',
+        strategy,
+        symbol,
+        '11-18 11:30',
+        12,
+        'RESOLVED',
+        blockedStage === 'NONE' ? 'BUY' : 'HOLD',
+        blockedStage,
+        'pass-unchanged',
+        0.6,
+        0.62,
+        0.58,
+        24,
+        'High Volatility',
+        exitReason,
+        4,
+        pnl,
+        outcome,
+      ].join(',');
+
+    const sampleRows = [
+      // Momentum: executed loses (1W/3L = 25%), rejected wins (3W/1L = 75%)
+      makeRow('neural-perceptron', 'NVDA', 'NONE', 'SL', -1.2, 0),
+      makeRow('neural-perceptron', 'AMD', 'NONE', 'SL', -1.1, 0),
+      makeRow('neural-perceptron', 'META', 'NONE', 'SL', -0.9, 0),
+      makeRow('neural-perceptron', 'AAPL', 'NONE', 'TP', 2.0, 1),
+      makeRow('neural-perceptron', 'TSLA', 'LIQUIDITY_CHOP_GUARD', 'TP', 2.3, 1),
+      makeRow('neural-perceptron', 'MSFT', 'LIQUIDITY_CHOP_GUARD', 'TP', 1.8, 1),
+      makeRow('neural-perceptron', 'GOOGL', 'CONFIDENCE_GATE', 'TP', 1.5, 1),
+      makeRow('neural-perceptron', 'NFLX', 'META_LABELER', 'SL', -0.8, 0),
+      // Mean-reversion: executed wins (2W/1L = 66.7%), rejected loses (1W/3L = 25%)
+      makeRow('mean-reversion', 'SPY', 'NONE', 'TP', 1.4, 1),
+      makeRow('mean-reversion', 'QQQ', 'NONE', 'TP', 1.1, 1),
+      makeRow('mean-reversion', 'IWM', 'NONE', 'SL', -0.9, 0),
+      makeRow('mean-reversion', 'JPM', 'META_LABELER', 'SL', -1.2, 0),
+      makeRow('mean-reversion', 'XOM', 'META_LABELER', 'SL', -1.0, 0),
+      makeRow('mean-reversion', 'CVX', 'META_LABELER', 'SL', -0.7, 0),
+      makeRow('mean-reversion', 'HD', 'EV_GATE', 'TP', 0.9, 1),
+    ];
+
+    const parsed = parseWfoShadowCsv([csvHeader, ...sampleRows].join('\n'), 'sample-nov18.csv');
+    const analysis = analyzeWfoShadowDataset(parsed.rows);
+
+    const mom = analysis.byStrategyAndStage.find((s) => s.strategy === 'neural-perceptron');
+    const mr = analysis.byStrategyAndStage.find((s) => s.strategy === 'mean-reversion');
+    expect(mom?.executed.winRatePct).toBeCloseTo(25.0, 1);
+    expect(mom?.rejected.winRatePct).toBeCloseTo(75.0, 1);
+    expect(mom?.selectivityDeltaWrPct).toBeCloseTo(-50.0, 1);
+    expect(mr?.executed.winRatePct).toBeCloseTo(66.7, 1);
+    expect(mr?.rejected.winRatePct).toBeCloseTo(25.0, 1);
+    expect(mr?.selectivityDeltaWrPct).toBeCloseTo(41.7, 1);
+
+    const momReplay = analysis.decisionStageReplayByStrategy.find(
+      (r) => r.strategy === 'neural-perceptron'
+    );
+    expect(momReplay).toBeDefined();
+    expect(momReplay!.steps[0].remainingCount).toBe(8);
+    const finalStep = momReplay!.steps[momReplay!.steps.length - 1];
+    expect(finalStep.remainingCount).toBe(4);
+    expect(finalStep.winRatePct).toBeCloseTo(25.0, 1);
+
+    expect(
+      analysis.findings.some((f) => f.id === 'sleeve-conditioned-gate-divergence')
+    ).toBe(true);
+  });
+
+  it('Enforces causal Meta-Allocator MTM parity, signed Perceptron gradients, bounded EV shrinkage, volume-backed LAA, single-power 1/ATR sizing, and calibrated calm-vs-toxic entry probabilities', () => {
+    // 1. Prior-marked Meta-Allocator MTM capture: appreciating open position returns positive MTM to allocator & promotes winner weight
+    const baseMarket = {} as Record<SymbolId, Candle[]>;
+    for (const p of SYMBOL_LIST) {
+      baseMarket[p.id] = enrichMarketIntelligence(generateRawSeries(p.id, 65, 601).rawCandles);
+    }
+    const baseSleeves = {
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, baseMarket),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, baseMarket),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, baseMarket),
+    };
+    const boughtPortfolio = executeOrder(
+      baseSleeves['neural-perceptron'],
+      'NVDA',
+      'BUY',
+      baseMarket.NVDA,
+      baseMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.7,
+      'test fill',
+      DEFAULT_RISK_LIMITS
+    );
+    expect(boughtPortfolio.positions.NVDA.quantity).toBeGreaterThan(0);
+    const heldSleeves = { ...baseSleeves, 'neural-perceptron': boughtPortfolio };
+    const prevAlloc = createInitialMetaAllocator(100000, baseMarket, heldSleeves, 'NVDA');
+
+    // Step forward one bar with a +3% rally on NVDA while keeping entries disabled so MTM gain is isolated
+    const nextMarket = {} as Record<SymbolId, Candle[]>;
+    for (const p of SYMBOL_LIST) {
+      const last = baseMarket[p.id][baseMarket[p.id].length - 1];
+      const nextClose = p.id === 'NVDA' ? last.close * 1.03 : last.close;
+      nextMarket[p.id] = [
+        ...baseMarket[p.id],
+        {
+          ...last,
+          index: last.index + 1,
+          timestamp: '12-09 11:30',
+          isRegularHours: true,
+          open: nextClose * 0.999,
+          high: nextClose * 1.002,
+          low: nextClose * 0.997,
+          close: nextClose,
+          volume: last.volume,
+        },
+      ];
+    }
+    expect(computePriorMarkedEquity(heldSleeves['neural-perceptron'], nextMarket)).toBeLessThan(
+      computeTotalEquity(heldSleeves['neural-perceptron'], nextMarket)
+    );
+    const steppedAlloc = stepDeskSleeves(heldSleeves, nextMarket, STRATEGIES, true, DEFAULT_RISK_LIMITS, {
+      entriesEnabled: false,
+      activeSymbol: 'NVDA',
+      metaAllocator: prevAlloc,
+    });
+    expect(steppedAlloc.metaAllocator!.equity).toBeGreaterThan(prevAlloc.equity);
+    expect(steppedAlloc.metaAllocator!.updates).toBe(1);
+    expect(steppedAlloc.metaAllocator!.currentWeights['neural-perceptron']).toBeGreaterThan(
+      prevAlloc.currentWeights['neural-perceptron']
+    );
+
+    // 2. Per-strategy online perceptron gradient signs & notional scaling parity
+    const momSnap: EntryFeatureSnapshot = {
+      emaSpread: 0.8,
+      rsiCentered: -0.6, // RSI=65 (strong momentum: evaluateModel uses -rsiCentered)
+      macdNorm: 0.7,
+      zScore20: 0.5,
+      volAligned: 0.4,
+      vwapDistPct: 0.5,
+      adx14: 28,
+      isBearishTrend: false,
+      atrPct: 0.7,
+    };
+    const wMomWin = adaptPerceptronWeights(DEFAULT_WEIGHTS, momSnap, 400, 0.1, 1, 'neural-perceptron', 20000);
+    const wMomLoss = adaptPerceptronWeights(DEFAULT_WEIGHTS, momSnap, -400, 0.1, 1, 'neural-perceptron', 20000);
+    expect(wMomWin.rsi).toBeGreaterThan(DEFAULT_WEIGHTS.rsi);
+    expect(wMomLoss.rsi).toBeLessThan(DEFAULT_WEIGHTS.rsi);
+
+    const mrWeights = getDefaultWeightsForStrategy('mean-reversion');
+    const mrSnap: EntryFeatureSnapshot = { ...momSnap, emaSpread: -0.3, rsiCentered: 0.7, zScore20: -1.4 };
+    const wMrWin = adaptPerceptronWeights(mrWeights, mrSnap, 400, 0.1, 1, 'mean-reversion', 20000);
+    const wMrLoss = adaptPerceptronWeights(mrWeights, mrSnap, -400, 0.1, 1, 'mean-reversion', 20000);
+    expect(wMrWin.zScore).toBeGreaterThan(mrWeights.zScore);
+    expect(wMrLoss.zScore).toBeLessThan(mrWeights.zScore);
+
+    const wScaledSmall = adaptPerceptronWeights(DEFAULT_WEIGHTS, momSnap, 200, 0.1, 1, 'neural-perceptron', 10000);
+    const wScaledBig = adaptPerceptronWeights(DEFAULT_WEIGHTS, momSnap, 800, 0.1, 1, 'neural-perceptron', 40000);
+    expect(wScaledSmall.emaCross).toBeCloseTo(wScaledBig.emaCross, 6);
+
+    // 3. EV Gate resists morning cold-streak calibration death spiral on healthy 14:30 setups
+    const midBar = baseMarket.MSFT[baseMarket.MSFT.length - 1];
+    const healthyPmBar: Candle = {
+      ...midBar,
+      timestamp: '12-09 14:30',
+      isRegularHours: true,
+      sessionWindow: 'Power Hour',
+      atr14: midBar.close * 0.008,
+      atrPct20Norm: 0.88,
+      er5: 0.58,
+      er20: 0.45,
+      obsRangeImpactZ: -0.2,
+      volume: 450000,
+    };
+    const guardsPm = computeAtrScaledRiskGuards(healthyPmBar, STRATEGIES['regime-ensemble']);
+    const coldCalEv = computeSessionEvAndKelly({
+      candle: healthyPmBar,
+      config: STRATEGIES['regime-ensemble'],
+      guards: guardsPm,
+      winProb: 0.62,
+      effectiveMaxBars: 12,
+      flattenBeforeClose: true,
+      assumedEquity: 100000,
+      smoothedVolume: 400000,
+      calibration: { winRate: 0.25, avgWinPct: 0.011, avgLossPct: 0.009, sampleCount: 6 },
+    });
+    expect(coldCalEv.netEvBps).toBeGreaterThan(coldCalEv.evFloorBps);
+
+    // 4. LAA rewards volume-backed accumulation higher than thin-tape fragile up-spikes
+    const spyRef = enrichMarketIntelligence(generateRawSeries('SPY', 75, 707).rawCandles);
+    const buildFlowPeer = (_sym: string, mode: 'accum' | 'thin-spike' | 'neutral') => {
+      let px = 100;
+      return enrichMarketIntelligence(
+        spyRef.map((b, idx) => {
+          const isRecent = idx >= spyRef.length - 4;
+          const ret = isRecent && mode !== 'neutral' ? 0.0025 : ((idx % 3) - 1) * 0.0005;
+          const next = Math.max(10, px * (1 + ret));
+          const raw: RawCandle = {
+            index: idx,
+            timestamp: b.timestamp,
+            barEpochMs: b.barEpochMs,
+            isRegularHours: true,
+            open: px,
+            high: mode === 'accum' && isRecent ? next * 1.0005 : next * 1.006,
+            low: mode === 'accum' && isRecent ? px * 0.994 : px * 0.999,
+            close: next,
+            volume:
+              mode === 'accum' && isRecent ? 260000 : mode === 'thin-spike' && isRecent ? 25000 : 100000,
+            volumeSource: 'sim',
+          };
+          px = next;
+          return raw;
+        })
+      );
+    };
+    const laaPanel = computeCrossSectionalQuantSignals(
+      {
+        SPY: spyRef,
+        AAPL: buildFlowPeer('AAPL', 'accum'),
+        MSFT: buildFlowPeer('MSFT', 'thin-spike'),
+        NVDA: buildFlowPeer('NVDA', 'neutral'),
+        GOOGL: buildFlowPeer('GOOGL', 'neutral'),
+      },
+      { skipHorizonValidation: true }
+    );
+    expect(laaPanel.symbols.AAPL.laaScore).toBeGreaterThan(laaPanel.symbols.MSFT.laaScore);
+
+    // 5. Calm compression outscores toxic high-ATR/impact spike & executeOrder avoids 1/ATR^2 sizing collapse
+    const tailCand = baseMarket.AAPL[baseMarket.AAPL.length - 1];
+    const baseBull = {
+      ...tailCand,
+      timestamp: '12-09 13:30',
+      isRegularHours: true,
+      sessionWindow: 'Midday Chop' as const,
+      ema9: tailCand.ema21 * 1.012,
+      macdHist: tailCand.atr14 * 0.9,
+      rsi14: 61,
+      zScore20: 0.7,
+      adx14: 30,
+      clv: 0.55,
+      rvol20: 1.15,
+      er5: 0.65,
+      er20: 0.55,
+    };
+    const calmEval = evaluateModel(
+      'AAPL',
+      [...baseMarket.AAPL.slice(0, -1), { ...baseBull, atrPct20Norm: 0.84, obsRangeImpactZ: -0.35 }],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    const toxicEval = evaluateModel(
+      'AAPL',
+      [...baseMarket.AAPL.slice(0, -1), { ...baseBull, atrPct20Norm: 1.48, obsRangeImpactZ: 1.25 }],
+      STRATEGIES['neural-perceptron'],
+      DEFAULT_WEIGHTS,
+      false,
+      0
+    );
+    expect(calmEval.buyProb ?? 0).toBeGreaterThan(toxicEval.buyProb ?? 0);
+
+    const sizingConfig = { ...STRATEGIES['neural-perceptron'], maxPositionPct: 0.45 };
+    const sizingLimits = { ...DEFAULT_RISK_LIMITS, maxPositionPct: 0.45, maxBarVolumePct: 0.5 };
+    const lowVolCandles = [
+      ...baseMarket.AAPL.slice(0, -1),
+      { ...baseBull, atr14: baseBull.close * 0.006, atrPct20Norm: 0.9, volume: 2_000_000 },
+    ];
+    const highVolCandles = [
+      ...baseMarket.AAPL.slice(0, -1),
+      { ...baseBull, atr14: baseBull.close * 0.012, atrPct20Norm: 1.05, volume: 2_000_000 },
+    ];
+    const lowVolPf = executeOrder(
+      createInitialPortfolio('neural-perceptron', 100000, baseMarket),
+      'AAPL',
+      'BUY',
+      lowVolCandles,
+      { ...baseMarket, AAPL: lowVolCandles },
+      sizingConfig,
+      'AI',
+      0.66,
+      'low vol test',
+      sizingLimits
+    );
+    const highVolPf = executeOrder(
+      createInitialPortfolio('neural-perceptron', 100000, baseMarket),
+      'AAPL',
+      'BUY',
+      highVolCandles,
+      { ...baseMarket, AAPL: highVolCandles },
+      sizingConfig,
+      'AI',
+      0.66,
+      'high vol test',
+      sizingLimits
+    );
+    const lowNotional = lowVolPf.positions.AAPL.quantity * baseBull.close;
+    const highNotional = highVolPf.positions.AAPL.quantity * baseBull.close;
+    // Single-power 1/stopLossPct risk parity yields ~1.24x ratio (NOT squared 1/ATR^2 collapse)
+    expect(lowNotional / Math.max(1, highNotional)).toBeGreaterThan(1.18);
+    expect(lowNotional / Math.max(1, highNotional)).toBeLessThan(1.45);
   });
 });

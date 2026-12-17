@@ -60,7 +60,7 @@ import {
   computeAllocatorStats,
   createInitialMetaAllocator,
 } from './engine/intelligence/allocator';
-import { enrichMarketIntelligence } from './engine/intelligence/indicators';
+import { enrichMarketIntelligence, stripCandleToRaw } from './engine/intelligence/indicators';
 import { computeInformationTheoryDiagnostics } from './engine/intelligence/informationTheory';
 import { computeCrossSectionalQuantSignals } from './engine/intelligence/quantSignals';
 import { rankMarketOpportunities } from './engine/intelligence/scanner';
@@ -119,6 +119,22 @@ interface MarketWorkspace {
 
 const INITIAL_CAPITAL = 100000;
 const EXPERIMENTS_STORAGE_KEY = 'trading-czar-experiments-v1';
+const WORKSPACE_STORAGE_KEY = 'trading-czar-workspace-v1';
+
+interface StoredClientSession {
+  version: number;
+  savedAtIso: string;
+  activeSymbol?: SymbolId;
+  activeStrategyId?: StrategyId;
+  autoExecuteAI?: boolean;
+  feedMode?: 'simulated' | 'alpaca';
+  strategyConfigs?: Record<StrategyId, StrategyConfig>;
+  riskLimits?: RiskLimits;
+  seedsBySymbol?: Record<SymbolId, number>;
+  candlesBySymbol?: Record<SymbolId, RawCandle[]>;
+  sleeves?: Record<StrategyId, PortfolioState>;
+  metaAllocator?: DeskMetaAllocatorState;
+}
 
 function loadStoredExperiments(): ExperimentRecord[] {
   try {
@@ -128,6 +144,231 @@ function loadStoredExperiments(): ExperimentRecord[] {
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+function hydrateClientSession(): {
+  strategyConfigs: Record<StrategyId, StrategyConfig>;
+  riskLimits: RiskLimits;
+  workspace: MarketWorkspace;
+  activeSymbol: SymbolId;
+  activeStrategyId: StrategyId;
+  autoExecuteAI: boolean;
+  feedMode: 'simulated' | 'alpaca';
+} {
+  const defaultConfigs = { ...STRATEGIES };
+  const defaultLimits = { ...DEFAULT_RISK_LIMITS };
+
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoredClientSession;
+      if (parsed && parsed.candlesBySymbol && parsed.sleeves) {
+        const strategyConfigs = { ...defaultConfigs };
+        if (parsed.strategyConfigs) {
+          for (const strat of STRATEGY_LIST) {
+            const savedCfg = parsed.strategyConfigs[strat.id];
+            if (savedCfg) {
+              const upgradingVersion = savedCfg.version !== STRATEGIES[strat.id].version;
+              strategyConfigs[strat.id] = {
+                ...strategyConfigs[strat.id],
+                ...savedCfg,
+                ...(upgradingVersion
+                  ? {
+                      confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
+                      takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
+                      useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
+                      useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,
+                      czarIntegrationMode: STRATEGIES[strat.id].czarIntegrationMode,
+                      summary: STRATEGIES[strat.id].summary,
+                    }
+                  : {}),
+                useLiveQuantSignals:
+                  savedCfg.useLiveQuantSignals ?? STRATEGIES[strat.id].useLiveQuantSignals,
+                version: STRATEGIES[strat.id].version,
+              };
+            }
+          }
+        }
+
+        const riskLimits: RiskLimits = {
+          ...defaultLimits,
+          ...(parsed.riskLimits ?? {}),
+          executionMode: 'PAPER_ONLY',
+          allowShortSelling: false,
+          allowMargin: false,
+        };
+
+        const candlesBySymbol = {} as Record<SymbolId, Candle[]>;
+        for (const [sym, bars] of Object.entries(parsed.candlesBySymbol)) {
+          if (Array.isArray(bars) && bars.length > 0) {
+            candlesBySymbol[sym] = enrichMarketIntelligence(bars);
+          }
+        }
+
+        const symbolKeys = Object.keys(candlesBySymbol);
+        const allSleevesPresent = STRATEGY_LIST.every((s) => Boolean(parsed.sleeves?.[s.id]));
+        if (symbolKeys.length > 0 && allSleevesPresent) {
+          const sleeves = {} as Record<StrategyId, PortfolioState>;
+          const decisionsByStrategy = {} as Record<StrategyId, Record<SymbolId, ModelDecision>>;
+
+          for (const strat of STRATEGY_LIST) {
+            const savedPf = parsed.sleeves![strat.id];
+            const savedVersion = parsed.strategyConfigs?.[strat.id]?.version;
+            const upgradingVersion = savedVersion !== STRATEGIES[strat.id].version;
+            sleeves[strat.id] = {
+              ...savedPf,
+              emaWinRate: savedPf.emaWinRate ?? 0.5,
+              emaAvgWinPct: savedPf.emaAvgWinPct ?? STRATEGIES[strat.id].takeProfitPct,
+              emaAvgLossPct: savedPf.emaAvgLossPct ?? STRATEGIES[strat.id].stopLossPct,
+              resolvedOutcomeCount: savedPf.resolvedOutcomeCount ?? 0,
+              cooldownUntilIndexBySymbol: savedPf.cooldownUntilIndexBySymbol ?? {},
+              cooldownTriggeredAtTimestampBySymbol:
+                savedPf.cooldownTriggeredAtTimestampBySymbol ?? {},
+              trades: Array.isArray(savedPf.trades) ? savedPf.trades : [],
+              attributionLog: Array.isArray(savedPf.attributionLog) ? savedPf.attributionLog : [],
+              equityCurve: Array.isArray(savedPf.equityCurve) ? savedPf.equityCurve : [],
+              ...(upgradingVersion
+                ? {
+                    weights:
+                      savedPf.weightUpdates === 0
+                        ? getDefaultWeightsForStrategy(strat.id)
+                        : savedPf.weights,
+                    metaWeights: getDefaultMetaWeightsForStrategy(strat.id),
+                  }
+                : {}),
+            };
+            decisionsByStrategy[strat.id] = {} as Record<SymbolId, ModelDecision>;
+            const eq = computeTotalEquity(sleeves[strat.id], candlesBySymbol);
+            for (const symbol of symbolKeys) {
+              const candles = candlesBySymbol[symbol];
+              const pos = sleeves[strat.id].positions?.[symbol];
+              const qty = pos?.quantity ?? 0;
+              decisionsByStrategy[strat.id][symbol] = evaluateModel(
+                symbol,
+                candles,
+                strategyConfigs[strat.id],
+                sleeves[strat.id].weights,
+                qty > 0,
+                pos?.unrealizedPnlPct ?? 0,
+                computeMarketBreadth(candlesBySymbol, symbol),
+                {
+                  metaWeights: sleeves[strat.id].metaWeights,
+                  barsHeld: pos ? computeBarsHeld(candles, pos) : 0,
+                  highWaterPrice: pos?.highWaterPrice ?? pos?.avgEntryPrice ?? 0,
+                  avgEntryPrice: pos?.avgEntryPrice ?? 0,
+                  cusumLocked: sleeves[strat.id].cusumLocked,
+                  flattenBeforeClose: riskLimits.flattenBeforeClose,
+                  enforceMarketHours: riskLimits.enforceMarketHours,
+                  assumedEquity: eq,
+                }
+              );
+            }
+          }
+
+          const anchorSymbol =
+            parsed.activeSymbol && candlesBySymbol[parsed.activeSymbol]
+              ? parsed.activeSymbol
+              : candlesBySymbol.NVDA
+                ? 'NVDA'
+                : symbolKeys[0];
+
+          const seedsBySymbol = { ...(parsed.seedsBySymbol ?? {}) };
+          for (const sym of symbolKeys) {
+            if (typeof seedsBySymbol[sym] !== 'number') {
+              seedsBySymbol[sym] = 101;
+            }
+          }
+
+          return {
+            strategyConfigs,
+            riskLimits,
+            workspace: {
+              candlesBySymbol,
+              seedsBySymbol,
+              sleeves,
+              decisionsByStrategy,
+              metaAllocator:
+                parsed.metaAllocator ??
+                createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, anchorSymbol),
+            },
+            activeSymbol: anchorSymbol,
+            activeStrategyId:
+              parsed.activeStrategyId && STRATEGIES[parsed.activeStrategyId]
+                ? parsed.activeStrategyId
+                : 'neural-perceptron',
+            autoExecuteAI: parsed.autoExecuteAI ?? true,
+            feedMode: parsed.feedMode === 'alpaca' ? 'alpaca' : 'simulated',
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall back safely to default simulated workspace if localStorage is corrupt or unavailable
+  }
+
+  return {
+    strategyConfigs: defaultConfigs,
+    riskLimits: defaultLimits,
+    workspace: createWorkspace(defaultConfigs, defaultLimits, 18, 101),
+    activeSymbol: 'NVDA',
+    activeStrategyId: 'neural-perceptron',
+    autoExecuteAI: true,
+    feedMode: 'simulated',
+  };
+}
+
+function persistClientSessionToStorage(session: {
+  workspace: MarketWorkspace;
+  strategyConfigs: Record<StrategyId, StrategyConfig>;
+  riskLimits: RiskLimits;
+  activeSymbol: SymbolId;
+  activeStrategyId: StrategyId;
+  autoExecuteAI: boolean;
+  feedMode: 'simulated' | 'alpaca';
+}): void {
+  const buildPayload = (maxBarsPerSymbol: number, maxEquityCurve: number): string => {
+    const compactCandles: Record<SymbolId, RawCandle[]> = {};
+    for (const [sym, bars] of Object.entries(session.workspace.candlesBySymbol)) {
+      if (!Array.isArray(bars)) continue;
+      compactCandles[sym] = bars.slice(-maxBarsPerSymbol).map((b) => stripCandleToRaw(b));
+    }
+    const compactSleeves = {} as Record<StrategyId, PortfolioState>;
+    for (const strat of STRATEGY_LIST) {
+      const pf = session.workspace.sleeves[strat.id];
+      compactSleeves[strat.id] = {
+        ...pf,
+        equityCurve:
+          pf.equityCurve.length > maxEquityCurve
+            ? pf.equityCurve.slice(-maxEquityCurve)
+            : pf.equityCurve,
+      };
+    }
+    const payload: StoredClientSession = {
+      version: 1,
+      savedAtIso: new Date().toISOString(),
+      activeSymbol: session.activeSymbol,
+      activeStrategyId: session.activeStrategyId,
+      autoExecuteAI: session.autoExecuteAI,
+      feedMode: session.feedMode,
+      strategyConfigs: session.strategyConfigs,
+      riskLimits: session.riskLimits,
+      seedsBySymbol: session.workspace.seedsBySymbol,
+      candlesBySymbol: compactCandles,
+      sleeves: compactSleeves,
+      metaAllocator: session.workspace.metaAllocator,
+    };
+    return JSON.stringify(payload);
+  };
+
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, buildPayload(140, 240));
+  } catch {
+    try {
+      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, buildPayload(64, 90));
+    } catch {
+      // Ignore storage quota errors in restricted browser frames
+    }
   }
 }
 
@@ -217,21 +458,27 @@ function createWorkspace(
 }
 
 export function App() {
+  const initialSessionRef = useRef<ReturnType<typeof hydrateClientSession> | null>(null);
+  if (!initialSessionRef.current) {
+    initialSessionRef.current = hydrateClientSession();
+  }
+  const initialSession = initialSessionRef.current;
+
   const [darkMode, setDarkMode] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('desk');
-  const [activeSymbol, setActiveSymbol] = useState<SymbolId>('NVDA');
-  const [activeStrategyId, setActiveStrategyId] = useState<StrategyId>('neural-perceptron');
-  const [strategyConfigs, setStrategyConfigs] = useState<Record<StrategyId, StrategyConfig>>(() => ({
-    ...STRATEGIES,
-  }));
-  const [riskLimits, setRiskLimits] = useState<RiskLimits>(() => ({ ...DEFAULT_RISK_LIMITS }));
-  const [workspace, setWorkspace] = useState<MarketWorkspace>(() =>
-    createWorkspace(STRATEGIES, DEFAULT_RISK_LIMITS, 18, 101)
+  const [activeSymbol, setActiveSymbol] = useState<SymbolId>(initialSession.activeSymbol);
+  const [activeStrategyId, setActiveStrategyId] = useState<StrategyId>(
+    initialSession.activeStrategyId
   );
+  const [strategyConfigs, setStrategyConfigs] = useState<Record<StrategyId, StrategyConfig>>(
+    () => initialSession.strategyConfigs
+  );
+  const [riskLimits, setRiskLimits] = useState<RiskLimits>(() => initialSession.riskLimits);
+  const [workspace, setWorkspace] = useState<MarketWorkspace>(() => initialSession.workspace);
   const [experiments, setExperiments] = useState<ExperimentRecord[]>(() => loadStoredExperiments());
   const [isRunning, setIsRunning] = useState(false);
   const [speedMs, setSpeedMs] = useState<number>(900);
-  const [autoExecuteAI, setAutoExecuteAI] = useState(true);
+  const [autoExecuteAI, setAutoExecuteAI] = useState(initialSession.autoExecuteAI);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [uploadedShadowDataset, setUploadedShadowDataset] = useState<WfoShadowDataset | null>(null);
   const [resetSalt, setResetSalt] = useState(101);
@@ -243,7 +490,7 @@ export function App() {
   const [openMetricHelp, setOpenMetricHelp] = useState<
     'return' | 'risk' | 'accuracy' | null
   >(null);
-  const [feedMode, setFeedMode] = useState<'simulated' | 'alpaca'>('simulated');
+  const [feedMode, setFeedMode] = useState<'simulated' | 'alpaca'>(initialSession.feedMode);
   const [alpacaSyncing, setAlpacaSyncing] = useState(false);
   const [alpacaFeedError, setAlpacaFeedError] = useState<string | null>(null);
   const [liveServerMeta, setLiveServerMeta] = useState<LiveServerMeta>({
@@ -520,6 +767,8 @@ export function App() {
 
   useEffect(() => {
     let active = true;
+    const savedFeedMode = initialSessionRef.current?.feedMode ?? 'simulated';
+
     fetch('/api/alpaca/status')
       .then((res) => (res.ok ? parseJsonResponse<Partial<AlpacaBridgeStatus>>(res, 'Alpaca Status API') : null))
       .then(async (data: Partial<AlpacaBridgeStatus> | null) => {
@@ -530,6 +779,7 @@ export function App() {
           feed: typeof data.feed === 'string' ? data.feed : 'iex',
         };
         if (baseStatus.configured) {
+          let accConnected = false;
           try {
             const accRes = await fetch('/api/alpaca/account');
             const acc = await parseJsonResponse<{
@@ -540,23 +790,15 @@ export function App() {
               error?: string;
             }>(accRes, 'Alpaca Account API');
             if (!active) return;
+            accConnected = Boolean(acc.connected);
             setAlpacaStatus({
               ...baseStatus,
-              accountConnected: Boolean(acc.connected),
+              accountConnected: accConnected,
               accountStatus: acc.status,
               equity: acc.equity,
               buyingPower: acc.buyingPower,
               error: acc.error,
             });
-            if (acc.connected) {
-              // Hydrate persisted durable server state on boot instead of resetting sleeves
-              const ok = await syncAlpacaLiveWorkspace(false, false);
-              if (active && ok) {
-                setFeedMode('alpaca');
-                void scanMarketMovers('alpaca', true);
-              }
-            }
-            return;
           } catch (err) {
             if (!active) return;
             setAlpacaStatus({
@@ -567,13 +809,24 @@ export function App() {
                   ? err.message
                   : 'Unable to reach Alpaca paper account API.',
             });
-            return;
           }
+
+          if (accConnected || savedFeedMode === 'alpaca') {
+            // Hydrate persisted durable server state on boot even if account endpoint had a transient blip
+            const ok = await syncAlpacaLiveWorkspace(false, false);
+            if (active && ok) {
+              setFeedMode('alpaca');
+              if (accConnected) {
+                void scanMarketMovers('alpaca', true);
+              }
+            }
+          }
+          return;
         }
         setAlpacaStatus(baseStatus);
       })
       .catch(() => {
-        // Keep safe local simulation defaults when backend status is unavailable
+        // Keep hydrated localStorage workspace when backend status is unavailable
       });
 
     fetch('/api/experiments')
@@ -613,6 +866,52 @@ export function App() {
       // Ignore storage quota errors in restricted frames
     }
   }, [experiments]);
+
+  const latestSessionSnapshotRef = useRef({
+    workspace,
+    strategyConfigs,
+    riskLimits,
+    activeSymbol,
+    activeStrategyId,
+    autoExecuteAI,
+    feedMode,
+  });
+  latestSessionSnapshotRef.current = {
+    workspace,
+    strategyConfigs,
+    riskLimits,
+    activeSymbol,
+    activeStrategyId,
+    autoExecuteAI,
+    feedMode,
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      persistClientSessionToStorage(latestSessionSnapshotRef.current);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    workspace,
+    strategyConfigs,
+    riskLimits,
+    activeSymbol,
+    activeStrategyId,
+    autoExecuteAI,
+    feedMode,
+  ]);
+
+  useEffect(() => {
+    const flushSession = () => {
+      persistClientSessionToStorage(latestSessionSnapshotRef.current);
+    };
+    window.addEventListener('pagehide', flushSession);
+    window.addEventListener('beforeunload', flushSession);
+    return () => {
+      window.removeEventListener('pagehide', flushSession);
+      window.removeEventListener('beforeunload', flushSession);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;

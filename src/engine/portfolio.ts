@@ -291,6 +291,24 @@ export function computeTotalEquity(
   return portfolio.cash + holdings;
 }
 
+export function computePriorMarkedEquity(
+  portfolio: PortfolioState,
+  marketBySymbol: Record<SymbolId, Candle[]>
+): number {
+  let holdings = 0;
+  for (const [sym, pos] of Object.entries(portfolio.positions)) {
+    if (!pos || pos.quantity <= 0) continue;
+    const mark =
+      Number.isFinite(pos.marketPrice) && pos.marketPrice > 0
+        ? pos.marketPrice
+        : Number.isFinite(pos.avgEntryPrice) && pos.avgEntryPrice > 0
+          ? pos.avgEntryPrice
+          : (marketBySymbol[sym]?.[marketBySymbol[sym].length - 1]?.close ?? 0);
+    holdings += pos.quantity * mark;
+  }
+  return Math.max(1, Number((portfolio.cash + holdings).toFixed(2)));
+}
+
 function computeBenchmarkEquity(
   portfolio: PortfolioState,
   marketBySymbol: Record<SymbolId, Candle[]>
@@ -501,7 +519,12 @@ export function executeOrder(
         metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult * quantMult
       )
     );
-    // Risk-parity weight normalizes equity-at-stop (~38 bps) across volatile vs calm tickers
+    // Single-power 1/ATR risk-parity weight normalizes equity-at-stop (~38 bps); tail damp only activates beyond 1.28x stop cap
+    const atrPctEntry = latest.atr14 / Math.max(0.01, latest.close);
+    const excessAtrDamp =
+      origin === 'AI' && config.useAtrSizingAndStops && atrPctEntry > 0.0135
+        ? Math.max(0.55, 0.0135 / atrPctEntry)
+        : 1;
     const riskParityBasePct =
       origin === 'AI'
         ? Math.min(
@@ -511,7 +534,7 @@ export function executeOrder(
         : config.maxPositionPct;
     const budget = Math.min(
       portfolio.cash * 0.98,
-      totalEquity * riskParityBasePct * guards.sizeScale * combinedNonAtrMult
+      totalEquity * riskParityBasePct * excessAtrDamp * combinedNonAtrMult
     );
     let targetQty = Math.floor(budget / (latest.close * (1 + feeRate)));
     if (origin === 'AI' && latest.volume > 0 && limits.maxBarVolumePct <= 0.05) {
@@ -780,6 +803,7 @@ export function executeOrder(
           cusumLockTrips: portfolio.cusumLockTrips ?? 0,
         };
 
+  const entryNotional = Math.max(1, currentPos.avgEntryPrice * quantity);
   const canAdaptPrimary = origin === 'AI' && !nextCusumState.cusumLocked;
   const nextWeights = canAdaptPrimary
     ? adaptPerceptronWeights(
@@ -788,7 +812,8 @@ export function executeOrder(
         realized,
         config.learningRate,
         1,
-        config.id
+        config.id,
+        entryNotional
       )
     : portfolio.weights;
 
@@ -802,11 +827,11 @@ export function executeOrder(
           Math.max(0.05, config.learningRate),
           realized,
           metaScale,
-          config.id
+          config.id,
+          entryNotional
         )
       : portfolio.metaWeights;
 
-  const entryNotional = Math.max(1, currentPos.avgEntryPrice * quantity);
   const netRealizedPct = realized / entryNotional;
   const prevResolved = portfolio.resolvedOutcomeCount ?? 0;
   const prevEmaWinRate = portfolio.emaWinRate ?? 0.5;
@@ -1226,7 +1251,8 @@ function advanceAndRecordShadowTrades(
           Math.max(0.05, config.learningRate),
           virtualRealized,
           dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
-          config.id
+          config.id,
+          20000
         );
       }
       if (!cusumState.cusumLocked) {
@@ -1236,7 +1262,8 @@ function advanceAndRecordShadowTrades(
           virtualRealized,
           config.learningRate,
           dedupScale,
-          config.id
+          config.id,
+          20000
         );
       }
       shadowUpdates += 1;
@@ -1299,7 +1326,13 @@ function advanceAndRecordShadowTrades(
       maxHoldingBars: Math.max(4, effectiveMaxBars),
       predictedProb: item.decision.metaPassProb ?? buyProb,
       maxOverlap: concurrentOverlap,
-      entryFeatures: extractModelFeatures(item.candles, entryBreadth, buyProb),
+      entryFeatures: extractModelFeatures(
+        item.candles,
+        entryBreadth,
+        buyProb,
+        item.decision.metaPassProb,
+        item.decision.quantSignal
+      ),
     });
   }
 
@@ -1613,7 +1646,8 @@ export function resolveEodOpenTelemetry(
         Math.max(0.05, config.learningRate),
         virtualRealized,
         dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
-        config.id
+        config.id,
+        20000
       );
     }
     if (!cusumState.cusumLocked) {
@@ -1623,7 +1657,8 @@ export function resolveEodOpenTelemetry(
         virtualRealized,
         config.learningRate,
         dedupScale,
-        config.id
+        config.id,
+        20000
       );
     }
     shadowUpdates += 1;
@@ -2164,7 +2199,8 @@ export function stepDeskSleeves(
   let deskExposures = recomputeDeskExposures(sleeves);
   const preEquities = {} as Record<StrategyId, number>;
   for (const strat of STRATEGY_LIST) {
-    preEquities[strat.id] = Math.max(1, computeTotalEquity(sleeves[strat.id], marketBySymbol));
+    // Capture prior-bar marked equity before bar t's closes/fills settle so allocator observes true MTM + trade returns
+    preEquities[strat.id] = computePriorMarkedEquity(sleeves[strat.id], marketBySymbol);
   }
 
   const nextSleeves = { ...sleeves };
@@ -2521,12 +2557,17 @@ function simulateSingleSymbolWalkForward(params: {
         0.4,
         Math.min(1.08, metaSizeScale * kellyMult * czarMult)
       );
+      const atrPctEntry = bar.atr14 / Math.max(0.01, bar.close);
+      const excessAtrDamp =
+        strategy.useAtrSizingAndStops && atrPctEntry > 0.0135
+          ? Math.max(0.55, 0.0135 / atrPctEntry)
+          : 1;
       const riskParityPct = Math.min(
         strategy.maxPositionPct,
         Math.max(strategy.maxPositionPct * 0.45, 0.0038 / Math.max(0.006, guards.stopLossPct))
       );
       const budget =
-        cash * riskParityPct * 2.2 * guards.sizeScale * combinedNonAtrMult;
+        cash * riskParityPct * 2.2 * excessAtrDamp * combinedNonAtrMult;
       const usable = Math.min(cash * 0.98, budget);
       const feeRate = strategy.feeBps / 10000;
       let qty = Math.floor(usable / (bar.close * (1 + feeRate)));
@@ -2575,6 +2616,7 @@ function simulateSingleSymbolWalkForward(params: {
         const brier = (predProb - label) ** 2;
         metaEvaluatedCount += 1;
         cusumState = updateBrierCusumState(cusumState, brier, metaEvaluatedCount, 1);
+        const posNotional = Math.max(1, shares * avgEntry);
 
         if (!cusumState.cusumLocked) {
           weights = adaptPerceptronWeights(
@@ -2583,7 +2625,8 @@ function simulateSingleSymbolWalkForward(params: {
             pnl,
             strategy.learningRate,
             1,
-            strategy.id
+            strategy.id,
+            posNotional
           );
         }
         if (strategy.useMetaLabeling) {
@@ -2594,7 +2637,8 @@ function simulateSingleSymbolWalkForward(params: {
             Math.max(0.05, strategy.learningRate),
             pnl,
             cusumState.cusumLocked ? 0.5 : 1,
-            strategy.id
+            strategy.id,
+            posNotional
           );
         }
         const netRetPct = pnl / Math.max(1, shares * avgEntry);

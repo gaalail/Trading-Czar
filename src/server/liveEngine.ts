@@ -27,6 +27,7 @@ import { computeSpectralControlSummary } from '../engine/intelligence/spectral';
 import { evaluateUniverseEligibility } from '../engine/intelligence/universe';
 import {
   computeBarsHeld,
+  computePriorMarkedEquity,
   computeTotalEquity,
   createInitialPortfolio,
   executeOrder,
@@ -944,7 +945,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           const postFlattenEquities = {} as Record<StrategyId, number>;
           const flattened = {} as Record<StrategyId, PortfolioState>;
           for (const strat of STRATEGY_LIST) {
-            preFlattenEquities[strat.id] = computeTotalEquity(
+            preFlattenEquities[strat.id] = computePriorMarkedEquity(
               nextSleeves[strat.id],
               flattenMarket
             );
@@ -1037,7 +1038,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             for (const strat of STRATEGY_LIST) {
               let pf = updatedSleeves[strat.id];
               const cfgStrat = liveState.strategyConfigs[strat.id];
-              preExitEquities[strat.id] = computeTotalEquity(pf, exitMarket);
+              preExitEquities[strat.id] = computePriorMarkedEquity(pf, exitMarket);
               let sleeveExited = false;
 
               for (const sym of loadedSymbols) {
@@ -1203,6 +1204,17 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             }
 
             if (anyIntrabarExit) {
+              for (const strat of STRATEGY_LIST) {
+                updatedSleeves[strat.id] = markToMarketAndRecord(
+                  updatedSleeves[strat.id],
+                  exitMarket,
+                  canonicalSymbol
+                );
+                postExitEquities[strat.id] = computeTotalEquity(
+                  updatedSleeves[strat.id],
+                  exitMarket
+                );
+              }
               nextSleeves = updatedSleeves;
               nextDecisions = evaluateAllDecisions(
                 nextSleeves,
@@ -1990,25 +2002,32 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     };
   }
 
+  function tickScheduler(): void {
+    const cfg = getAlpacaPaperConfig();
+    if (!cfg.configured) return;
+    const etClock = getCurrentEtClock();
+    const inFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
+    const needsEodFlatten =
+      liveState.riskLimits.flattenBeforeClose &&
+      liveState.riskLimits.enforceMarketHours &&
+      inFlattenWindow &&
+      liveState.lastFlattenDateEt !== etClock.dateKey &&
+      (hasAnyOpenPositions(liveState.sleeves) || hasAnyOpenEodTelemetry(liveState.sleeves));
+
+    if (liveState.active || needsEodFlatten) {
+      void syncAndStepLiveServer({ forceStep: false }).catch((err) => {
+        console.error('Background live sync error:', err);
+      });
+    }
+  }
+
   function startScheduler(): void {
     if (schedulerTimer) return;
+    setTimeout(() => {
+      tickScheduler();
+    }, 500).unref();
     schedulerTimer = setInterval(() => {
-      const cfg = getAlpacaPaperConfig();
-      if (!cfg.configured) return;
-      const etClock = getCurrentEtClock();
-      const inFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
-      const needsEodFlatten =
-        liveState.riskLimits.flattenBeforeClose &&
-        liveState.riskLimits.enforceMarketHours &&
-        inFlattenWindow &&
-        liveState.lastFlattenDateEt !== etClock.dateKey &&
-        (hasAnyOpenPositions(liveState.sleeves) || hasAnyOpenEodTelemetry(liveState.sleeves));
-
-      if (liveState.active || needsEodFlatten) {
-        void syncAndStepLiveServer({ forceStep: false }).catch((err) => {
-          console.error('Background live sync error:', err);
-        });
-      }
+      tickScheduler();
     }, 30000);
     schedulerTimer.unref();
   }
@@ -2018,6 +2037,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       clearInterval(schedulerTimer);
       schedulerTimer = null;
     }
+    persistIfReady(liveState);
   }
 
   return {

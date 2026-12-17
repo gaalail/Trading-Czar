@@ -37,6 +37,7 @@ export interface SqlitePersistenceOptions {
   dbPath?: string;
   legacyWorkspacePath?: string;
   legacyRegistryPath?: string;
+  mirrorWorkspaceJson?: boolean;
 }
 
 export interface SqlitePersistence {
@@ -177,6 +178,19 @@ export function createSqlitePersistence(
     const dir = path.dirname(safeDbPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
+    }
+    const mainMissingOrEmpty =
+      !fs.existsSync(safeDbPath) || fs.statSync(safeDbPath).size === 0;
+    if (mainMissingOrEmpty) {
+      for (const sidecar of [`${safeDbPath}-wal`, `${safeDbPath}-shm`]) {
+        if (fs.existsSync(sidecar)) {
+          try {
+            fs.unlinkSync(sidecar);
+          } catch {
+            // Ignore orphaned sidecar cleanup failure
+          }
+        }
+      }
     }
   }
 
@@ -408,6 +422,74 @@ export function createSqlitePersistence(
     };
   }
 
+  let isMigrating = false;
+
+  function checkpointWal(): void {
+    if (safeDbPath === ':memory:') return;
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Ignore checkpoint errors if database is closing
+    }
+  }
+
+  function mirrorWorkspaceToJson(state: LiveDeskServerState): void {
+    if (
+      isMigrating ||
+      options.mirrorWorkspaceJson === false ||
+      safeLegacyWorkspace === ':memory:' ||
+      !state.initialized ||
+      !state.candlesBySymbol ||
+      !state.sleeves
+    ) {
+      return;
+    }
+    try {
+      const dir = path.dirname(safeLegacyWorkspace);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const compactCandles: Record<SymbolId, RawCandle[]> = {};
+      for (const [sym, bars] of Object.entries(state.candlesBySymbol)) {
+        if (!Array.isArray(bars)) continue;
+        compactCandles[sym] = bars.map((b) => stripCandleToRaw(b));
+      }
+      const snapshot = {
+        ...state,
+        candlesBySymbol: compactCandles,
+      };
+      const tmpPath = `${safeLegacyWorkspace}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(snapshot), 'utf8');
+      fs.renameSync(tmpPath, safeLegacyWorkspace);
+    } catch (err) {
+      console.error('Failed mirroring live state backup to workspace.json:', err);
+    }
+  }
+
+  function mirrorExperimentsToJson(): void {
+    if (
+      isMigrating ||
+      options.mirrorWorkspaceJson === false ||
+      safeLegacyRegistry === ':memory:'
+    ) {
+      return;
+    }
+    try {
+      const dir = path.dirname(safeLegacyRegistry);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const rows = (stmtListExperiments.all() as Array<{ payload_json: string }>).map((r) =>
+        JSON.parse(r.payload_json)
+      );
+      const tmpPath = `${safeLegacyRegistry}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(rows, null, 2), 'utf8');
+      fs.renameSync(tmpPath, safeLegacyRegistry);
+    } catch (err) {
+      console.error('Failed mirroring experiments backup to registry.json:', err);
+    }
+  }
+
   function runInTransaction(fn: () => void): void {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -532,57 +614,70 @@ export function createSqlitePersistence(
         }
       }
     });
+    checkpointWal();
+    mirrorWorkspaceToJson(state);
   }
 
   function migrateLegacyJsonIfNeeded(): void {
-    const migratedLive = stmtGetKv.get('migration_workspace_done');
-    if (!migratedLive) {
-      const hasKv = Boolean(stmtGetKv.get('desk_meta'));
-      if (!hasKv && safeLegacyWorkspace !== ':memory:' && fs.existsSync(safeLegacyWorkspace)) {
-        try {
-          const raw = fs.readFileSync(safeLegacyWorkspace, 'utf8');
-          const parsed = JSON.parse(raw) as Partial<LiveDeskServerState>;
-          const hydrated = hydrateParsedLiveState(parsed);
-          writeLiveState(hydrated);
-        } catch (err) {
-          console.error('Failed migrating legacy workspace.json into SQLite:', err);
-        }
+    const hasDeskMeta = Boolean(stmtGetKv.get('desk_meta'));
+    if (!hasDeskMeta && safeLegacyWorkspace !== ':memory:' && fs.existsSync(safeLegacyWorkspace)) {
+      isMigrating = true;
+      try {
+        const raw = fs.readFileSync(safeLegacyWorkspace, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<LiveDeskServerState>;
+        const hydrated = hydrateParsedLiveState(parsed);
+        writeLiveState(hydrated);
+      } catch (err) {
+        console.error('Failed migrating legacy workspace.json into SQLite:', err);
+      } finally {
+        isMigrating = false;
       }
-      stmtSetKv.run('migration_workspace_done', JSON.stringify({ migratedAt: new Date().toISOString() }), new Date().toISOString());
+      checkpointWal();
+    }
+    if (!stmtGetKv.get('migration_workspace_done') && stmtGetKv.get('desk_meta')) {
+      stmtSetKv.run(
+        'migration_workspace_done',
+        JSON.stringify({ migratedAt: new Date().toISOString() }),
+        new Date().toISOString()
+      );
     }
 
-    const migratedRegistry = stmtGetKv.get('migration_registry_done');
-    if (!migratedRegistry) {
-      const existingRows = stmtListExperiments.all() as Array<{ payload_json: string }>;
-      if (
-        existingRows.length === 0 &&
-        safeLegacyRegistry !== ':memory:' &&
-        fs.existsSync(safeLegacyRegistry)
-      ) {
-        try {
-          const raw = fs.readFileSync(safeLegacyRegistry, 'utf8');
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            runInTransaction(() => {
-              for (const item of parsed.slice(0, 200)) {
-                if (item && typeof item.id === 'string') {
-                  stmtUpsertExperiment.run(
-                    item.id,
-                    String(item.createdAt ?? new Date().toISOString()),
-                    String(item.strategyId ?? 'neural-perceptron'),
-                    String(item.symbol ?? 'PORTFOLIO'),
-                    String(item.verdict ?? 'Pending Review'),
-                    JSON.stringify(item)
-                  );
-                }
+    const existingRows = stmtListExperiments.all() as Array<{ payload_json: string }>;
+    if (
+      existingRows.length === 0 &&
+      safeLegacyRegistry !== ':memory:' &&
+      fs.existsSync(safeLegacyRegistry)
+    ) {
+      try {
+        const raw = fs.readFileSync(safeLegacyRegistry, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          runInTransaction(() => {
+            for (const item of parsed.slice(0, 200)) {
+              if (item && typeof item.id === 'string') {
+                stmtUpsertExperiment.run(
+                  item.id,
+                  String(item.createdAt ?? new Date().toISOString()),
+                  String(item.strategyId ?? 'neural-perceptron'),
+                  String(item.symbol ?? 'PORTFOLIO'),
+                  String(item.verdict ?? 'Pending Review'),
+                  JSON.stringify(item)
+                );
               }
-            });
-          }
-        } catch (err) {
-          console.error('Failed migrating legacy registry.json into SQLite:', err);
+            }
+          });
+          checkpointWal();
         }
+      } catch (err) {
+        console.error('Failed migrating legacy registry.json into SQLite:', err);
       }
-      stmtSetKv.run('migration_registry_done', JSON.stringify({ migratedAt: new Date().toISOString() }), new Date().toISOString());
+    }
+    if (!stmtGetKv.get('migration_registry_done')) {
+      stmtSetKv.run(
+        'migration_registry_done',
+        JSON.stringify({ migratedAt: new Date().toISOString() }),
+        new Date().toISOString()
+      );
     }
   }
 
@@ -714,6 +809,8 @@ export function createSqlitePersistence(
       );
       stmtTrimExperiments.run();
     });
+    checkpointWal();
+    mirrorExperimentsToJson();
     return record;
   }
 
@@ -730,6 +827,8 @@ export function createSqlitePersistence(
 
   function deleteExperiment(id: string): void {
     stmtDeleteExperiment.run(id);
+    checkpointWal();
+    mirrorExperimentsToJson();
   }
 
   function getOmsOrder(clientOrderId: string): OmsOrderRecord | null {
@@ -755,6 +854,7 @@ export function createSqlitePersistence(
       order.updatedAt,
       rawJson !== undefined ? JSON.stringify(rawJson) : null
     );
+    checkpointWal();
   }
 
   function listOmsOrdersByStatuses(statuses: ReadonlyArray<string>): OmsOrderRecord[] {
@@ -790,9 +890,13 @@ export function createSqlitePersistence(
     listRecentOmsOrders,
     close: () => {
       try {
-        db.close();
-      } catch {
-        // Already closed
+        checkpointWal();
+      } finally {
+        try {
+          db.close();
+        } catch {
+          // Already closed
+        }
       }
     },
   };
