@@ -111,6 +111,12 @@ import {
 } from '../src/engine/portfolio';
 import { DEFAULT_RISK_LIMITS, evaluateRiskGate } from '../src/engine/risk';
 import {
+  buildCompetingRisksShadowCsv,
+  createInitialCompetingRisksState,
+  evaluateCompetingRisksShadow,
+  updateCompetingRisksShadowState,
+} from '../src/engine/intelligence/competingRisks';
+import {
   buildCzarSignalContext,
   computeCzarStateTransitionStats,
   evaluateCzarAdvisory,
@@ -6541,7 +6547,25 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
         volume: 500000,
       },
     });
+    expect(exitMarket.ORCL.length).toBe(completedMarket.ORCL.length + 1);
+    expect(completedMarket.ORCL[completedMarket.ORCL.length - 1].timestamp).toBe('12-17 10:00');
     expect(computeBarsHeld(exitMarket.ORCL, pf.positions.ORCL)).toBe(1);
+
+    // Same-timestamp live mark updates in place without creating duplicate bars
+    const sameBarMarked = applyInProgressMarkToCandles(completedMarket, {
+      ORCL: {
+        index: entryBar.index,
+        timestamp: '12-17 10:00',
+        isRegularHours: true,
+        open: 120,
+        high: 120.4,
+        low: 119.2,
+        close: 119.4,
+        volume: 500000,
+      },
+    });
+    expect(sameBarMarked.ORCL.length).toBe(completedMarket.ORCL.length);
+    expect(computeBarsHeld(sameBarMarked.ORCL, pf.positions.ORCL)).toBe(0);
 
     const closedPf = executeOrder(
       pf,
@@ -6567,5 +6591,139 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       pf.positions.ORCL
     );
     expect(gappedBarsHeld).toBe(1);
+  });
+
+  it('Computes valid competing-risks shadow probabilities, separates EOD vs VERTICAL horizons, adapts isolated state, and guarantees zero live interference', () => {
+    const baseMarket = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      baseMarket[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 140, 4242).rawCandles);
+    }
+
+    const tail = baseMarket.NVDA[baseMarket.NVDA.length - 1];
+    const guards = { stopLossPct: 0.012, takeProfitPct: 0.024, sizeScale: 1 };
+    const morningPred = evaluateCompetingRisksShadow({
+      candle: { ...tail, timestamp: '12-17 10:30', isRegularHours: true, atrPct20Norm: 1.02 },
+      config: STRATEGIES['neural-perceptron'],
+      guards,
+      effectiveMaxBars: 12,
+      postCzarBuyProb: 0.72,
+      metaPassProb: 0.66,
+      flattenBeforeClose: true,
+    });
+    const latePred = evaluateCompetingRisksShadow({
+      candle: { ...tail, timestamp: '12-17 15:00', isRegularHours: true, atrPct20Norm: 0.8 },
+      config: STRATEGIES['neural-perceptron'],
+      guards,
+      effectiveMaxBars: 12,
+      postCzarBuyProb: 0.72,
+      metaPassProb: 0.76,
+      flattenBeforeClose: true,
+    });
+
+    // Exact simplex & survival identities
+    expect(morningPred.pTpBeforeSl + morningPred.pSlBeforeTp + morningPred.survivalProbH).toBeCloseTo(1, 3);
+    expect(latePred.pTpBeforeSl + latePred.pSlBeforeTp + latePred.survivalProbH).toBeCloseTo(1, 3);
+    expect(morningPred.pWin + morningPred.pLoss).toBeCloseTo(1, 3);
+    expect(latePred.pWin + latePred.pLoss).toBeCloseTo(1, 3);
+
+    // Horizon separation: morning hits VERTICAL cap, 15:00 hits EOD truncation with lower TP reachability
+    expect(morningPred.truncationMode).toBe('VERTICAL');
+    expect(morningPred.horizonBars).toBe(12);
+    expect(latePred.truncationMode).toBe('EOD');
+    expect(latePred.horizonBars).toBe(2);
+    expect(morningPred.pTpBeforeSl).toBeGreaterThan(latePred.pTpBeforeSl);
+    expect(latePred.shadowNetEvBps).toBeLessThan(morningPred.shadowNetEvBps);
+
+    // Isolated online update reacts without touching any live portfolio state
+    let crState = createInitialCompetingRisksState();
+    crState = updateCompetingRisksShadowState(
+      crState,
+      {
+        id: 'cr-test-1',
+        strategyId: 'neural-perceptron',
+        symbol: 'NVDA',
+        openedAtTimestamp: '12-17 15:00',
+        openedAtIndex: 139,
+        status: 'RESOLVED',
+        finalAction: 'HOLD',
+        blockedStage: 'META_LABELER',
+        admissionEffect: 'pass-unchanged',
+        preCzarBuyProb: 0.7,
+        postCzarBuyProb: 0.72,
+        buyProbDelta: 0.02,
+        preCzarGate: 0.63,
+        postCzarGate: 0.63,
+        gateShift: 0,
+        czarScoreDelta: 0.1,
+        czarSizeScale: 1,
+        metaPassProb: 0.76,
+        entryPrice: 140,
+        stopLossPct: 0.012,
+        takeProfitPct: 0.024,
+        maxHoldingBars: 12,
+        barsHeld: 2,
+        exitTimestamp: '12-17 15:30',
+        exitPrice: 139.5,
+        exitReason: 'EOD',
+        virtualNetPnlPct: -0.35,
+        outcomeLabel: 0,
+        competingRisksShadow: latePred,
+      },
+      'neural-perceptron'
+    );
+    expect(crState.updates).toBe(1);
+    expect(crState.eodTruncCount).toBe(1);
+    expect(crState.eodPosEma).toBeLessThan(0.42);
+
+    // Zero interference check: stepAISignals with attribution on vs off yields identical equity, fills, weights & CUSUM
+    const initPf = createInitialPortfolio('neural-perceptron', 100000, baseMarket);
+    const bullTail = baseMarket.AAPL[baseMarket.AAPL.length - 1];
+    const testMarket = {
+      ...baseMarket,
+      AAPL: [
+        ...baseMarket.AAPL.slice(0, -1),
+        {
+          ...bullTail,
+          timestamp: '12-17 10:30',
+          isRegularHours: true,
+          ema9: bullTail.ema21 * 1.02,
+          macdHist: bullTail.atr14 * 1.4,
+          rsi14: 63,
+          adx14: 31,
+          zScore20: 0.6,
+          clv: 0.65,
+          rvol20: 1.4,
+        },
+      ],
+    };
+    const withAttr = stepAISignals(
+      initPf,
+      testMarket,
+      STRATEGIES['neural-perceptron'],
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false },
+      { recordAttributionLog: true }
+    );
+    const withoutAttr = stepAISignals(
+      initPf,
+      testMarket,
+      STRATEGIES['neural-perceptron'],
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false },
+      { recordAttributionLog: false }
+    );
+    expect(withAttr.portfolio.cash).toBe(withoutAttr.portfolio.cash);
+    expect(withAttr.portfolio.trades.length).toBe(withoutAttr.portfolio.trades.length);
+    expect(withAttr.portfolio.weights).toEqual(withoutAttr.portfolio.weights);
+    expect(withAttr.portfolio.metaWeights).toEqual(withoutAttr.portfolio.metaWeights);
+    expect(withAttr.portfolio.brierCusum).toBe(withoutAttr.portfolio.brierCusum);
+
+    // Verify attribution log carries competing-risks shadow prediction and standalone CSV formats cleanly
+    const attrWithCr = (withAttr.portfolio.attributionLog ?? []).filter((r) => Boolean(r.competingRisksShadow));
+    expect(attrWithCr.length).toBeGreaterThan(0);
+    const csv = buildCompetingRisksShadowCsv(attrWithCr);
+    expect(csv.split('\n')[0]).toContain('CR_P_TP');
+    expect(csv.split('\n')[0]).toContain('CR_Brier');
+    expect(csv.split('\n').length).toBe(attrWithCr.length + 1);
   });
 });

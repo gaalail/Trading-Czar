@@ -679,6 +679,39 @@ export interface CzarAttributionRecord {
   exitReason?: 'TP' | 'SL' | 'VERTICAL' | 'EOD';
   virtualNetPnlPct?: number;
   outcomeLabel?: 0 | 1;
+  /** Strictly read-only shadow competing-risks barrier probability prediction (never alters execution). */
+  competingRisksShadow?: CompetingRisksShadowPrediction;
+}
+
+export interface CompetingRisksShadowPrediction {
+  horizonBars: number;
+  remainingMinutesToFlatten: number;
+  truncationMode: 'EOD' | 'VERTICAL';
+  pTpBeforeSl: number;
+  pSlBeforeTp: number;
+  survivalProbH: number;
+  pTruncPositive: number;
+  pWin: number;
+  pLoss: number;
+  shadowNetEvBps: number;
+  roundTripCostBps: number;
+  features?: [number, number, number, number, number];
+}
+
+export interface CompetingRisksShadowState {
+  betaTp: number[];
+  betaSl: number[];
+  betaEodPos: number[];
+  betaVertPos: number[];
+  updates: number;
+  eodTruncCount: number;
+  vertTruncCount: number;
+  eodPosEma: number;
+  vertPosEma: number;
+  eodWinMagEma: number;
+  eodLossMagEma: number;
+  vertWinMagEma: number;
+  vertLossMagEma: number;
 }
 
 export type QuantAdmissionEffect =
@@ -973,6 +1006,8 @@ export interface PortfolioState {
   resolvedOutcomeCount?: number;
   /** Strictly passive candidate & veto intervention attribution log (never adapts weights or alters signals). */
   attributionLog?: CzarAttributionRecord[];
+  /** Strictly passive competing-risks barrier shadow learner state (never adapts live trading parameters). */
+  competingRisksState?: CompetingRisksShadowState;
   /** Per-symbol bar index until which autonomous AI re-entry is paused after a losing exit. */
   cooldownUntilIndexBySymbol?: Record<SymbolId, number>;
   /** Per-symbol bar timestamp when the losing-exit cooldown started (handles sliding-window live feeds cleanly). */

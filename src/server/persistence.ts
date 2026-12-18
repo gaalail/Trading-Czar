@@ -127,6 +127,7 @@ export function hydrateParsedLiveState(
         cooldownUntilIndexBySymbol: savedPf.cooldownUntilIndexBySymbol ?? {},
         cooldownTriggeredAtTimestampBySymbol:
           savedPf.cooldownTriggeredAtTimestampBySymbol ?? {},
+        competingRisksState: savedPf.competingRisksState ?? undefined,
         ...(upgradingVersion
           ? {
               weights:

@@ -33,6 +33,11 @@ import {
 } from './intelligence/spectral';
 import { summarizeWalkForwardCzarDiagnostics } from './intelligence/czarHook';
 import {
+  createInitialCompetingRisksState,
+  evaluateCompetingRisksShadow,
+  updateCompetingRisksShadowState,
+} from './intelligence/competingRisks';
+import {
   createRiskEvent,
   DEFAULT_RISK_LIMITS,
   evaluateRiskGate,
@@ -53,6 +58,7 @@ import {
 import type {
   BacktestRow,
   Candle,
+  CompetingRisksShadowState,
   CzarAdmissionEffect,
   CzarAttributionRecord,
   CzarWalkForwardDiagnostics,
@@ -229,6 +235,7 @@ export function createInitialPortfolio(
     emaAvgLossPct: STRATEGIES[strategyId].stopLossPct,
     resolvedOutcomeCount: 0,
     attributionLog: [],
+    competingRisksState: createInitialCompetingRisksState(),
   };
 }
 
@@ -1424,9 +1431,14 @@ function advanceAndRecordCzarAttribution(
   benchmarkBarsBySymbol?: Record<SymbolId, ReadonlyArray<RawCandle>>,
   maxResolvedRecords = 240,
   resolvedSink?: CzarAttributionRecord[]
-): CzarAttributionRecord[] {
+): {
+  attributionLog: CzarAttributionRecord[];
+  competingRisksState: CompetingRisksShadowState;
+} {
   const updated: CzarAttributionRecord[] = [];
   const seenKeys = new Set<string>();
+  let nextCrState: CompetingRisksShadowState =
+    portfolio.competingRisksState ?? createInitialCompetingRisksState();
 
   for (const rec of portfolio.attributionLog ?? []) {
     if (rec.status === 'RESOLVED') {
@@ -1476,6 +1488,7 @@ function advanceAndRecordCzarAttribution(
           outcomeLabel: 0,
         };
       }
+      nextCrState = updateCompetingRisksShadowState(nextCrState, resolvedItem, config.id);
       if (resolvedSink) {
         resolvedSink.push(resolvedItem);
       } else {
@@ -1497,6 +1510,7 @@ function advanceAndRecordCzarAttribution(
 
     const evalRes = evaluateAttributionOnBar(rec, latestBar, config, limits, false);
     if (evalRes.resolved && evalRes.resolvedRecord) {
+      nextCrState = updateCompetingRisksShadowState(nextCrState, evalRes.resolvedRecord, config.id);
       if (resolvedSink) {
         resolvedSink.push(evalRes.resolvedRecord);
       } else {
@@ -1551,6 +1565,25 @@ function advanceAndRecordCzarAttribution(
     const breadthTotal = breadthObs.advancingCount + breadthObs.decliningCount;
     const breadthUpRatio =
       breadthTotal > 0 ? breadthObs.advancingCount / breadthTotal : 0.5;
+
+    const estSharesForCr = Math.floor(
+      (100000 * config.maxPositionPct * guards.sizeScale) / Math.max(0.01, latestBar.close)
+    );
+    const estPartForCr = latestBar.volume > 0 ? estSharesForCr / latestBar.volume : 0;
+    const estRoundTripCostBps =
+      2 * config.feeBps + 2 * Math.min(25, 1.0 + Math.sqrt(Math.max(0, estPartForCr)) * 35);
+    const competingRisksShadow = evaluateCompetingRisksShadow({
+      candle: latestBar,
+      config,
+      guards,
+      effectiveMaxBars: Math.max(4, effectiveMaxBars),
+      postCzarBuyProb: attr.postCzarBuyProb,
+      metaPassProb: item.decision.metaPassProb,
+      roundTripCostBps: estRoundTripCostBps,
+      flattenBeforeClose: limits.flattenBeforeClose,
+      quantSignal: item.decision.quantSignal,
+      state: nextCrState,
+    });
 
     updated.push({
       id: `attr-${config.id}-${item.symbol}-${latestBar.timestamp}`,
@@ -1610,6 +1643,7 @@ function advanceAndRecordCzarAttribution(
       takeProfitPct: guards.takeProfitPct,
       maxHoldingBars: Math.max(4, effectiveMaxBars),
       barsHeld: 0,
+      competingRisksShadow,
     });
   }
 
@@ -1617,7 +1651,10 @@ function advanceAndRecordCzarAttribution(
   const resolvedRecs = updated
     .filter((r) => r.status === 'RESOLVED')
     .slice(-Math.max(1, maxResolvedRecords));
-  return [...resolvedRecs, ...openRecs];
+  return {
+    attributionLog: [...resolvedRecs, ...openRecs],
+    competingRisksState: nextCrState,
+  };
 }
 
 export function resolveEodOpenTelemetry(
@@ -1720,6 +1757,7 @@ export function resolveEodOpenTelemetry(
   }
 
   const nextAttrLog: CzarAttributionRecord[] = [];
+  let nextCrState = portfolio.competingRisksState ?? createInitialCompetingRisksState();
   for (const rec of portfolio.attributionLog ?? []) {
     if (rec.status === 'RESOLVED') {
       if (resolvedSink) {
@@ -1771,6 +1809,7 @@ export function resolveEodOpenTelemetry(
       resolvedItem = res.resolvedRecord!;
     }
 
+    nextCrState = updateCompetingRisksShadowState(nextCrState, resolvedItem, config.id);
     if (resolvedSink) {
       resolvedSink.push(resolvedItem);
     } else {
@@ -1794,6 +1833,7 @@ export function resolveEodOpenTelemetry(
     shadowFalseNegatives,
     shadowBrierSum: Number(shadowBrierSum.toFixed(6)),
     attributionLog: [...resolvedRecs, ...openRecs],
+    competingRisksState: nextCrState,
   };
 }
 
@@ -1989,18 +2029,20 @@ export function stepAISignals(
     limits
   );
   if (options?.recordAttributionLog !== false) {
+    const nextAttr = advanceAndRecordCzarAttribution(
+      nextPortfolio,
+      marketBySymbol,
+      config,
+      entriesEnabled ? evaluated : [],
+      limits,
+      options?.benchmarkBarsBySymbol,
+      options?.maxResolvedAttributionRecords,
+      options?.attributionResolvedSink
+    );
     nextPortfolio = {
       ...nextPortfolio,
-      attributionLog: advanceAndRecordCzarAttribution(
-        nextPortfolio,
-        marketBySymbol,
-        config,
-        entriesEnabled ? evaluated : [],
-        limits,
-        options?.benchmarkBarsBySymbol,
-        options?.maxResolvedAttributionRecords,
-        options?.attributionResolvedSink
-      ),
+      attributionLog: nextAttr.attributionLog,
+      competingRisksState: nextAttr.competingRisksState,
     };
   }
 
@@ -3067,6 +3109,7 @@ function executePortfolioWalkForward(
       const prevCalWinPct = portfolio.emaAvgWinPct;
       const prevCalLossPct = portfolio.emaAvgLossPct;
       const prevCalCount = portfolio.resolvedOutcomeCount;
+      const prevCrState = portfolio.competingRisksState;
       // Disable live wall-clock bar-staleness checks during offline historical replay
       const replayLimits: RiskLimits =
         limits.maxBarAgeMinutes > 0 ? { ...limits, maxBarAgeMinutes: 0 } : limits;
@@ -3104,6 +3147,7 @@ function executePortfolioWalkForward(
             emaAvgWinPct: prevCalWinPct,
             emaAvgLossPct: prevCalLossPct,
             resolvedOutcomeCount: prevCalCount,
+            competingRisksState: prevCrState,
           } // Freeze learned primary & meta-labeler weights + clean OOS priors during OOS validation
         : stepped.portfolio;
 

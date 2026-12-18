@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Search } from 'lucide-react';
+import { buildCompetingRisksShadowCsv } from '../engine/intelligence/competingRisks';
 import { summarizeCzarAttributionLog } from '../engine/intelligence/czarHook';
 import type { CzarAttributionRecord, StrategyId, TradeFill } from '../engine/types';
 import { downloadTextFile } from '../lib/download';
@@ -356,6 +357,18 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       'ExitReason',
       'VirtualNetPnlPct',
       'OutcomeLabel',
+      'CR_HorizonBars',
+      'CR_RemainingMins',
+      'CR_TruncMode',
+      'CR_P_TP',
+      'CR_P_SL',
+      'CR_S_H',
+      'CR_P_TruncPos',
+      'CR_P_Win',
+      'CR_P_Loss',
+      'CR_NetEvBps',
+      'CR_Brier',
+      'Meta_Brier',
     ];
     const fmt = (v: number | undefined, d = 3) =>
       typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
@@ -422,9 +435,46 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
       r.exitReason ?? '',
       fmt(r.virtualNetPnlPct, 3),
       r.outcomeLabel !== undefined ? r.outcomeLabel : '',
+      r.competingRisksShadow ? r.competingRisksShadow.horizonBars : '',
+      r.competingRisksShadow ? r.competingRisksShadow.remainingMinutesToFlatten : '',
+      r.competingRisksShadow ? r.competingRisksShadow.truncationMode : '',
+      fmt(r.competingRisksShadow?.pTpBeforeSl, 4),
+      fmt(r.competingRisksShadow?.pSlBeforeTp, 4),
+      fmt(r.competingRisksShadow?.survivalProbH, 4),
+      fmt(r.competingRisksShadow?.pTruncPositive, 4),
+      fmt(r.competingRisksShadow?.pWin, 4),
+      fmt(r.competingRisksShadow?.pLoss, 4),
+      fmt(r.competingRisksShadow?.shadowNetEvBps, 2),
+      r.competingRisksShadow && r.status === 'RESOLVED' && (r.outcomeLabel === 0 || r.outcomeLabel === 1)
+        ? fmt((r.competingRisksShadow.pWin - r.outcomeLabel) ** 2, 4)
+        : '',
+      typeof r.metaPassProb === 'number' &&
+      r.status === 'RESOLVED' &&
+      (r.outcomeLabel === 0 || r.outcomeLabel === 1)
+        ? fmt((r.metaPassProb - r.outcomeLabel) ** 2, 4)
+        : '',
     ]);
     const csv = [header.join(','), ...rows.map((row) => row.join(','))].join('\n');
     downloadTextFile('trading-czar-gate-attribution.csv', csv, 'text/csv;charset=utf-8;');
+  };
+
+  const totalCompetingRisksRecords = useMemo(
+    () =>
+      allSleeveAttribution
+        ? allSleeveAttribution.reduce(
+            (acc, bundle) =>
+              acc + bundle.records.filter((rec) => Boolean(rec.competingRisksShadow)).length,
+            0
+          )
+        : 0,
+    [allSleeveAttribution]
+  );
+
+  const handleExportCompetingRisksCsv = () => {
+    if (!allSleeveAttribution) return;
+    const combined = allSleeveAttribution.flatMap((bundle) => bundle.records);
+    const csv = buildCompetingRisksShadowCsv(combined);
+    downloadTextFile('trading-czar-competing-risks-shadow.csv', csv, 'text/csv;charset=utf-8;');
   };
 
   return (
@@ -493,15 +543,26 @@ export const TradeLedgerView: React.FC<TradeLedgerViewProps> = ({
             </Button>
           )}
           {allSleeveAttribution && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportAttributionCsv}
-              disabled={totalAttributionRecords === 0}
-            >
-              <Download className="w-3.5 h-3.5" />
-              Gate Attribution ({totalAttributionRecords})
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportAttributionCsv}
+                disabled={totalAttributionRecords === 0}
+              >
+                <Download className="w-3.5 h-3.5" />
+                Gate Attribution ({totalAttributionRecords})
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportCompetingRisksCsv}
+                disabled={totalCompetingRisksRecords === 0}
+              >
+                <Download className="w-3.5 h-3.5" />
+                Competing Risks ({totalCompetingRisksRecords})
+              </Button>
+            </>
           )}
         </div>
       </SurfaceHeader>

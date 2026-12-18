@@ -1,0 +1,464 @@
+import type {
+  Candle,
+  CompetingRisksShadowPrediction,
+  CompetingRisksShadowState,
+  CzarAttributionRecord,
+  QuantSignalSnapshot,
+  StrategyConfig,
+  StrategyId,
+} from '../types';
+
+function parseEtMinutesFromTimestamp(timestamp: string): number | null {
+  const m = timestamp.match(/(\d{2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+  return hh * 60 + mm;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+function sigmoid(x: number): number {
+  if (x >= 35) return 1;
+  if (x <= -35) return 0;
+  return 1 / (1 + Math.exp(-x));
+}
+
+/**
+ * Standard normal CDF approximation (Abramowitz & Stegun 7.1.26) for parametric
+ * first-passage / barrier prior initialization.
+ */
+function normalCdf(z: number): number {
+  const x = clamp(z, -8, 8);
+  const sign = x < 0 ? -1 : 1;
+  const absX = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * absX);
+  const poly =
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t +
+      0.254829592) *
+    t;
+  const erf = 1 - poly * Math.exp(-absX * absX);
+  return 0.5 * (1 + sign * erf);
+}
+
+export function createInitialCompetingRisksState(): CompetingRisksShadowState {
+  return {
+    betaTp: [0, 0, 0, 0, 0],
+    betaSl: [0, 0, 0, 0, 0],
+    betaEodPos: [0, 0, 0, 0, 0],
+    betaVertPos: [0, 0, 0, 0, 0],
+    updates: 0,
+    eodTruncCount: 0,
+    vertTruncCount: 0,
+    eodPosEma: 0.42,
+    vertPosEma: 0.66,
+    eodWinMagEma: 0.0025,
+    eodLossMagEma: 0.0025,
+    vertWinMagEma: 0.0045,
+    vertLossMagEma: 0.0035,
+  };
+}
+
+function buildFeatureVector(params: {
+  candle: Candle;
+  metaPassProb: number;
+  postCzarBuyProb: number;
+  stopLossPct: number;
+  takeProfitPct: number;
+  horizonBars: number;
+  quantSignal?: QuantSignalSnapshot;
+}): [number, number, number, number, number] {
+  const { candle, metaPassProb, postCzarBuyProb, stopLossPct, takeProfitPct, horizonBars, quantSignal } = params;
+  // Compact 5-element orthogonalized causal state vector (1.0 bias + 4 bounded signals)
+  const dirEdge = clamp((postCzarBuyProb - 0.58) * 4.0, -1.5, 1.5);
+  const metaDev = clamp((metaPassProb - 0.62) * 4.0, -1.5, 1.5);
+  const vtp = typeof quantSignal?.vtpScore === 'number' ? clamp(quantSignal.vtpScore, -2, 2) : 0;
+  const atrNorm = clamp((candle.atrPct20Norm ?? 1) - 1, -0.6, 1.2);
+  const rewardRiskSkew = clamp((takeProfitPct - stopLossPct) / Math.max(0.004, stopLossPct), -1, 2);
+  const volTrendComposite = clamp(0.45 * vtp + 0.35 * atrNorm + 0.2 * (candle.czarTrendDelta ?? 0) * 3, -2, 2);
+  const horizonPressure = clamp((horizonBars - 6) / 6 - 0.25 * rewardRiskSkew, -1.5, 1.5);
+  return [1, dirEdge, metaDev, volTrendComposite, horizonPressure];
+}
+
+function dot(weights: readonly number[], features: readonly number[]): number {
+  let sum = 0;
+  for (let i = 0; i < features.length; i++) {
+    sum += (weights[i] ?? 0) * features[i];
+  }
+  return clamp(sum, -3.0, 3.0);
+}
+
+/**
+ * Strictly read-only / shadow discrete-time competing-risks barrier probability model.
+ * Models absorbing hazards over horizon H = min(effectiveMaxBars, remainingSessionBars):
+ *   h_{T,k}, h_{S,k}, h_{C,k} = 1 - h_{T,k} - h_{S,k}
+ *   P_TP = sum_{k=1..H} S_{k-1} * h_{T,k}
+ *   P_SL = sum_{k=1..H} S_{k-1} * h_{S,k}
+ *   S_H  = prod_{k=1..H} h_{C,k}
+ * Split explicitly by terminal truncation mode (EOD vs VERTICAL) so short afternoon bars
+ * are separated cleanly from full-duration vertical barrier exits.
+ */
+export function evaluateCompetingRisksShadow(params: {
+  candle: Candle;
+  config: StrategyConfig;
+  guards: { stopLossPct: number; takeProfitPct: number; sizeScale: number };
+  effectiveMaxBars: number;
+  postCzarBuyProb: number;
+  metaPassProb?: number;
+  roundTripCostBps?: number;
+  flattenBeforeClose?: boolean;
+  quantSignal?: QuantSignalSnapshot;
+  state?: CompetingRisksShadowState;
+}): CompetingRisksShadowPrediction {
+  const {
+    candle,
+    config,
+    guards,
+    effectiveMaxBars,
+    postCzarBuyProb,
+    metaPassProb = postCzarBuyProb,
+    roundTripCostBps = 2 * config.feeBps + 3.0,
+    flattenBeforeClose = true,
+    quantSignal,
+    state = createInitialCompetingRisksState(),
+  } = params;
+
+  const minsEt = parseEtMinutesFromTimestamp(candle.timestamp);
+  const minsCloseEt = minsEt !== null ? minsEt + 15 : null;
+  const remainingMinutesToFlatten =
+    flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null
+      ? Math.max(0, 15 * 60 + 45 - minsCloseEt)
+      : Math.max(15, effectiveMaxBars * 15);
+  const remainingSessionBars =
+    flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null
+      ? Math.max(1, Math.floor(remainingMinutesToFlatten / 15))
+      : Math.max(4, effectiveMaxBars);
+
+  const verticalCapBars = Math.max(4, effectiveMaxBars);
+  const horizonBars = Math.max(1, Math.min(verticalCapBars, remainingSessionBars));
+  const truncationMode: 'EOD' | 'VERTICAL' =
+    remainingSessionBars <= verticalCapBars ? 'EOD' : 'VERTICAL';
+
+  // Causal per-bar step volatility estimate blended with TOD baseline
+  const rawStepSigma =
+    candle.close > 0 && candle.atr14 > 0 ? candle.atr14 / candle.close : 0.0045;
+  const todVolScale = clamp(candle.atrPct20Norm ?? 1, 0.65, 1.45);
+  const effStepSigma = clamp(rawStepSigma * (0.75 + 0.25 * todVolScale), 0.0018, 0.025);
+
+  const costPct = roundTripCostBps / 10000;
+  const netTpDistance = Math.max(0.0025, guards.takeProfitPct + costPct * 0.5);
+  const netSlDistance = Math.max(0.0025, guards.stopLossPct);
+
+  // Dimensionless directional drift per bar from causal entry score & trend persistence
+  const erBlend = clamp(0.6 * (candle.er5 ?? 0.5) + 0.4 * (candle.er20 ?? 0.5), 0.1, 0.95);
+  const driftZ =
+    clamp((postCzarBuyProb - 0.52) * 0.95, -0.35, 0.45) * (0.7 + 0.5 * erBlend) +
+    clamp((candle.czarTrendDelta ?? 0) * 0.45, -0.15, 0.15);
+
+  const x = buildFeatureVector({
+    candle,
+    metaPassProb,
+    postCzarBuyProb,
+    stopLossPct: guards.stopLossPct,
+    takeProfitPct: guards.takeProfitPct,
+    horizonBars,
+    quantSignal,
+  });
+
+  const betaTpAdj = dot(state.betaTp, x);
+  const betaSlAdj = dot(state.betaSl, x);
+
+  // Integrate discrete conditional competing hazards k = 1..H
+  let survival = 1.0;
+  let probTp = 0.0;
+  let probSl = 0.0;
+
+  for (let k = 1; k <= horizonBars; k++) {
+    // Remaining cumulative time decay & bar-to-bar hazard scaling
+    const sqrtK = Math.sqrt(k);
+    const invSqrtK = 1 / sqrtK;
+    // Diffusion first-passage marginal step hazard baseline
+    const zTp = -(netTpDistance / (effStepSigma * sqrtK)) + driftZ * sqrtK;
+    const zSl = -(netSlDistance / (effStepSigma * sqrtK)) - driftZ * sqrtK * 0.85;
+    const priorTpStep = clamp(2 * normalCdf(zTp) * invSqrtK * 0.45, 0.002, 0.35);
+    const priorSlStep = clamp(2 * normalCdf(zSl) * invSqrtK * 0.45, 0.002, 0.35);
+
+    const baseLogitTp = Math.log(priorTpStep / Math.max(1e-4, 1 - priorTpStep));
+    const baseLogitSl = Math.log(priorSlStep / Math.max(1e-4, 1 - priorSlStep));
+
+    // Step-k deterministic schedule decay (earlier steps weighted cleanly without future leakage)
+    const stepFrac = (k - 1) / Math.max(1, horizonBars);
+    const stepScheduleAdjust = -0.15 * stepFrac;
+
+    const etaT = clamp(baseLogitTp + 0.55 * betaTpAdj + stepScheduleAdjust, -7, 1.5);
+    const etaS = clamp(baseLogitSl + 0.55 * betaSlAdj + stepScheduleAdjust, -7, 1.5);
+
+    const expT = Math.exp(etaT);
+    const expS = Math.exp(etaS);
+    const denom = 1 + expT + expS;
+    const hT = expT / denom;
+    const hS = expS / denom;
+    const hC = Math.max(0, 1 - hT - hS);
+
+    probTp += survival * hT;
+    probSl += survival * hS;
+    survival *= hC;
+  }
+
+  // Normalize strictly to simplex (P_TP + P_SL + S_H === 1)
+  const totalMass = probTp + probSl + survival;
+  const pTpBeforeSl = clamp(probTp / Math.max(1e-9, totalMass), 0, 1);
+  const pSlBeforeTp = clamp(probSl / Math.max(1e-9, totalMass), 0, 1);
+  const survivalProbH = clamp(1 - pTpBeforeSl - pSlBeforeTp, 0, 1);
+
+  // Truncated terminal outcome probability & magnitudes conditioned on truncation mode
+  const truncPrior = truncationMode === 'EOD' ? state.eodPosEma : state.vertPosEma;
+  const truncBeta = truncationMode === 'EOD' ? state.betaEodPos : state.betaVertPos;
+  const priorLogit = Math.log(clamp(truncPrior, 0.08, 0.92) / (1 - clamp(truncPrior, 0.08, 0.92)));
+  // Slight afternoon-close shrinkage when very few bars remain for EOD exits
+  const shortEodPenalty =
+    truncationMode === 'EOD' && horizonBars <= 4
+      ? -clamp((5 - horizonBars) * 0.14, 0, 0.55)
+      : 0;
+  const pTruncPositive = clamp(
+    sigmoid(priorLogit + 0.65 * dot(truncBeta, x) + 0.35 * (postCzarBuyProb - 0.58) * 3 + shortEodPenalty),
+    0.05,
+    0.95
+  );
+
+  const pWin = clamp(pTpBeforeSl + survivalProbH * pTruncPositive, 0, 1);
+  const pLoss = clamp(1 - pWin, 0, 1);
+
+  const truncWinMag = truncationMode === 'EOD' ? state.eodWinMagEma : state.vertWinMagEma;
+  const truncLossMag = truncationMode === 'EOD' ? state.eodLossMagEma : state.vertLossMagEma;
+  const truncExpectedReturn =
+    pTruncPositive * truncWinMag - (1 - pTruncPositive) * truncLossMag;
+
+  const grossEvPct =
+    pTpBeforeSl * guards.takeProfitPct -
+    pSlBeforeTp * guards.stopLossPct +
+    survivalProbH * truncExpectedReturn;
+  const shadowNetEvBps = Number((grossEvPct * 10000 - roundTripCostBps).toFixed(2));
+
+  return {
+    horizonBars,
+    remainingMinutesToFlatten,
+    truncationMode,
+    pTpBeforeSl: Number(pTpBeforeSl.toFixed(4)),
+    pSlBeforeTp: Number(pSlBeforeTp.toFixed(4)),
+    survivalProbH: Number(survivalProbH.toFixed(4)),
+    pTruncPositive: Number(pTruncPositive.toFixed(4)),
+    pWin: Number(pWin.toFixed(4)),
+    pLoss: Number(pLoss.toFixed(4)),
+    shadowNetEvBps,
+    roundTripCostBps: Number(roundTripCostBps.toFixed(2)),
+    features: x,
+  };
+}
+
+/**
+ * Updates the isolated competing-risks shadow parameters from resolved attribution records.
+ * Uses L2-regularized online logistic gradient steps clustered by episode and never modifies
+ * primary, Meta-Labeler, or CUSUM drift-lock state.
+ */
+export function updateCompetingRisksShadowState(
+  prevState: CompetingRisksShadowState | undefined,
+  resolved: CzarAttributionRecord,
+  strategyId?: StrategyId
+): CompetingRisksShadowState {
+  const prev = prevState ?? createInitialCompetingRisksState();
+  const pred = resolved.competingRisksShadow;
+  const label = resolved.outcomeLabel;
+  if (!pred || (label !== 0 && label !== 1) || !resolved.exitReason) {
+    return prev;
+  }
+
+  const features = pred.features ?? [1, 0, 0, 0, 0];
+  const lr = strategyId === 'mean-reversion' ? 0.04 : 0.035;
+  const l2 = 0.04;
+
+  const isTp = resolved.exitReason === 'TP' ? 1 : 0;
+  const isSl = resolved.exitReason === 'SL' ? 1 : 0;
+  const isTrunc = resolved.exitReason === 'EOD' || resolved.exitReason === 'VERTICAL';
+
+  const errTp = isTp - pred.pTpBeforeSl;
+  const errSl = isSl - pred.pSlBeforeTp;
+
+  const nextBetaTp = prev.betaTp.map((w, i) =>
+    Number(clamp(w + lr * (errTp * features[i] - l2 * w), -1.8, 1.8).toFixed(5))
+  );
+  const nextBetaSl = prev.betaSl.map((w, i) =>
+    Number(clamp(w + lr * (errSl * features[i] - l2 * w), -1.8, 1.8).toFixed(5))
+  );
+
+  let nextBetaEodPos = prev.betaEodPos;
+  let nextBetaVertPos = prev.betaVertPos;
+  let eodTruncCount = prev.eodTruncCount;
+  let vertTruncCount = prev.vertTruncCount;
+  let eodPosEma = prev.eodPosEma;
+  let vertPosEma = prev.vertPosEma;
+  let eodWinMagEma = prev.eodWinMagEma;
+  let eodLossMagEma = prev.eodLossMagEma;
+  let vertWinMagEma = prev.vertWinMagEma;
+  let vertLossMagEma = prev.vertLossMagEma;
+
+  if (isTrunc) {
+    const netRet = typeof resolved.virtualNetPnlPct === 'number' ? resolved.virtualNetPnlPct / 100 : 0;
+    const magAlpha = 0.08;
+    const posErr = label - pred.pTruncPositive;
+
+    if (resolved.exitReason === 'EOD') {
+      eodTruncCount += 1;
+      eodPosEma = Number(clamp((1 - magAlpha) * eodPosEma + magAlpha * label, 0.1, 0.9).toFixed(4));
+      nextBetaEodPos = prev.betaEodPos.map((w, i) =>
+        Number(clamp(w + lr * 1.2 * (posErr * features[i] - l2 * w), -1.8, 1.8).toFixed(5))
+      );
+      if (netRet > 0) {
+        eodWinMagEma = Number(clamp((1 - magAlpha) * eodWinMagEma + magAlpha * netRet, 0.0005, 0.03).toFixed(5));
+      } else {
+        eodLossMagEma = Number(clamp((1 - magAlpha) * eodLossMagEma + magAlpha * Math.abs(netRet), 0.0005, 0.03).toFixed(5));
+      }
+    } else {
+      vertTruncCount += 1;
+      vertPosEma = Number(clamp((1 - magAlpha) * vertPosEma + magAlpha * label, 0.15, 0.92).toFixed(4));
+      nextBetaVertPos = prev.betaVertPos.map((w, i) =>
+        Number(clamp(w + lr * 1.2 * (posErr * features[i] - l2 * w), -1.8, 1.8).toFixed(5))
+      );
+      if (netRet > 0) {
+        vertWinMagEma = Number(clamp((1 - magAlpha) * vertWinMagEma + magAlpha * netRet, 0.0008, 0.04).toFixed(5));
+      } else {
+        vertLossMagEma = Number(clamp((1 - magAlpha) * vertLossMagEma + magAlpha * Math.abs(netRet), 0.0008, 0.04).toFixed(5));
+      }
+    }
+  }
+
+  return {
+    betaTp: nextBetaTp,
+    betaSl: nextBetaSl,
+    betaEodPos: nextBetaEodPos,
+    betaVertPos: nextBetaVertPos,
+    updates: prev.updates + 1,
+    eodTruncCount,
+    vertTruncCount,
+    eodPosEma,
+    vertPosEma,
+    eodWinMagEma,
+    eodLossMagEma,
+    vertWinMagEma,
+    vertLossMagEma,
+  };
+}
+
+/**
+ * Formats competing-risks shadow predictions & barrier resolutions across sleeves into a
+ * self-contained CSV for calibration, reliability-by-horizon, and EV attribution audits.
+ */
+export function buildCompetingRisksShadowCsv(records: CzarAttributionRecord[]): string {
+  const header = [
+    'Sleeve',
+    'ID',
+    'OpenedAt',
+    'Symbol',
+    'Status',
+    'FinalAction',
+    'BlockedStage',
+    'PostCzarBuyProb',
+    'MetaPassProb',
+    'NetEvBps',
+    'CR_HorizonBars',
+    'CR_RemainingMins',
+    'CR_TruncMode',
+    'CR_P_TP',
+    'CR_P_SL',
+    'CR_S_H',
+    'CR_P_TruncPos',
+    'CR_P_Win',
+    'CR_P_Loss',
+    'CR_NetEvBps',
+    'CR_RoundTripCostBps',
+    'CR_Brier',
+    'Meta_Brier',
+    'Regime',
+    'AtrPct20Norm',
+    'CzarFactor',
+    'RLE_Z',
+    'LAA',
+    'VTP',
+    'StopLossPct',
+    'TakeProfitPct',
+    'MaxHoldingBars',
+    'BarsHeld',
+    'ExitTimestamp',
+    'ExitPrice',
+    'ExitReason',
+    'VirtualNetPnlPct',
+    'OutcomeLabel',
+  ];
+  const fmt = (v: number | undefined, d = 4) =>
+    typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
+  const fmtPct = (v: number | undefined, d = 1) =>
+    typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(d)}%` : '';
+  const sorted = [...records]
+    .filter((r) => Boolean(r.competingRisksShadow))
+    .sort((a, b) => b.openedAtTimestamp.localeCompare(a.openedAtTimestamp));
+
+  const rows = sorted.map((r) => {
+    const cr = r.competingRisksShadow!;
+    const resolvedOutcome =
+      r.status === 'RESOLVED' && (r.outcomeLabel === 0 || r.outcomeLabel === 1)
+        ? r.outcomeLabel
+        : undefined;
+    const crBrier =
+      resolvedOutcome !== undefined ? (cr.pWin - resolvedOutcome) ** 2 : undefined;
+    const metaBrier =
+      resolvedOutcome !== undefined && typeof r.metaPassProb === 'number'
+        ? (r.metaPassProb - resolvedOutcome) ** 2
+        : undefined;
+    return [
+      r.strategyId,
+      r.id,
+      r.openedAtTimestamp,
+      r.symbol,
+      r.status,
+      r.finalAction,
+      r.blockedStage,
+      fmtPct(r.postCzarBuyProb, 1),
+      fmtPct(r.metaPassProb, 1),
+      fmt(r.netEvBps, 2),
+      cr.horizonBars,
+      cr.remainingMinutesToFlatten,
+      cr.truncationMode,
+      fmt(cr.pTpBeforeSl, 4),
+      fmt(cr.pSlBeforeTp, 4),
+      fmt(cr.survivalProbH, 4),
+      fmt(cr.pTruncPositive, 4),
+      fmt(cr.pWin, 4),
+      fmt(cr.pLoss, 4),
+      fmt(cr.shadowNetEvBps, 2),
+      fmt(cr.roundTripCostBps, 2),
+      fmt(crBrier, 4),
+      fmt(metaBrier, 4),
+      r.regime ?? '',
+      fmt(r.atrPct20Norm, 3),
+      fmt(r.czarFactor, 3),
+      fmt(r.rleZ, 3),
+      fmt(r.laaScore, 3),
+      fmt(r.vtpScore, 3),
+      fmtPct(r.stopLossPct, 2),
+      fmtPct(r.takeProfitPct, 2),
+      r.maxHoldingBars,
+      r.barsHeld,
+      r.exitTimestamp ?? '',
+      fmt(r.exitPrice, 4),
+      r.exitReason ?? '',
+      fmt(r.virtualNetPnlPct, 3),
+      r.outcomeLabel !== undefined ? r.outcomeLabel : '',
+    ];
+  });
+
+  return [header.join(','), ...rows.map((row) => row.join(','))].join('\n');
+}

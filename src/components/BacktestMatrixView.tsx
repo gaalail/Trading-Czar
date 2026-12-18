@@ -441,6 +441,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       'BarsHeld',
       'VirtualNetPnlPct',
       'OutcomeLabel',
+      'CR_HorizonBars',
+      'CR_RemainingMins',
+      'CR_TruncMode',
+      'CR_P_TP',
+      'CR_P_SL',
+      'CR_S_H',
+      'CR_P_TruncPos',
+      'CR_P_Win',
+      'CR_NetEvBps',
     ];
     const fmt = (v: number | undefined, d = 4) =>
       typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '';
@@ -495,6 +504,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         r.barsHeld,
         fmt(r.virtualNetPnlPct, 3),
         r.outcomeLabel ?? '',
+        r.competingRisksShadow ? r.competingRisksShadow.horizonBars : '',
+        r.competingRisksShadow ? r.competingRisksShadow.remainingMinutesToFlatten : '',
+        r.competingRisksShadow ? r.competingRisksShadow.truncationMode : '',
+        fmt(r.competingRisksShadow?.pTpBeforeSl, 4),
+        fmt(r.competingRisksShadow?.pSlBeforeTp, 4),
+        fmt(r.competingRisksShadow?.survivalProbH, 4),
+        fmt(r.competingRisksShadow?.pTruncPositive, 4),
+        fmt(r.competingRisksShadow?.pWin, 4),
+        fmt(r.competingRisksShadow?.shadowNetEvBps, 2),
       ]
         .map(esc)
         .join(',')
