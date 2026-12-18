@@ -1018,6 +1018,45 @@ export function markToMarketAndRecord(
   };
 }
 
+export function applyInProgressMarkToCandles(
+  completedBySymbol: Record<SymbolId, Candle[]>,
+  inProgressBySymbol: Record<SymbolId, RawCandle>
+): Record<SymbolId, Candle[]> {
+  const marked: Record<SymbolId, Candle[]> = { ...completedBySymbol };
+  for (const [sym, liveBar] of Object.entries(inProgressBySymbol)) {
+    const series = completedBySymbol[sym];
+    if (!series || series.length === 0) continue;
+    if (!Number.isFinite(liveBar.close) || liveBar.close <= 0) continue;
+    const tail = series[series.length - 1];
+    if (liveBar.timestamp === tail.timestamp) {
+      const patchedTail: Candle = {
+        ...tail,
+        barEpochMs: liveBar.barEpochMs ?? tail.barEpochMs,
+        isRegularHours: liveBar.isRegularHours,
+        close: liveBar.close,
+        high: Math.max(tail.high, liveBar.close),
+        low: Math.min(tail.low, liveBar.close),
+      };
+      marked[sym] = [...series.slice(0, -1), patchedTail];
+    } else {
+      const nextLiveBar: Candle = {
+        ...tail,
+        index: tail.index + 1,
+        timestamp: liveBar.timestamp,
+        barEpochMs: liveBar.barEpochMs ?? tail.barEpochMs,
+        isRegularHours: liveBar.isRegularHours,
+        open: liveBar.open > 0 ? liveBar.open : liveBar.close,
+        high: Math.max(liveBar.high > 0 ? liveBar.high : liveBar.close, liveBar.close),
+        low: Math.min(liveBar.low > 0 ? liveBar.low : liveBar.close, liveBar.close),
+        close: liveBar.close,
+        volume: liveBar.volume >= 0 ? liveBar.volume : tail.volume,
+      };
+      marked[sym] = [...series, nextLiveBar];
+    }
+  }
+  return marked;
+}
+
 export function computeBarsHeld(candles: Candle[], pos: Position): number {
   if (pos.quantity <= 0 || candles.length === 0) return 0;
   const latestBar = candles[candles.length - 1];
@@ -1028,6 +1067,22 @@ export function computeBarsHeld(candles: Candle[], pos: Position): number {
         const dist = Math.max(0, candles.length - 1 - i);
         return Math.max(dist, indexDelta);
       }
+    }
+    // If entry timestamp sits inside a non-wrapping window (e.g., missed/replaced bar), count bars after entry instead of full buffer length
+    if (
+      candles[0].timestamp <= latestBar.timestamp &&
+      pos.openedAtTimestamp >= candles[0].timestamp &&
+      pos.openedAtTimestamp <= latestBar.timestamp
+    ) {
+      let barsAfter = 0;
+      for (let i = candles.length - 1; i >= 0; i--) {
+        if (candles[i].timestamp > pos.openedAtTimestamp) {
+          barsAfter++;
+        } else {
+          break;
+        }
+      }
+      return Math.max(barsAfter, indexDelta);
     }
     return Math.max(candles.length, indexDelta);
   }

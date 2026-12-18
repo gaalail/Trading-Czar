@@ -92,6 +92,8 @@ import {
 } from '../src/engine/intelligence/spectral';
 import { evaluateUniverseEligibility } from '../src/engine/intelligence/universe';
 import {
+  applyInProgressMarkToCandles,
+  computeBarsHeld,
   computePortfolioStats,
   computePriorMarkedEquity,
   computeTotalEquity,
@@ -6492,5 +6494,78 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     // Single-power 1/stopLossPct risk parity yields ~1.24x ratio (NOT squared 1/ATR^2 collapse)
     expect(lowNotional / Math.max(1, highNotional)).toBeGreaterThan(1.18);
     expect(lowNotional / Math.max(1, highNotional)).toBeLessThan(1.45);
+  });
+
+  it('Preserves entry bar timestamps on in-progress bar transitions so intrabar exits record BarsHeld = 1 instead of 140', () => {
+    const baseMarket = {} as Record<SymbolId, Candle[]>;
+    for (const profile of SYMBOL_LIST) {
+      baseMarket[profile.id] = enrichMarketIntelligence(generateRawSeries(profile.id, 140, 9101).rawCandles);
+    }
+    baseMarket.ORCL = enrichMarketIntelligence(generateRawSeries('ORCL', 140, 9101).rawCandles);
+    const orclSeries = baseMarket.ORCL;
+    const entryBar = {
+      ...orclSeries[orclSeries.length - 1],
+      timestamp: '12-17 10:00',
+      isRegularHours: true,
+      close: 120,
+    };
+    const completedMarket = {
+      ...baseMarket,
+      ORCL: [...orclSeries.slice(0, -1), entryBar],
+    };
+
+    let pf = createInitialPortfolio('neural-perceptron', 100000, completedMarket);
+    pf = executeOrder(
+      pf,
+      'ORCL',
+      'BUY',
+      completedMarket.ORCL,
+      completedMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.78,
+      '10:00 entry',
+      DEFAULT_RISK_LIMITS
+    );
+    expect(pf.positions.ORCL.openedAtTimestamp).toBe('12-17 10:00');
+
+    const exitMarket = applyInProgressMarkToCandles(completedMarket, {
+      ORCL: {
+        index: entryBar.index + 1,
+        timestamp: '12-17 10:15',
+        isRegularHours: true,
+        open: 119.5,
+        high: 119.8,
+        low: 118.0,
+        close: 118.1,
+        volume: 500000,
+      },
+    });
+    expect(computeBarsHeld(exitMarket.ORCL, pf.positions.ORCL)).toBe(1);
+
+    const closedPf = executeOrder(
+      pf,
+      'ORCL',
+      'SELL',
+      exitMarket.ORCL,
+      exitMarket,
+      STRATEGIES['neural-perceptron'],
+      'AI',
+      0.96,
+      'Intrabar stop test',
+      DEFAULT_RISK_LIMITS
+    );
+    const sellFill = closedPf.trades[0];
+    expect(sellFill.side).toBe('SELL');
+    expect(sellFill.entryTimestamp).toBe('12-17 10:00');
+    expect(sellFill.timestamp).toBe('12-17 10:15');
+    expect(sellFill.barsHeld).toBe(1);
+
+    // Defense-in-depth fallback if entry bar timestamp fell inside monotonic window without exact match
+    const gappedBarsHeld = computeBarsHeld(
+      [...orclSeries.slice(0, -1), { ...entryBar, timestamp: '12-17 10:15' }],
+      pf.positions.ORCL
+    );
+    expect(gappedBarsHeld).toBe(1);
   });
 });

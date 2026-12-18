@@ -26,6 +26,7 @@ import {
 import { computeSpectralControlSummary } from '../engine/intelligence/spectral';
 import { evaluateUniverseEligibility } from '../engine/intelligence/universe';
 import {
+  applyInProgressMarkToCandles,
   computeBarsHeld,
   computePriorMarkedEquity,
   computeTotalEquity,
@@ -309,24 +310,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     completedBySymbol: Record<SymbolId, Candle[]>,
     inProgressBySymbol: Record<SymbolId, RawCandle>
   ): Record<SymbolId, Candle[]> {
-    const marked: Record<SymbolId, Candle[]> = { ...completedBySymbol };
-    for (const [sym, liveBar] of Object.entries(inProgressBySymbol)) {
-      const series = completedBySymbol[sym];
-      if (!series || series.length === 0) continue;
-      if (!Number.isFinite(liveBar.close) || liveBar.close <= 0) continue;
-      const tail = series[series.length - 1];
-      const patchedTail: Candle = {
-        ...tail,
-        timestamp: liveBar.timestamp,
-        barEpochMs: liveBar.barEpochMs ?? tail.barEpochMs,
-        isRegularHours: liveBar.isRegularHours,
-        close: liveBar.close,
-        high: Math.max(tail.high, liveBar.close),
-        low: Math.min(tail.low, liveBar.close),
-      };
-      marked[sym] = [...series.slice(0, -1), patchedTail];
-    }
-    return marked;
+    return applyInProgressMarkToCandles(completedBySymbol, inProgressBySymbol);
   }
 
   function aggregateDeskHoldings(
@@ -1064,7 +1048,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
                 const liveLowPct = validLiveLow
                   ? (liveBar.low - pos.avgEntryPrice) / pos.avgEntryPrice
                   : livePnlPct;
-                const barsHeld = computeBarsHeld(completedSeries, pos);
+                const evalSeries = exitMarket[sym] ?? completedSeries;
+                const barsHeld = computeBarsHeld(evalSeries, pos);
                 const nextHighWater = Math.max(
                   pos.highWaterPrice && pos.highWaterPrice > 0
                     ? pos.highWaterPrice
