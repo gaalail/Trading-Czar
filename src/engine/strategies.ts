@@ -67,6 +67,7 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     residualSpread: 0.2,
     volatilityPenalty: -0.55,
     overlayAlignment: 0.25,
+    sessionCensoringPenalty: -1.45,
     bias: -0.06,
   },
   'mean-reversion': {
@@ -77,6 +78,7 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     residualSpread: 0.45,
     volatilityPenalty: -0.5,
     overlayAlignment: 0.24,
+    sessionCensoringPenalty: -1.45,
     bias: -0.03,
   },
   'regime-ensemble': {
@@ -87,6 +89,7 @@ export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights>
     residualSpread: 0.35,
     volatilityPenalty: -0.55,
     overlayAlignment: 0.26,
+    sessionCensoringPenalty: -1.45,
     bias: -0.07,
   },
 };
@@ -300,6 +303,7 @@ export function extractModelFeatures(
     obsRangeImpactZ: current.obsRangeImpactZ,
     primaryConfidence,
     metaPassProb,
+    sessionCensoring: computeSessionCensoring(current.timestamp, current.isRegularHours),
     czarFactor: current.czarFactor,
     czarFactorRaw: current.czarFactorRaw,
     czarTrend: current.czarTrend,
@@ -355,6 +359,27 @@ export interface MetaFeatureVector {
   residualSpread: number;
   volatilityPenalty: number;
   overlayAlignment?: number;
+  sessionCensoring?: number;
+}
+
+/**
+ * Causal EOD-horizon censoring factor in [0, 1].
+ * Zero when >= 12 regular-session 15m intervals (3 hours) remain before 15:45 ET;
+ * rises smoothly as 1 - sqrt(remaining / 12) when approaching EOD flatten, capturing
+ * square-root dispersion compression against fixed round-trip transaction costs.
+ */
+export function computeSessionCensoring(
+  timestamp?: string,
+  isRegularHours = true,
+  refBars = 12
+): number {
+  if (!isRegularHours || !timestamp) return 0;
+  const minsEt = getEtMinutesFromTimestamp(timestamp);
+  if (minsEt === null) return 0;
+  const minsCloseEt = minsEt + 15;
+  const remainingBars = Math.max(0, Math.floor((15 * 60 + 45 - minsCloseEt) / 15));
+  if (remainingBars >= refBars) return 0;
+  return Number(clampValue(1 - Math.sqrt(remainingBars / Math.max(1, refBars)), 0, 1).toFixed(4));
 }
 
 export function computeOverlayAlignmentFromPrimitives(
@@ -673,8 +698,11 @@ export function extractMetaFeatures(
     typeof candle.obsRangeImpactZ === 'number' && candle.obsRangeImpactZ > 0.5
       ? clampValue((candle.obsRangeImpactZ - 0.5) * 0.35, 0, 0.45)
       : 0;
+  const sessionCensoring = computeSessionCensoring(candle.timestamp, candle.isRegularHours);
   const calmChopDiscount = atrNorm < 0.9 && erBlend >= 0.2 ? 0.42 : 1.0;
-  const calmVolBonus = atrNorm < 0.92 ? clampValue((0.92 - atrNorm) * 2.2, 0, 0.48) : 0;
+  // Damp calmVolBonus as EOD approaches so dying afternoon U-shape volatility is not mistaken for calm trend continuation
+  const calmVolBonus =
+    atrNorm < 0.92 ? clampValue((0.92 - atrNorm) * 2.2, 0, 0.48) * (1 - sessionCensoring) : 0;
 
   const volatilityPenalty = clampValue(
     baseChop * calmChopDiscount + atrExpansionPenalty + impactPenalty + thinLiquidityPenalty,
@@ -754,6 +782,7 @@ export function extractMetaFeatures(
         : 0,
       volatilityPenalty: mrVolPenalty,
       overlayAlignment,
+      sessionCensoring,
     };
   }
 
@@ -843,6 +872,7 @@ export function extractMetaFeatures(
           : 0,
       volatilityPenalty,
       overlayAlignment: ensOverlayAlignment,
+      sessionCensoring,
     };
   }
 
@@ -913,6 +943,7 @@ export function extractMetaFeatures(
       : 0,
     volatilityPenalty,
     overlayAlignment: momOverlayAlignment,
+    sessionCensoring,
   };
 }
 
@@ -928,6 +959,7 @@ export function evaluateMetaProbability(
     metaWeights.residualSpread * metaFeatures.residualSpread +
     metaWeights.volatilityPenalty * metaFeatures.volatilityPenalty +
     (metaWeights.overlayAlignment ?? 0) * (metaFeatures.overlayAlignment ?? 0) +
+    (metaWeights.sessionCensoringPenalty ?? -1.45) * (metaFeatures.sessionCensoring ?? 0) +
     metaWeights.bias;
   return sigmoid(logit);
 }
@@ -2265,8 +2297,10 @@ export function adaptMetaWeights(
         typeof s.obsRangeImpactZ === 'number' && s.obsRangeImpactZ > 0.5
           ? clampValue((s.obsRangeImpactZ - 0.5) * 0.35, 0, 0.45)
           : 0;
+      const sessionCensoring = s.sessionCensoring ?? 0;
       const calmChopDiscount = atrNorm < 0.9 && erBlendSnap >= 0.2 ? 0.42 : 1.0;
-      const calmVolBonus = atrNorm < 0.92 ? clampValue((0.92 - atrNorm) * 2.2, 0, 0.48) : 0;
+      const calmVolBonus =
+        atrNorm < 0.92 ? clampValue((0.92 - atrNorm) * 2.2, 0, 0.48) * (1 - sessionCensoring) : 0;
       const volatilityPenalty = clampValue(
         baseChop * calmChopDiscount + atrExpansionPenalty + impactPenalty + thinLiq,
         0,
@@ -2280,10 +2314,20 @@ export function adaptMetaWeights(
       const vwapDist = s.vwapDistPct ?? 0;
 
       if (strategyId === 'mean-reversion') {
-        const mrVolPenalty = clampValue(
+        const confirmedBounceSnap = clv >= 0.15;
+        const rangeVolChopSnap = clampValue(
           Math.max(0, atrNorm - 1.0) * (1 - erBlendSnap) * 1.5 +
-            Math.max(0, 0.22 - erBlendSnap) * 0.4 +
-            0.7 * atrExpansionPenalty +
+            Math.max(0, 0.22 - erBlendSnap) * 0.4,
+          0,
+          2.2
+        );
+        const mrVolPenalty = clampValue(
+          (atrNorm < 0.9
+            ? rangeVolChopSnap * 0.45
+            : confirmedBounceSnap
+              ? rangeVolChopSnap * 0.75
+              : rangeVolChopSnap) +
+            1.1 * atrExpansionPenalty +
             0.65 * impactPenalty +
             thinLiq,
           0,
@@ -2298,7 +2342,7 @@ export function adaptMetaWeights(
               calmVolBonus * 0.75;
         const vwapFairness =
           vwapDist < 0
-            ? clv >= 0
+            ? confirmedBounceSnap
               ? clampValue(-vwapDist / 2.2, 0, 0.65)
               : clampValue(vwapDist / 2.2, -0.75, 0)
             : clampValue(0.25 - vwapDist / 2.0, -0.6, 0.3);
@@ -2311,8 +2355,9 @@ export function adaptMetaWeights(
           vwapFairness,
           breadthAlignment: clampValue(s.breadthSupport ?? 0, -1, 1),
           residualSpread: clampValue(-(s.residualZScore20 ?? 0) / 2, -1.2, 1.2) * corrConfidence,
-          volatilityPenalty: clv >= 0.15 ? Math.max(0, mrVolPenalty * 0.7) : mrVolPenalty,
+          volatilityPenalty: mrVolPenalty,
           overlayAlignment: overlayAlignSnap,
+          sessionCensoring,
         };
       } else if (strategyId === 'regime-ensemble') {
         const inUptrendSnap = s.emaSpread > 0.1;
@@ -2341,6 +2386,7 @@ export function adaptMetaWeights(
           overlayAlignment:
             s.overlayAlignment ??
             computeOverlayAlignmentFromPrimitives(s, strategyId, inUptrendSnap),
+          sessionCensoring,
         };
       } else {
         const stretchPen =
@@ -2375,6 +2421,7 @@ export function adaptMetaWeights(
           overlayAlignment:
             s.overlayAlignment ??
             computeOverlayAlignmentFromPrimitives(s, strategyId, true),
+          sessionCensoring,
         };
       }
     }
@@ -2402,6 +2449,23 @@ export function adaptMetaWeights(
             (metaWeights.overlayAlignment ?? priorMeta.overlayAlignment ?? 0.32) * shrink +
               (priorMeta.overlayAlignment ?? 0.32) * prior +
               effLr * error * (metaFeatures.overlayAlignment ?? 0)
+          ),
+        }
+      : {};
+
+  const priorCensor = priorMeta.sessionCensoringPenalty ?? -1.45;
+  const nextCensorWeight =
+    typeof metaWeights.sessionCensoringPenalty === 'number' ||
+    typeof metaFeatures.sessionCensoring === 'number'
+      ? {
+          sessionCensoringPenalty: Number(
+            clampValue(
+              (metaWeights.sessionCensoringPenalty ?? priorCensor) * shrink +
+                priorCensor * prior +
+                effLr * error * (metaFeatures.sessionCensoring ?? 0),
+              -2.5,
+              0
+            ).toFixed(3)
           ),
         }
       : {};
@@ -2438,9 +2502,8 @@ export function adaptMetaWeights(
         effLr * error * metaFeatures.volatilityPenalty
     ),
     ...nextOverlayWeight,
-    bias: clamp(
-      metaWeights.bias * shrink + priorMeta.bias * prior + effLr * error * 0.4
-    ),
+    ...nextCensorWeight,
+    bias: clamp(metaWeights.bias * shrink + priorMeta.bias * prior + effLr * error),
   };
 }
 
@@ -2464,6 +2527,7 @@ export function fitRegularizedMetaWeights(
     return { ...priorWeights };
   }
   const priorOverlay = priorWeights.overlayAlignment ?? 0.32;
+  const priorCensor = priorWeights.sessionCensoringPenalty ?? -1.45;
   let w: Required<MetaLabelWeights> = {
     primaryConviction: priorWeights.primaryConviction,
     trendRegimeFit: priorWeights.trendRegimeFit,
@@ -2472,6 +2536,7 @@ export function fitRegularizedMetaWeights(
     residualSpread: priorWeights.residualSpread,
     volatilityPenalty: priorWeights.volatilityPenalty,
     overlayAlignment: priorOverlay,
+    sessionCensoringPenalty: priorCensor,
     bias: priorWeights.bias,
   };
 
@@ -2486,6 +2551,7 @@ export function fitRegularizedMetaWeights(
     let gResidual = 0;
     let gVol = 0;
     let gOverlay = 0;
+    let gCensor = 0;
     let gBias = 0;
 
     for (const sample of samples) {
@@ -2499,6 +2565,7 @@ export function fitRegularizedMetaWeights(
       gResidual += err * sample.features.residualSpread;
       gVol += err * sample.features.volatilityPenalty;
       gOverlay += err * (sample.features.overlayAlignment ?? 0);
+      gCensor += err * (sample.features.sessionCensoring ?? 0);
       gBias += err;
     }
 
@@ -2546,6 +2613,12 @@ export function fitRegularizedMetaWeights(
         -2.5,
         2.5
       ),
+      sessionCensoringPenalty: clampValue(
+        w.sessionCensoringPenalty +
+          lr * (gCensor * invTotal - ridgeLambda * (w.sessionCensoringPenalty - priorCensor)),
+        -2.5,
+        0
+      ),
       bias: clampValue(w.bias + lr * (gBias * invTotal - ridgeLambda * (w.bias - priorWeights.bias)), -2.5, 2.5),
     };
   }
@@ -2559,6 +2632,7 @@ export function fitRegularizedMetaWeights(
     residualSpread: round3(w.residualSpread),
     volatilityPenalty: round3(w.volatilityPenalty),
     overlayAlignment: round3(w.overlayAlignment),
+    sessionCensoringPenalty: round3(w.sessionCensoringPenalty),
     bias: round3(w.bias),
   };
 }

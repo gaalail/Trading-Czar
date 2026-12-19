@@ -407,6 +407,7 @@ export interface MetaLabelWeights {
   residualSpread: number;
   volatilityPenalty: number;
   overlayAlignment?: number;
+  sessionCensoringPenalty?: number;
   bias: number;
 }
 
@@ -835,6 +836,7 @@ export interface EntryFeatureSnapshot {
   obsRangeImpactZ?: number;
   primaryConfidence?: number;
   metaPassProb?: number;
+  sessionCensoring?: number;
   /** Read-only Czar Factor 2.0 telemetry captured on entry & vetoed shadow trades for future credit assignment. */
   czarFactor?: number;
   czarFactorRaw?: number;

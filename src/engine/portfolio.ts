@@ -696,7 +696,7 @@ export function executeOrder(
           ? extractModelFeatures(
               candles,
               entryBreadth,
-              confidence ?? undefined,
+              extraContext?.buyProb ?? confidence ?? undefined,
               extraContext?.metaPassProb,
               extraContext?.quantSignal
             )
@@ -1291,11 +1291,7 @@ function advanceAndRecordShadowTrades(
         openedDay,
         limits.enforceMarketHours
       );
-      if (
-        !sameDayBar ||
-        sameDayBar.timestamp === shadow.openedAtTimestamp ||
-        sameDayBar.timestamp === shadow.lastEvaluatedTimestamp
-      ) {
+      if (!sameDayBar || sameDayBar.timestamp === shadow.openedAtTimestamp) {
         // Never leak an overnight gap into intraday Meta/Perceptron weights
         continue;
       }
@@ -1498,11 +1494,7 @@ function advanceAndRecordCzarAttribution(
         limits.enforceMarketHours
       );
       let resolvedItem: CzarAttributionRecord;
-      if (
-        sameDayBar &&
-        sameDayBar.timestamp !== rec.openedAtTimestamp &&
-        sameDayBar.timestamp !== rec.lastEvaluatedTimestamp
-      ) {
+      if (sameDayBar && sameDayBar.timestamp !== rec.openedAtTimestamp) {
         const res = evaluateAttributionOnBar(rec, sameDayBar, config, limits, true);
         resolvedItem = res.resolvedRecord!;
       } else {
@@ -2739,7 +2731,13 @@ function simulateSingleSymbolWalkForward(params: {
           avgEntry = fillPx;
           highWaterPrice = bar.close;
           openedAtIndex = bar.index;
-          entryFeatures = extractModelFeatures(slice, breadth, decision.confidence, decision.metaPassProb);
+          entryFeatures = extractModelFeatures(
+            slice,
+            breadth,
+            decision.buyProb ?? decision.confidence,
+            decision.metaPassProb,
+            decision.quantSignal
+          );
         }
       }
     } else if (bar.isRegularHours && decision.action === 'SELL' && shares > 0) {
