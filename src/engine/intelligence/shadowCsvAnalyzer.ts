@@ -293,7 +293,8 @@ function toOptProb(raw: string | undefined): number | null {
 export function isWfoShadowCsvText(csvText: string): boolean {
   const firstLine = csvText.trim().split(/\r?\n/, 1)[0] ?? '';
   const cols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
-  const hasStrategy = cols.includes('strategy') || cols.includes('strategyid');
+  const hasStrategy =
+    cols.includes('strategy') || cols.includes('strategyid') || cols.includes('sleeve');
   return (
     cols.includes('blockedstage') &&
     hasStrategy &&
@@ -502,10 +503,10 @@ export function parseWfoShadowCsv(
   const idx = new Map<string, number>();
   headers.forEach((h, i) => idx.set(h, i));
 
-  const hasStrategy = idx.has('Strategy') || idx.has('StrategyId');
+  const hasStrategy = idx.has('Strategy') || idx.has('StrategyId') || idx.has('Sleeve');
   if (!hasStrategy) {
     throw new Error(
-      'Missing required Shadow column "Strategy" (or "StrategyId"). Expected a WFO Shadow, Unified Shadow, or Gate Attribution CSV.'
+      'Missing required Shadow column "Strategy" (or "StrategyId" / "Sleeve"). Expected a WFO Shadow, Unified Shadow, or Gate Attribution CSV.'
     );
   }
   const required = ['Symbol', 'OpenedAt', 'Status', 'FinalAction', 'BlockedStage'];
@@ -538,7 +539,7 @@ export function parseWfoShadowCsv(
     const cols = parseCsvLine(lines[i]);
     if (cols.length < 6) continue;
 
-    const strategy = getAny(cols, ['Strategy', 'StrategyId']);
+    const strategy = getAny(cols, ['Strategy', 'StrategyId', 'Sleeve']);
     const symbol = getAny(cols, ['Symbol']);
     const openedAt = getAny(cols, ['OpenedAt']);
     if (!strategy || !symbol || !openedAt) continue;
@@ -567,7 +568,8 @@ export function parseWfoShadowCsv(
 
     rows.push({
       rowNumber: i,
-      scope: getAny(cols, ['Scope']) || (idx.has('StrategyId') ? 'LIVE' : 'ALL'),
+      scope:
+        getAny(cols, ['Scope']) || (idx.has('StrategyId') || idx.has('Sleeve') ? 'LIVE' : 'ALL'),
       strategy,
       symbol,
       openedAt,
