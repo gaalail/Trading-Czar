@@ -129,6 +129,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
   const [rawRows, setRawRows] = useState<BacktestRow[]>([]);
   const workerRef = useRef<Worker | null>(null);
   const latestRequestIdRef = useRef(0);
+  const lastMatrixKeyRef = useRef('');
+  const diagnosticsPanelRef = useRef<HTMLDivElement>(null);
+  const pendingScrollToDiagnosticsRef = useRef(false);
 
   useEffect(() => {
     if (typeof Worker === 'undefined') return;
@@ -145,6 +148,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
           diagnostics: CzarWalkForwardDiagnostics | null;
         };
         rawRows: BacktestRow[];
+        skipMatrix?: boolean;
         error?: string;
       }>
     ) => {
@@ -153,12 +157,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         setDatasetError(event.data.error);
       } else {
         setPortfolioRun(event.data.portfolioRun);
-        setRawRows(event.data.rawRows);
+        if (!event.data.skipMatrix) {
+          setRawRows(event.data.rawRows);
+        }
       }
       setComputingWfo(false);
     };
 
-    worker.onerror = () => {
+    worker.onerror = (err) => {
+      setDatasetError(
+        err.message
+          ? `WFO diagnostics worker error: ${err.message}`
+          : 'WFO diagnostics worker encountered an error. Click Re-run WFO to retry.'
+      );
       setComputingWfo(false);
     };
 
@@ -170,7 +181,22 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
 
   useEffect(() => {
     setComputingWfo(true);
+    setDatasetError(null);
     const requestId = ++latestRequestIdRef.current;
+    const matrixKey = JSON.stringify({
+      initialCapital,
+      horizonBars,
+      inSamplePct,
+      feeBps,
+      runVersion,
+      universeSymbols,
+      customKeys: Object.keys(customDatasets).sort(),
+      customLengths: Object.values(customDatasets).map((d) => d?.fingerprint ?? ''),
+      strategyConfigs,
+      riskLimits,
+    });
+    const skipMatrix = matrixKey === lastMatrixKeyRef.current && rawRows.length > 0;
+    lastMatrixKeyRef.current = matrixKey;
 
     if (workerRef.current) {
       workerRef.current.postMessage({
@@ -185,6 +211,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
         universeSymbols,
         showDiagnostics,
         diagnosticScope,
+        skipMatrix,
       });
       return;
     }
@@ -192,20 +219,9 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (cancelled || requestId !== latestRequestIdRef.current) return;
-      const nextPortfolio = showDiagnostics
-        ? runPortfolioWalkForwardWithDiagnostics(
-            initialCapital,
-            horizonBars,
-            inSamplePct,
-            feeBps,
-            customDatasets,
-            strategyConfigs,
-            riskLimits,
-            universeSymbols,
-            diagnosticScope
-          )
-        : {
-            summaries: runPortfolioWalkForward(
+      try {
+        const nextPortfolio = showDiagnostics
+          ? runPortfolioWalkForwardWithDiagnostics(
               initialCapital,
               horizonBars,
               inSamplePct,
@@ -213,30 +229,54 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               customDatasets,
               strategyConfigs,
               riskLimits,
-              universeSymbols
-            ),
-            diagnostics: null,
-          };
-      if (cancelled || requestId !== latestRequestIdRef.current) return;
-      const nextRawRows = runWalkForwardMatrix(
-        initialCapital,
-        horizonBars,
-        inSamplePct,
-        feeBps,
-        customDatasets,
-        strategyConfigs,
-        riskLimits,
-        universeSymbols
-      );
-      if (cancelled || requestId !== latestRequestIdRef.current) return;
-      setPortfolioRun(nextPortfolio);
-      setRawRows(nextRawRows);
-      setComputingWfo(false);
+              universeSymbols,
+              diagnosticScope
+            )
+          : {
+              summaries: runPortfolioWalkForward(
+                initialCapital,
+                horizonBars,
+                inSamplePct,
+                feeBps,
+                customDatasets,
+                strategyConfigs,
+                riskLimits,
+                universeSymbols
+              ),
+              diagnostics: null,
+            };
+        if (cancelled || requestId !== latestRequestIdRef.current) return;
+        setPortfolioRun(nextPortfolio);
+        if (!skipMatrix) {
+          const nextRawRows = runWalkForwardMatrix(
+            initialCapital,
+            horizonBars,
+            inSamplePct,
+            feeBps,
+            customDatasets,
+            strategyConfigs,
+            riskLimits,
+            universeSymbols
+          );
+          if (cancelled || requestId !== latestRequestIdRef.current) return;
+          setRawRows(nextRawRows);
+        }
+      } catch (err) {
+        setDatasetError(
+          err instanceof Error ? err.message : 'Unable to compute Walk-Forward diagnostics.'
+        );
+      } finally {
+        if (!cancelled && requestId === latestRequestIdRef.current) {
+          setComputingWfo(false);
+        }
+      }
     }, 16);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
+    // rawRows.length intentionally omitted to avoid re-triggering on matrix write
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     initialCapital,
     horizonBars,
@@ -253,6 +293,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
 
   const portfolioSummaries = portfolioRun.summaries;
   const czarDiagnostics = portfolioRun.diagnostics;
+
+  useEffect(() => {
+    if (
+      pendingScrollToDiagnosticsRef.current &&
+      showDiagnostics &&
+      !computingWfo &&
+      czarDiagnostics &&
+      diagnosticsPanelRef.current
+    ) {
+      pendingScrollToDiagnosticsRef.current = false;
+      diagnosticsPanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [showDiagnostics, computingWfo, czarDiagnostics]);
 
   const rows = useMemo(() => {
     return [...rawRows].sort((a, b) => {
@@ -830,11 +883,37 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <Button
                 variant={showDiagnostics ? 'primary' : 'outline'}
                 size="xs"
-                onClick={() => setShowDiagnostics((v) => !v)}
+                onClick={() => {
+                  setShowDiagnostics((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      pendingScrollToDiagnosticsRef.current = true;
+                    }
+                    return next;
+                  });
+                }}
               >
                 <Activity className="w-3.5 h-3.5" />
-                {showDiagnostics ? 'Hide Czar Diagnostics' : 'Inspect Czar Diagnostics'}
+                {showDiagnostics
+                  ? computingWfo
+                    ? 'Computing Diagnostics…'
+                    : 'Hide Czar Diagnostics'
+                  : 'Inspect Czar Diagnostics'}
               </Button>
+              {showDiagnostics && !computingWfo && czarDiagnostics && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    diagnosticsPanelRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    })
+                  }
+                >
+                  Jump to Panel
+                </Button>
+              )}
               {onOpenShadowCsv && (
                 <Button
                   variant="outline"
@@ -961,6 +1040,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               </tbody>
             </table>
           </div>
+          {showDiagnostics && computingWfo && (
+            <div className="px-5 py-2.5 border-t border-slate-200/80 dark:border-slate-800/80 desk-surface-muted flex items-center gap-2 text-xs font-mono text-sky-600 dark:text-sky-400">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>
+                Computing Czar validation diagnostics ({diagnosticScope}) across{' '}
+                {universeSymbols.length} symbols × {horizonBars} bars… (the panel opens automatically below the matrix when ready)
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -1083,13 +1171,17 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       </Surface>
 
       {showDiagnostics && czarDiagnostics && (
+        <div ref={diagnosticsPanelRef} className="scroll-mt-4">
         <Surface>
           <SurfaceHeader>
             <div>
               <SurfaceTitle className="text-base">
-                Czar 2.1 Validation Diagnostics ({czarDiagnostics.scopeLabel})
+                Czar {czarDiagnostics.modelProvenance?.czarModel ?? '2.2-viscous-elastic'} Validation Diagnostics ({czarDiagnostics.scopeLabel})
               </SurfaceTitle>
               <SurfaceDescription className="font-mono tabular-nums">
+                {czarDiagnostics.modelProvenance
+                  ? `Build ${czarDiagnostics.modelProvenance.codeFingerprint} · ${czarDiagnostics.modelProvenance.czarFactorVersion} · Y/F ${czarDiagnostics.modelProvenance.yieldFractureVersion} · `
+                  : ''}
                 Shadow Candidates: {czarDiagnostics.attributionSummary.totalCandidates} total ·{' '}
                 {czarDiagnostics.attributionSummary.resolvedCandidates} resolved · Admitted{' '}
                 {czarDiagnostics.attributionSummary.admittedByCzarCount} (
@@ -1618,6 +1710,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
             )}
           </div>
         </Surface>
+        </div>
       )}
 
       {researchEligibility && (

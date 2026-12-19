@@ -26,6 +26,7 @@ export interface WfoWorkerRequest {
   universeSymbols: SymbolId[];
   showDiagnostics: boolean;
   diagnosticScope: 'OOS' | 'ALL';
+  skipMatrix?: boolean;
 }
 
 export interface WfoWorkerResponse {
@@ -35,6 +36,7 @@ export interface WfoWorkerResponse {
     diagnostics: CzarWalkForwardDiagnostics | null;
   };
   rawRows: BacktestRow[];
+  skipMatrix?: boolean;
   error?: string;
 }
 
@@ -51,6 +53,7 @@ self.onmessage = (event: MessageEvent<WfoWorkerRequest>) => {
     universeSymbols,
     showDiagnostics,
     diagnosticScope,
+    skipMatrix = false,
   } = event.data;
 
   try {
@@ -80,21 +83,24 @@ self.onmessage = (event: MessageEvent<WfoWorkerRequest>) => {
           diagnostics: null,
         };
 
-    const rawRows = runWalkForwardMatrix(
-      initialCapital,
-      horizonBars,
-      inSamplePct,
-      feeBps,
-      customDatasets,
-      strategyConfigs,
-      riskLimits,
-      universeSymbols
-    );
+    const rawRows = skipMatrix
+      ? []
+      : runWalkForwardMatrix(
+          initialCapital,
+          horizonBars,
+          inSamplePct,
+          feeBps,
+          customDatasets,
+          strategyConfigs,
+          riskLimits,
+          universeSymbols
+        );
 
     const response: WfoWorkerResponse = {
       requestId,
       portfolioRun,
       rawRows,
+      skipMatrix,
     };
     self.postMessage(response);
   } catch (err) {
