@@ -45,11 +45,13 @@ import {
 import {
   buildCzarBarsCsv,
   classifyCzarElasticState,
+  classifyCzarLiquidityRegime,
   classifyRegime,
   computeCzarFactor,
   computeCzarFactorRaw,
   computeCzarLegacy,
   computeCzarTailExcess,
+  computeCzarViscousElasticPhase,
   computeCzarVolumeMultiplier,
   computeCzarYieldIndex,
   computeIndependentRegimeScale,
@@ -90,6 +92,20 @@ import {
   computeSpectralOrderAdjustments,
   jacobiEigenSymmetric,
 } from '../src/engine/intelligence/spectral';
+import {
+  buildNormalizedShadowCsv,
+  buildShadowMarkdownBrief,
+  buildShadowProjectsOverview,
+  buildUnifiedShadowBundleJson,
+  computeCompetingRisksForensics,
+  computeMetaCalibrationSplit,
+  computeViscousElasticForensics,
+} from '../src/engine/intelligence/shadowBundle';
+import {
+  buildShadowDatasetFromAttributionRecords,
+  parseWfoShadowCsv as parseUnifiedShadowCsv,
+  analyzeWfoShadowDataset as analyzeUnifiedShadowDataset,
+} from '../src/engine/intelligence/shadowCsvAnalyzer';
 import { evaluateUniverseEligibility } from '../src/engine/intelligence/universe';
 import {
   applyInProgressMarkToCandles,
@@ -2120,16 +2136,21 @@ describe('Layer Separation & Research Integrity', () => {
   });
 
   it('Computes Czar Factor 2.1 Yield/Fracture index Y_t, distinguishes elastic stalls from breakouts, and respects active vs observational toggle', () => {
-    // 1. Parameter-free Yield Index matches Elastic Liquidity Absorption math (CAT fracture vs AAPL/MSFT elastic vs IWM turning)
+    // 1. Continuous viscous-elastic Yield Index (no clip dead-zone): CAT fracture >> MSFT/AAPL continuous elastic tension; IWM turning has Y=0 with negative snap-back power
     const catYield = computeCzarYieldIndex(-3.47, -0.31, 3);
     const msftYield = computeCzarYieldIndex(-1.05, -0.06, 3);
     const aaplYield = computeCzarYieldIndex(-0.46, -0.14, 3);
-    const iwmTurning = computeCzarYieldIndex(-1.13, 0.05, 3);
+    const iwmPhase = computeCzarViscousElasticPhase(-1.13, 0.05, 0);
+    const iwmTurning = iwmPhase.yieldIndex;
     expect(computeCzarTailExcess(-3.47, 3)).toBeGreaterThan(0.95);
     expect(catYield).toBeGreaterThan(0.3);
-    expect(msftYield).toBeLessThan(0.01);
-    expect(aaplYield).toBeLessThan(0.005);
+    expect(msftYield).toBeGreaterThan(0.01);
+    expect(msftYield).toBeLessThan(0.15);
+    expect(aaplYield).toBeGreaterThan(0.01);
+    expect(aaplYield).toBeLessThan(0.15);
+    expect(catYield).toBeGreaterThan(msftYield);
     expect(iwmTurning).toBe(0);
+    expect(iwmPhase.fracturePower).toBeLessThan(0);
 
     expect(classifyCzarElasticState(-1.93, -3.47, catYield)).toBe('dip-fracture');
     expect(classifyCzarElasticState(-1.15, -1.05, msftYield)).toBe('elastic-dip');
@@ -6725,5 +6746,294 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(csv.split('\n')[0]).toContain('CR_P_TP');
     expect(csv.split('\n')[0]).toContain('CR_Brier');
     expect(csv.split('\n').length).toBe(attrWithCr.length + 1);
+  });
+
+  it('Czar 2.1 viscous-elastic phase-space upgrade keeps CF2 intact, eliminates clip dead-zone, separates liquidity regimes, is strictly causal, and drives asymmetric sleeve behavior', () => {
+    // 1. CF2 formula itself is untouched
+    expect(computeCzarFactor(-1.5, 0.0, 1.0)).toBeCloseTo(3 * Math.tanh(-1.5 / 3), 2);
+    expect(computeCzarFactor(0.0, 1.2, 1.15)).toBe(0);
+
+    // 2. All four phase-space quadrants produce exact physical signs and non-negative elastic energy
+    const upExpand = computeCzarViscousElasticPhase(1.4, 0.09, 0.8); // q>0, qDot>0 => P>0
+    const upRoll = computeCzarViscousElasticPhase(1.4, -0.08, 0.0); // q>0, qDot<0 => P<0
+    const dnStretch = computeCzarViscousElasticPhase(-1.4, -0.09, -0.9); // q<0, qDot<0 => P>0
+    const dnCurl = computeCzarViscousElasticPhase(-1.4, 0.08, 0.7); // q<0, qDot>0 => P<0
+    for (const p of [upExpand, upRoll, dnStretch, dnCurl]) {
+      expect(p.elasticEnergy).toBeGreaterThan(0);
+    }
+    expect(upExpand.fracturePower).toBeGreaterThan(0);
+    expect(upRoll.fracturePower).toBeLessThan(0);
+    expect(upRoll.yieldIndex).toBe(0);
+    expect(dnStretch.fracturePower).toBeGreaterThan(0);
+    expect(dnCurl.fracturePower).toBeLessThan(0);
+    expect(dnCurl.yieldIndex).toBe(0);
+
+    // 3. Explicit separation of the three liquidity regimes (damping is NOT conflated with fragility)
+    const absorb = computeCzarViscousElasticPhase(0.55, 0.03, 1.2);
+    const vacuum = computeCzarViscousElasticPhase(-1.55, -0.1, -1.2);
+    const particip = computeCzarViscousElasticPhase(1.55, 0.1, 1.2);
+    expect(absorb.liquidityRegime).toBe('absorption');
+    expect(vacuum.liquidityRegime).toBe('fragile-vacuum');
+    expect(particip.liquidityRegime).toBe('participation');
+    expect(classifyCzarLiquidityRegime(0.0, 0.8)).toBe('neutral');
+    expect(absorb.liquidityFriction).toBeGreaterThan(vacuum.liquidityFriction);
+    expect(absorb.fragilityMult).toBeLessThan(1);
+    expect(vacuum.fragilityMult).toBeGreaterThan(1);
+
+    // 4. Strict zero-look-ahead causality across full series vs truncated prefix
+    const { rawCandles } = generateRawSeries('MSFT', 90, 9191);
+    const full = enrichMarketIntelligence(rawCandles);
+    for (const k of [25, 45, 70, 89]) {
+      const prefix = enrichMarketIntelligence(rawCandles.slice(0, k + 1));
+      expect(prefix[k].czarFactor).toBe(full[k].czarFactor);
+      expect(prefix[k].czarElasticEnergy).toBe(full[k].czarElasticEnergy);
+      expect(prefix[k].czarFracturePower).toBe(full[k].czarFracturePower);
+      expect(prefix[k].czarLiquidityFriction).toBe(full[k].czarLiquidityFriction);
+      expect(prefix[k].czarLiquidityRegime).toBe(full[k].czarLiquidityRegime);
+      expect(prefix[k].czarYield).toBe(full[k].czarYield);
+    }
+
+    // 5. CSV export includes viscous-elastic phase-space columns
+    const barsCsv = buildCzarBarsCsv('MSFT', full);
+    const barsHeader = barsCsv.split('\n')[0];
+    expect(barsHeader).toContain('CzarElasticEnergy');
+    expect(barsHeader).toContain('CzarFracturePower');
+    expect(barsHeader).toContain('CzarLiquidityFriction');
+    expect(barsHeader).toContain('CzarLiquidityRegime');
+
+    // 6. Asymmetric sleeve behavior: Mean-Reversion favors pre-tail elastic curl over stretch; Momentum penalizes rollover & vacuum breakouts
+    const tail = full[full.length - 1];
+    const curlBar: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-17 11:15',
+      czarFactor: -0.78,
+      czarPriceZ: -0.85,
+      czarTrendDelta: 0.08,
+      czarVolZ: 0.65,
+      czarYield: 0,
+      czarElasticEnergy: computeCzarViscousElasticPhase(-0.85, 0.08, 0.65).elasticEnergy,
+      czarFracturePower: computeCzarViscousElasticPhase(-0.85, 0.08, 0.65).fracturePower,
+      czarLiquidityFriction: computeCzarViscousElasticPhase(-0.85, 0.08, 0.65).liquidityFriction,
+      czarLiquidityRegime: 'absorption',
+    };
+    const stretchBar: Candle = {
+      ...curlBar,
+      czarTrendDelta: -0.14,
+      czarVolZ: -0.9,
+      czarYield: computeCzarViscousElasticPhase(-1.05, -0.14, -0.9).yieldIndex,
+      czarElasticEnergy: computeCzarViscousElasticPhase(-1.05, -0.14, -0.9).elasticEnergy,
+      czarFracturePower: computeCzarViscousElasticPhase(-1.05, -0.14, -0.9).fracturePower,
+      czarLiquidityFriction: computeCzarViscousElasticPhase(-1.05, -0.14, -0.9).liquidityFriction,
+      czarLiquidityRegime: 'fragile-vacuum',
+      czarPriceZ: -1.05,
+    };
+    const mrCurl = evaluateCzarAdvisory(curlBar, 'mean-reversion', 'BUY', 'active');
+    const mrStretch = evaluateCzarAdvisory(stretchBar, 'mean-reversion', 'BUY', 'active');
+    expect(mrCurl.shadowScoreDelta).toBeGreaterThan(0);
+    expect(mrStretch.shadowScoreDelta).toBeLessThan(0);
+
+    const rolloverPhase = computeCzarViscousElasticPhase(1.35, -0.07, 0.0);
+    const rolloverBar: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-17 11:30',
+      czarFactor: 1.28,
+      czarPriceZ: 1.35,
+      czarTrendDelta: -0.07,
+      czarVolZ: 0.0,
+      czarYield: rolloverPhase.yieldIndex,
+      czarElasticEnergy: rolloverPhase.elasticEnergy,
+      czarFracturePower: rolloverPhase.fracturePower,
+      czarLiquidityFriction: rolloverPhase.liquidityFriction,
+      czarLiquidityRegime: rolloverPhase.liquidityRegime,
+      czarElasticState: 'elastic-stall',
+    };
+    const momRoll = evaluateCzarAdvisory(rolloverBar, 'neural-perceptron', 'BUY', 'active');
+    const ensRoll = evaluateCzarAdvisory(rolloverBar, 'regime-ensemble', 'BUY', 'active', {
+      isTrendingEnsemble: true,
+    });
+    expect(momRoll.shadowScoreDelta).toBeLessThan(0);
+    expect(ensRoll.shadowScoreDelta).toBeLessThan(0);
+
+    const partPhase = computeCzarViscousElasticPhase(1.9, 0.1, 0.9);
+    const vacPhase = computeCzarViscousElasticPhase(1.9, 0.1, -0.9);
+    const partBreak: Candle = {
+      ...tail,
+      isRegularHours: true,
+      timestamp: '12-17 11:45',
+      atrPct20Norm: 0.92,
+      czarFactor: 1.4,
+      czarPriceZ: 1.9,
+      czarTrendDelta: 0.1,
+      czarVolZ: 0.9,
+      czarYield: partPhase.yieldIndex,
+      czarElasticEnergy: partPhase.elasticEnergy,
+      czarFracturePower: partPhase.fracturePower,
+      czarLiquidityFriction: partPhase.liquidityFriction,
+      czarLiquidityRegime: partPhase.liquidityRegime,
+      czarElasticState: 'upside-breakout',
+    };
+    const vacBreak: Candle = {
+      ...partBreak,
+      czarVolZ: -0.9,
+      czarYield: vacPhase.yieldIndex,
+      czarElasticEnergy: vacPhase.elasticEnergy,
+      czarFracturePower: vacPhase.fracturePower,
+      czarLiquidityFriction: vacPhase.liquidityFriction,
+      czarLiquidityRegime: vacPhase.liquidityRegime,
+    };
+    const momPart = evaluateCzarAdvisory(partBreak, 'neural-perceptron', 'BUY', 'active');
+    const momVac = evaluateCzarAdvisory(vacBreak, 'neural-perceptron', 'BUY', 'active');
+    expect(momPart.shadowScoreDelta).toBeGreaterThan(momVac.shadowScoreDelta);
+    expect(momPart.sizeScale).toBeGreaterThan(momVac.sizeScale);
+  });
+
+  it('Unified Shadow Projects & Forensics Hub supports live attribution records, Gate Attribution CSV aliases, viscous-elastic & competing-risks forensics, CSV round-trip, Markdown brief, and single JSON bundle export', () => {
+    // 1. Live Gate Attribution CSV alias parsing (with %-formatted probabilities)
+    const gateCsv = [
+      'StrategyId,Symbol,OpenedAt,OpenedIndex,Status,FinalAction,BlockedStage,CzarGateEffect,PreCzarBuyProb,PostCzarBuyProb,MetaPassProb,NetEvBps,CzarFactor,CzarYield_Y,CzarElasticEnergy,CzarFracturePower,CzarLiquidityFriction,CzarLiquidityRegime,CzarElasticState,CzarTrendDelta,CzarVolZ,CzarRegimeScale_R,Regime,AtrPct20Norm,BreadthSupport,Obs_RangeImpactZ,VirtualExitReason,BarsHeld,VirtualNetPnlPct,OutcomeLabel,CR_HorizonBars,CR_RemainingMinToFlatten,CR_TruncationMode,CR_P_TP,CR_P_SL,CR_P_Surv,CR_P_TruncPos,CR_P_Win,CR_P_Loss,CR_NetEvBps',
+      'neural-perceptron,AAPL,12-18 10:15,4,RESOLVED,BUY,NONE,pass-unchanged,61.0%,64.0%,68.5%,22.4,1.35,0.08,0.92,0.32,0.88,participation,upside-breakout,0.11,0.75,1.05,Trend Up,0.91,62.0%,-0.35,TP,3,0.95,1,12,330,VERTICAL,0.42,0.28,0.30,0.55,0.585,0.415,18.2',
+      'mean-reversion,MSFT,12-18 15:15,24,RESOLVED,HOLD,EV_GATE,pass-unchanged,58.0%,62.0%,54.0%,-4.5,-0.95,0.00,0.46,-0.14,1.42,absorption,elastic-dip,0.08,0.65,0.98,Mean Reverting,0.88,48.0%,0.12,EOD,2,-0.18,0,2,30,EOD,0.10,0.12,0.78,0.42,0.4276,0.5724,-2.5',
+    ].join('\n');
+    expect(isWfoShadowCsvText(gateCsv)).toBe(true);
+    const parsedGate = parseUnifiedShadowCsv(gateCsv, 'gate-attr.csv');
+    expect(parsedGate.totalRows).toBe(2);
+    expect(parsedGate.rows[0].strategy).toBe('neural-perceptron');
+    expect(parsedGate.rows[0].metaPassProb).toBeCloseTo(0.685, 3);
+    expect(parsedGate.rows[0].czarLiquidityRegime).toBe('participation');
+    expect(parsedGate.rows[0].crPWin).toBeCloseTo(0.585, 3);
+    expect(parsedGate.rows[1].crTruncationMode).toBe('EOD');
+    expect(parsedGate.rows[1].crBrier).toBeCloseTo((0.4276 - 0) ** 2, 3);
+
+    // 2. Round-trip normalized CSV export parses identically
+    const normalizedCsv = buildNormalizedShadowCsv(parsedGate.rows);
+    const reparsed = parseUnifiedShadowCsv(normalizedCsv, 'unified.csv');
+    expect(reparsed.totalRows).toBe(2);
+    expect(reparsed.rows[0].czarFracturePower).toBeCloseTo(0.32, 3);
+    expect(reparsed.rows[1].czarLiquidityRegime).toBe('absorption');
+
+    // 3. Direct in-memory adapter from live attribution records
+    const crStateInit = createInitialCompetingRisksState();
+    const sampleRec: Parameters<typeof buildShadowDatasetFromAttributionRecords>[0][number] = {
+      id: 'attr-1',
+      strategyId: 'neural-perceptron',
+      symbol: 'NVDA',
+      openedAtTimestamp: '12-18 11:00',
+      openedAtIndex: 10,
+      status: 'RESOLVED',
+      finalAction: 'BUY',
+      blockedStage: 'NONE',
+      admissionEffect: 'pass-unchanged',
+      preCzarBuyProb: 0.62,
+      postCzarBuyProb: 0.65,
+      buyProbDelta: 0.03,
+      preCzarGate: 0.58,
+      postCzarGate: 0.58,
+      gateShift: 0,
+      czarScoreDelta: 0.08,
+      czarSizeScale: 1.0,
+      metaPassProb: 0.66,
+      netEvBps: 19.5,
+      czarFactor: 1.32,
+      czarYield: 0.09,
+      czarElasticEnergy: 1.05,
+      czarFracturePower: 0.36,
+      czarLiquidityFriction: 0.85,
+      czarLiquidityRegime: 'participation',
+      czarElasticState: 'upside-breakout',
+      entryPrice: 120,
+      stopLossPct: 0.008,
+      takeProfitPct: 0.015,
+      maxHoldingBars: 12,
+      barsHeld: 4,
+      exitReason: 'TP',
+      virtualNetPnlPct: 1.24,
+      outcomeLabel: 1,
+      competingRisksShadow: {
+        horizonBars: 12,
+        remainingMinutesToFlatten: 285,
+        truncationMode: 'VERTICAL',
+        pTpBeforeSl: 0.44,
+        pSlBeforeTp: 0.24,
+        survivalProbH: 0.32,
+        pTruncPositive: 0.56,
+        pWin: 0.6192,
+        pLoss: 0.3808,
+        shadowNetEvBps: 21.4,
+        roundTripCostBps: 8,
+        features: [0, 0, 0, 0, 0],
+      },
+    };
+    const liveDataset = buildShadowDatasetFromAttributionRecords([sampleRec], 'Live Test Desk');
+    expect(liveDataset.resolvedRows).toBe(1);
+    expect(liveDataset.rows[0].crPWin).toBeCloseTo(0.6192, 4);
+    expect(liveDataset.rows[0].czarLiquidityRegime).toBe('participation');
+
+    // 4. Forensics calculators, Markdown Brief, and Single-File JSON Bundle
+    const analysis = analyzeUnifiedShadowDataset(parsedGate.rows);
+    expect(analysis.byLiquidityRegime.length).toBeGreaterThanOrEqual(2);
+    const crF = computeCompetingRisksForensics(parsedGate.rows);
+    expect(crF.totalWithCr).toBe(2);
+    expect(crF.resolvedWithCr).toBe(2);
+    expect(crF.byMode.find((m) => m.mode === 'EOD')?.resolvedCount).toBe(1);
+    const veF = computeViscousElasticForensics(parsedGate.rows);
+    expect(veF.rowsWithPhase).toBe(2);
+    expect(veF.newPowerDeadZeroPct).toBe(0);
+    const metaSplit = computeMetaCalibrationSplit(parsedGate.rows);
+    expect(metaSplit).toHaveLength(3);
+
+    const sleeveSnaps = [
+      {
+        strategyId: 'neural-perceptron' as const,
+        strategyName: 'Momentum Perceptron',
+        closedTrades: 5,
+        winRatePct: 60,
+        realizedNetPnl: 420.5,
+        profitFactor: 2.1,
+        attributionCount: 1,
+        resolvedAttributionCount: 1,
+        activeShadowEpisodes: 2,
+        shadowUpdates: 10,
+        shadowEvaluated: 8,
+        shadowFalseNegatives: 2,
+        shadowBrier: 0.21,
+        brierCusum: 0.14,
+        rollingBrierEma: 0.205,
+        cusumLocked: false,
+        cusumLockTrips: 0,
+        competingRisksState: crStateInit,
+        trades: [],
+        attributionLog: [sampleRec],
+        shadowTrades: [],
+      },
+    ];
+    const projects = buildShadowProjectsOverview(parsedGate.rows, analysis, sleeveSnaps);
+    expect(projects).toHaveLength(5);
+    expect(projects.map((p) => p.id)).toContain('competing-risks');
+    expect(projects.map((p) => p.id)).toContain('viscous-elastic');
+
+    const md = buildShadowMarkdownBrief({
+      sourceLabel: 'Test Suite',
+      dataset: parsedGate,
+      analysis,
+      sleeveSnapshots: sleeveSnaps,
+    });
+    expect(md).toContain('# Trading-Czar Shadow Forensics Brief');
+    expect(md).toContain('Competing-Risks Barrier Shadow');
+    expect(md).toContain('Viscous-Elastic Phase Space');
+
+    const bundleJson = buildUnifiedShadowBundleJson({
+      sourceLabel: 'Test Suite',
+      dataset: parsedGate,
+      analysis,
+      sleeveSnapshots: sleeveSnaps,
+    });
+    const parsedBundle = JSON.parse(bundleJson);
+    expect(parsedBundle.schemaVersion).toBe('trading-czar-shadow-bundle-v1');
+    expect(parsedBundle.projects).toHaveLength(5);
+    expect(parsedBundle.candidates).toHaveLength(2);
+    expect(parsedBundle.sleeves).toHaveLength(1);
+    expect(typeof parsedBundle.markdownBrief).toBe('string');
   });
 });

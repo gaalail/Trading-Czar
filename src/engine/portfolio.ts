@@ -14,7 +14,7 @@ import {
   computeCzarFactorRaw,
   computeCzarLegacy,
   computeCzarTailExcess,
-  computeCzarYieldIndex,
+  computeCzarViscousElasticPhase,
   enrichMarketIntelligence,
 } from './intelligence/indicators';
 import {
@@ -351,6 +351,10 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
   | 'czarRegimeScale'
   | 'czarTailExcess'
   | 'czarYield'
+  | 'czarElasticEnergy'
+  | 'czarFracturePower'
+  | 'czarLiquidityFriction'
+  | 'czarLiquidityRegime'
   | 'czarElasticState'
   | 'er5'
   | 'er20'
@@ -381,10 +385,25 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
     typeof latest.czarTailExcess === 'number' && Number.isFinite(latest.czarTailExcess)
       ? latest.czarTailExcess
       : computeCzarTailExcess(priceZ, 3);
+  const computedPhase = computeCzarViscousElasticPhase(priceZ, czarTrendDelta, volZ);
   const czarYield =
     typeof latest.czarYield === 'number' && Number.isFinite(latest.czarYield)
       ? latest.czarYield
-      : computeCzarYieldIndex(priceZ, czarTrendDelta, 3);
+      : computedPhase.yieldIndex;
+  const czarElasticEnergy =
+    typeof latest.czarElasticEnergy === 'number' && Number.isFinite(latest.czarElasticEnergy)
+      ? latest.czarElasticEnergy
+      : computedPhase.elasticEnergy;
+  const czarFracturePower =
+    typeof latest.czarFracturePower === 'number' && Number.isFinite(latest.czarFracturePower)
+      ? latest.czarFracturePower
+      : computedPhase.fracturePower;
+  const czarLiquidityFriction =
+    typeof latest.czarLiquidityFriction === 'number' &&
+    Number.isFinite(latest.czarLiquidityFriction)
+      ? latest.czarLiquidityFriction
+      : computedPhase.liquidityFriction;
+  const czarLiquidityRegime = latest.czarLiquidityRegime ?? computedPhase.liquidityRegime;
   const czarElasticState =
     latest.czarElasticState ?? classifyCzarElasticState(czarFactor, priceZ, czarYield);
 
@@ -417,6 +436,10 @@ function snapshotCzarFillTelemetry(latest: Candle): Pick<
     czarRegimeScale: regimeScale,
     czarTailExcess,
     czarYield,
+    czarElasticEnergy,
+    czarFracturePower,
+    czarLiquidityFriction,
+    czarLiquidityRegime,
     czarElasticState,
     er5: safeNum(latest.er5, 0.5, 4),
     er20: safeNum(latest.er20, 0.5, 4),
@@ -1608,6 +1631,10 @@ function advanceAndRecordCzarAttribution(
       kellyScale: item.decision.kellyScale,
       czarFactor: latestBar.czarFactor,
       czarYield: latestBar.czarYield,
+      czarElasticEnergy: latestBar.czarElasticEnergy,
+      czarFracturePower: latestBar.czarFracturePower,
+      czarLiquidityFriction: latestBar.czarLiquidityFriction,
+      czarLiquidityRegime: latestBar.czarLiquidityRegime,
       czarElasticState: latestBar.czarElasticState,
       czarVolZ: latestBar.czarVolZ,
       czarTrendDelta: latestBar.czarTrendDelta,

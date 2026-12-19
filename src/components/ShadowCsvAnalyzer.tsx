@@ -1,7 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, RotateCcw, Search, Upload } from 'lucide-react';
+import { Check, ClipboardCopy, Download, FileJson, FileText, RotateCcw, Search, Upload } from 'lucide-react';
+import { buildCompetingRisksShadowCsv } from '../engine/intelligence/competingRisks';
+import {
+  buildNormalizedShadowCsv,
+  buildShadowMarkdownBrief,
+  buildShadowProjectsOverview,
+  buildUnifiedShadowBundleJson,
+  computeCompetingRisksForensics,
+  computeMetaCalibrationSplit,
+  computeViscousElasticForensics,
+  type ShadowSleeveSnapshot,
+} from '../engine/intelligence/shadowBundle';
 import {
   analyzeWfoShadowDataset,
+  buildShadowDatasetFromAttributionRecords,
   DEFAULT_SHADOW_REPLAY_FILTERS,
   parseWfoShadowCsv,
   replayShadowFilters,
@@ -19,7 +31,8 @@ export const ATTACHED_SHADOW_CSV_URL =
   '/assets/aistudio/trading-czar-wfo-shadow-all_d0e06e57.csv';
 export const ATTACHED_SHADOW_CSV_NAME = 'trading-czar-wfo-shadow-all.csv';
 
-type AnalyzerSubTab = 'funnel' | 'features' | 'replay' | 'explorer';
+type AnalyzerSubTab = 'projects' | 'funnel' | 'features' | 'replay' | 'explorer';
+type DataSourceMode = 'live' | 'upload' | 'sample';
 type ExplorerSortKey =
   | 'rowNumber'
   | 'virtualNetPnlPct'
@@ -27,11 +40,15 @@ type ExplorerSortKey =
   | 'metaPassProb'
   | 'netEvBps'
   | 'obsRangeImpactZ'
+  | 'czarFracturePower'
+  | 'crPWin'
   | 'barsHeld';
 
 interface ShadowCsvAnalyzerProps {
   externalDataset?: WfoShadowDataset | null;
   onDatasetLoaded?: (dataset: WfoShadowDataset) => void;
+  liveSleeves?: ReadonlyArray<ShadowSleeveSnapshot>;
+  feedMode?: 'simulated' | 'alpaca';
 }
 
 function fmtSigned(val: number | null, digits = 3, suffix = '%'): string {
@@ -143,11 +160,37 @@ function SliceTable({
 export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
   externalDataset,
   onDatasetLoaded,
+  liveSleeves,
+  feedMode = 'simulated',
 }) => {
-  const [dataset, setDataset] = useState<WfoShadowDataset | null>(externalDataset ?? null);
+  const liveAttributionRecords = useMemo(
+    () => (liveSleeves ? liveSleeves.flatMap((s) => s.attributionLog) : []),
+    [liveSleeves]
+  );
+  const liveDataset = useMemo(
+    () =>
+      liveAttributionRecords.length > 0
+        ? buildShadowDatasetFromAttributionRecords(
+            liveAttributionRecords,
+            feedMode === 'alpaca' ? 'Live Alpaca Desk (In-Memory)' : 'Simulated Desk (In-Memory)'
+          )
+        : null,
+    [liveAttributionRecords, feedMode]
+  );
+
+  const [sourceMode, setSourceMode] = useState<DataSourceMode>(() => {
+    if (externalDataset) return 'upload';
+    if (liveDataset) return 'live';
+    return 'sample';
+  });
+  const [uploadedDataset, setUploadedDataset] = useState<WfoShadowDataset | null>(
+    externalDataset ?? null
+  );
+  const [sampleDataset, setSampleDataset] = useState<WfoShadowDataset | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<AnalyzerSubTab>('funnel');
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const [subTab, setSubTab] = useState<AnalyzerSubTab>('projects');
   const [replayStageSleeve, setReplayStageSleeve] = useState<string>('ALL');
   const [replayFilters, setReplayFilters] = useState<ShadowReplayFilters>(
     DEFAULT_SHADOW_REPLAY_FILTERS
@@ -166,37 +209,65 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   useEffect(() => {
     if (externalDataset) {
-      setDataset(externalDataset);
+      setUploadedDataset(externalDataset);
+      setSourceMode('upload');
       setError(null);
     }
   }, [externalDataset]);
 
-  const loadBundledCsv = async () => {
+  const loadBundledCsv = async (switchToSample = true) => {
     setLoading(true);
     setError(null);
     try {
       const resp = await fetch(ATTACHED_SHADOW_CSV_URL);
       if (!resp.ok) {
-        throw new Error(`Unable to fetch attached Shadow CSV (${resp.status}).`);
+        throw new Error(`Unable to fetch sample Shadow CSV (${resp.status}).`);
       }
       const text = await resp.text();
-      const parsed = parseWfoShadowCsv(text, ATTACHED_SHADOW_CSV_NAME);
-      setDataset(parsed);
-      onDatasetLoaded?.(parsed);
+      const parsed = parseWfoShadowCsv(text, `${ATTACHED_SHADOW_CSV_NAME} (Sample)`);
+      setSampleDataset(parsed);
+      if (switchToSample) setSourceMode('sample');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load Shadow CSV.');
+      setError(err instanceof Error ? err.message : 'Unable to load sample Shadow CSV.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!dataset && !externalDataset) {
-      void loadBundledCsv();
+    if (sourceMode === 'sample' && !sampleDataset && !externalDataset && !liveDataset) {
+      void loadBundledCsv(true);
     }
-    // Auto-load attached Shadow CSV on initial mount
+    // Load bundled sample only when neither live records nor an uploaded CSV are active
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const dataset: WfoShadowDataset | null =
+    sourceMode === 'live'
+      ? liveDataset
+      : sourceMode === 'upload'
+        ? uploadedDataset
+        : sampleDataset;
+
+  const sourceLabel =
+    sourceMode === 'live'
+      ? feedMode === 'alpaca'
+        ? 'Live Alpaca Desk (In-Memory)'
+        : 'Simulated Desk (In-Memory)'
+      : sourceMode === 'upload'
+        ? uploadedDataset?.fileName ?? 'Uploaded CSV'
+        : `${ATTACHED_SHADOW_CSV_NAME} (Historical Sample)`;
+
+  const handleSelectSource = (mode: DataSourceMode) => {
+    setSourceMode(mode);
+    setError(null);
+    setExplorerPage(0);
+    if (mode === 'sample' && !sampleDataset) {
+      void loadBundledCsv(true);
+    } else if (mode === 'upload' && !uploadedDataset) {
+      fileInputRef.current?.click();
+    }
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -206,7 +277,8 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     try {
       const text = await file.text();
       const parsed = parseWfoShadowCsv(text, file.name);
-      setDataset(parsed);
+      setUploadedDataset(parsed);
+      setSourceMode('upload');
       setExplorerPage(0);
       onDatasetLoaded?.(parsed);
     } catch (err) {
@@ -219,6 +291,29 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   const analysis = useMemo(
     () => (dataset ? analyzeWfoShadowDataset(dataset.rows) : null),
+    [dataset]
+  );
+
+  const shadowProjects = useMemo(
+    () =>
+      dataset && analysis
+        ? buildShadowProjectsOverview(dataset.rows, analysis, liveSleeves)
+        : [],
+    [dataset, analysis, liveSleeves]
+  );
+
+  const crForensics = useMemo(
+    () => (dataset ? computeCompetingRisksForensics(dataset.rows) : null),
+    [dataset]
+  );
+
+  const veForensics = useMemo(
+    () => (dataset ? computeViscousElasticForensics(dataset.rows) : null),
+    [dataset]
+  );
+
+  const metaSplit = useMemo(
+    () => (dataset ? computeMetaCalibrationSplit(dataset.rows) : []),
     [dataset]
   );
 
@@ -245,7 +340,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
       if (explorerOutcome === 'WIN' && r.outcomeLabel !== 1) return false;
       if (explorerOutcome === 'LOSS' && r.outcomeLabel !== 0) return false;
       if (q) {
-        const hay = `${r.symbol} ${r.strategy} ${r.blockedStage} ${r.regime} ${r.czarElasticState} ${r.exitReason} ${r.openedAt}`.toLowerCase();
+        const hay = `${r.symbol} ${r.strategy} ${r.blockedStage} ${r.regime} ${r.czarElasticState} ${r.czarLiquidityRegime} ${r.crTruncationMode} ${r.exitReason} ${r.openedAt}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -280,84 +375,140 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   const handleExportFilteredRows = () => {
     if (filteredExplorerRows.length === 0) return;
-    const header = [
-      'Strategy',
-      'Symbol',
-      'OpenedAt',
-      'Status',
-      'FinalAction',
-      'BlockedStage',
-      'AdmissionEffect',
-      'PreCzarProb',
-      'PostCzarProb',
-      'MetaPassProb',
-      'NetEvBps',
-      'Regime',
-      'BreadthSupport',
-      'ObsRangeImpactZ',
-      'RLE_Z',
-      'LAA',
-      'CIS',
-      'VTP',
-      'ExitReason',
-      'BarsHeld',
-      'VirtualNetPnlPct',
-      'OutcomeLabel',
-    ];
-    const lines = filteredExplorerRows.map((r) =>
-      [
-        r.strategy,
-        r.symbol,
-        r.openedAt,
-        r.status,
-        r.finalAction,
-        r.blockedStage,
-        r.admissionEffect,
-        r.preCzarProb ?? '',
-        r.postCzarProb ?? '',
-        r.metaPassProb ?? '',
-        r.netEvBps ?? '',
-        r.regime,
-        r.breadthSupport ?? '',
-        r.obsRangeImpactZ ?? '',
-        r.rleZ ?? '',
-        r.laa ?? '',
-        r.cis ?? '',
-        r.vtp ?? '',
-        r.exitReason,
-        r.barsHeld ?? '',
-        r.virtualNetPnlPct ?? '',
-        r.outcomeLabel ?? '',
-      ].join(',')
-    );
     downloadTextFile(
       `shadow-filtered-${filteredExplorerRows.length}.csv`,
-      [header.join(','), ...lines].join('\n'),
+      buildNormalizedShadowCsv(filteredExplorerRows),
       'text/csv;charset=utf-8;'
     );
   };
 
+  const exportStamp = () => new Date().toISOString().slice(0, 10);
+
+  const handleCopyBrief = async () => {
+    if (!dataset || !analysis) return;
+    const md = buildShadowMarkdownBrief({
+      sourceLabel,
+      dataset,
+      analysis,
+      sleeveSnapshots: liveSleeves,
+    });
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedBrief(true);
+      window.setTimeout(() => setCopiedBrief(false), 2000);
+    } catch {
+      downloadTextFile(`trading-czar-shadow-brief-${exportStamp()}.md`, md, 'text/markdown;charset=utf-8;');
+    }
+  };
+
+  const handleExportBriefMd = () => {
+    if (!dataset || !analysis) return;
+    const md = buildShadowMarkdownBrief({
+      sourceLabel,
+      dataset,
+      analysis,
+      sleeveSnapshots: liveSleeves,
+    });
+    downloadTextFile(`trading-czar-shadow-brief-${exportStamp()}.md`, md, 'text/markdown;charset=utf-8;');
+  };
+
+  const handleExportBundleJson = () => {
+    if (!dataset || !analysis) return;
+    const json = buildUnifiedShadowBundleJson({
+      sourceLabel,
+      dataset,
+      analysis,
+      sleeveSnapshots: liveSleeves,
+    });
+    downloadTextFile(
+      `trading-czar-shadow-bundle-${sourceMode}-${exportStamp()}.json`,
+      json,
+      'application/json;charset=utf-8;'
+    );
+  };
+
+  const handleExportUnifiedCsv = () => {
+    if (!dataset) return;
+    downloadTextFile(
+      `trading-czar-shadow-unified-${sourceMode}-${exportStamp()}.csv`,
+      buildNormalizedShadowCsv(dataset.rows),
+      'text/csv;charset=utf-8;'
+    );
+  };
+
+  const handleExportCompetingRisksCsv = () => {
+    const crRecords = liveAttributionRecords.filter((rec) => Boolean(rec.competingRisksShadow));
+    if (crRecords.length === 0) return;
+    downloadTextFile(
+      `trading-czar-competing-risks-shadow-${exportStamp()}.csv`,
+      buildCompetingRisksShadowCsv(crRecords),
+      'text/csv;charset=utf-8;'
+    );
+  };
+
+  const liveCrCount = liveAttributionRecords.filter((rec) => Boolean(rec.competingRisksShadow)).length;
+
   return (
     <div className="space-y-6">
       <Surface>
-        <SurfaceHeader>
-          <div>
-            <SurfaceTitle className="text-base">
-              WFO Shadow &amp; Live Attribution CSV Forensics
-            </SurfaceTitle>
-            <SurfaceDescription className="font-mono tabular-nums">
-              {dataset
-                ? `${dataset.fileName} · ${dataset.totalRows.toLocaleString()} candidates · ${dataset.resolvedRows.toLocaleString()} resolved · ${dataset.symbols.length} symbols · ${dataset.dateRangeLabel}`
-                : 'Load an exported trading-czar-wfo-shadow-*.csv or trading-czar-gate-attribution.csv log to audit sleeve-conditioned gate attribution and decision-stage replay'}
-            </SurfaceDescription>
+        <SurfaceHeader className="flex-col items-stretch gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <SurfaceTitle className="text-base">
+                Shadow Projects &amp; Forensics Hub
+              </SurfaceTitle>
+              <SurfaceDescription className="font-mono tabular-nums">
+                {dataset
+                  ? `${sourceLabel} · ${dataset.totalRows.toLocaleString()} candidates · ${dataset.resolvedRows.toLocaleString()} resolved · ${dataset.symbols.length} symbols · ${dataset.dateRangeLabel}`
+                  : 'Inspect live in-memory shadow projects directly or upload any WFO Shadow / Gate Attribution CSV.'}
+              </SurfaceDescription>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl<DataSourceMode>
+                ariaLabel="Shadow data source"
+                value={sourceMode}
+                onChange={handleSelectSource}
+                options={[
+                  {
+                    value: 'live',
+                    label: liveDataset ? `Live Desk (${liveDataset.totalRows})` : 'Live Desk',
+                  },
+                  {
+                    value: 'upload',
+                    label: uploadedDataset ? `CSV (${uploadedDataset.totalRows})` : 'Upload CSV',
+                  },
+                  { value: 'sample', label: 'Sample CSV' },
+                ]}
+              />
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="Upload WFO Shadow or Gate Attribution CSV file"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loading}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Upload CSV
+              </Button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
             <SegmentedControl<AnalyzerSubTab>
               ariaLabel="Shadow forensics section"
               value={subTab}
               onChange={setSubTab}
               options={[
+                { value: 'projects', label: 'Shadow Projects' },
                 { value: 'funnel', label: 'Gate Funnel' },
                 { value: 'features', label: 'Features & Session' },
                 { value: 'replay', label: 'Counterfactual Replay' },
@@ -365,33 +516,58 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
               ]}
             />
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,text/csv"
-              aria-label="Upload WFO Shadow CSV file"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={loading}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Upload Shadow CSV
-            </Button>
-
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => void loadBundledCsv()}
-              disabled={loading}
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Loading...' : 'Load Attached CSV'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="primary"
+                size="xs"
+                onClick={() => void handleCopyBrief()}
+                disabled={!dataset || !analysis}
+              >
+                {copiedBrief ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <ClipboardCopy className="w-3.5 h-3.5" />
+                )}
+                {copiedBrief ? 'Copied Brief' : 'Copy AI Brief'}
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={handleExportBundleJson}
+                disabled={!dataset || !analysis}
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                Bundle (.json)
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={handleExportUnifiedCsv}
+                disabled={!dataset}
+              >
+                <Download className="w-3.5 h-3.5" />
+                Unified CSV
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={handleExportBriefMd}
+                disabled={!dataset || !analysis}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Brief (.md)
+              </Button>
+              {liveCrCount > 0 && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={handleExportCompetingRisksCsv}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CR CSV ({liveCrCount})
+                </Button>
+              )}
+            </div>
           </div>
         </SurfaceHeader>
 
@@ -406,28 +582,32 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
         {loading && !analysis && (
           <div className="p-8 text-center text-xs font-mono text-slate-500 dark:text-slate-400">
-            Parsing WFO shadow diagnostic log...
+            Parsing shadow diagnostic dataset...
           </div>
         )}
 
         {!loading && !analysis && !error && (
           <div className="p-10 text-center space-y-3">
             <p className="text-sm text-slate-700 dark:text-slate-300">
-              No WFO Shadow CSV loaded yet.
+              {sourceMode === 'live'
+                ? 'No live shadow candidates recorded yet in this session.'
+                : 'No shadow dataset loaded yet.'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
-              Load the attached <span className="font-mono">{ATTACHED_SHADOW_CSV_NAME}</span> dataset or upload any CSV exported from the Walk-Forward Lab.
+              Step or run the desk to populate Live Desk shadow projects automatically, upload any <span className="font-mono">trading-czar-wfo-shadow-*.csv</span> or <span className="font-mono">trading-czar-gate-attribution.csv</span>, or inspect the historical sample.
             </p>
             <div className="flex items-center justify-center gap-2 pt-1">
-              <Button variant="primary" size="sm" onClick={() => void loadBundledCsv()}>
-                Load Attached CSV
+              <Button variant="primary" size="sm" onClick={() => void loadBundledCsv(true)}>
+                <RotateCcw className="w-3.5 h-3.5" />
+                Load Sample CSV
               </Button>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => fileInputRef.current?.click()}
               >
-                Upload Shadow CSV
+                <Upload className="w-3.5 h-3.5" />
+                Upload CSV
               </Button>
             </div>
           </div>
@@ -527,6 +707,378 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                 </div>
               </div>
             </div>
+
+            {subTab === 'projects' && crForensics && veForensics && (
+              <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                {/* 1. All 5 Shadow Projects Matrix */}
+                <div>
+                  <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      1. Shadow Projects Inventory &amp; Readiness
+                    </h3>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      Click Copy AI Brief for chat-ready markdown, or Bundle (.json) for all projects in one file
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <th scope="col" className="py-2 px-4">Project</th>
+                          <th scope="col" className="py-2 px-4">Mode</th>
+                          <th scope="col" className="py-2 px-4">Status</th>
+                          <th scope="col" className="py-2 px-4 text-right">Samples (Res)</th>
+                          <th scope="col" className="py-2 px-4 text-right">Primary Metric</th>
+                          <th scope="col" className="py-2 px-4">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                        {shadowProjects.map((p) => (
+                          <tr
+                            key={p.id}
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="py-2 px-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                              {p.name}
+                            </td>
+                            <td className="py-2 px-4 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {p.mode}
+                            </td>
+                            <td
+                              className={`py-2 px-4 font-mono text-[11px] font-semibold whitespace-nowrap ${
+                                p.status === 'Active'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : p.status === 'Locked'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : p.status === 'Warming'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {p.status}
+                            </td>
+                            <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {p.sampleCount.toLocaleString()} ({p.resolvedCount.toLocaleString()})
+                            </td>
+                            <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                              <span className="text-slate-500 dark:text-slate-400 mr-1.5">
+                                {p.primaryMetricLabel}:
+                              </span>
+                              <span className="font-semibold">{p.primaryMetricValue}</span>
+                            </td>
+                            <td className="py-2 px-4 text-slate-600 dark:text-slate-400">
+                              <div className="font-mono text-[11px]">{p.secondaryMetric}</div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {p.readinessNote}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 2. Competing Risks + Meta EOD/Non-EOD Control */}
+                <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        2. Competing-Risks Barrier Shadow
+                      </h3>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {crForensics.totalWithCr} tagged · {crForensics.resolvedWithCr} resolved
+                      </span>
+                    </div>
+                    {crForensics.totalWithCr === 0 ? (
+                      <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                        No competing-risks shadow records in this dataset yet. New live or WFO candidate bars populate it passively with zero live interference.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Mode</th>
+                              <th scope="col" className="py-2 px-3 text-right">N (Res)</th>
+                              <th scope="col" className="py-2 px-3 text-right">Pred P(Win)</th>
+                              <th scope="col" className="py-2 px-3 text-right">Actual WR</th>
+                              <th scope="col" className="py-2 px-3 text-right">Brier</th>
+                              <th scope="col" className="py-2 px-3 text-right">Avg EV</th>
+                              <th scope="col" className="py-2 px-3 text-right">TP/SL/TR</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                            {crForensics.byMode.map((m) => (
+                              <tr key={m.mode}>
+                                <td className="py-1.5 px-4 font-semibold text-slate-800 dark:text-slate-200">
+                                  {m.mode}
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {m.totalCount} ({m.resolvedCount})
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {m.meanPWin !== null ? `${(m.meanPWin * 100).toFixed(1)}%` : '—'}
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">
+                                  {fmtPct(m.actualWinRatePct)}
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                  {m.brierScore !== null ? m.brierScore.toFixed(4) : '—'}
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                                  {m.meanCrEvBps !== null ? `${m.meanCrEvBps.toFixed(1)}bp` : '—'}
+                                </td>
+                                <td className="py-1.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                                  {m.tpCount}/{m.slCount}/{m.truncCount}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        3. MetaPassProb Calibration (EOD vs Non-EOD)
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Q4 − Q1 WR Spread
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Slice</th>
+                            <th scope="col" className="py-2 px-3 text-right">N</th>
+                            <th scope="col" className="py-2 px-3 text-right">Q1 WR</th>
+                            <th scope="col" className="py-2 px-3 text-right">Q4 WR</th>
+                            <th scope="col" className="py-2 px-3 text-right">Spread</th>
+                            <th scope="col" className="py-2 px-4 text-right">Direction</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {metaSplit.map((m) => (
+                            <tr key={m.group}>
+                              <td className="py-1.5 px-4 font-semibold text-slate-800 dark:text-slate-200">
+                                {m.group}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {m.sampleCount}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {fmtPct(m.bottomQuartileWrPct)}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {fmtPct(m.topQuartileWrPct)}
+                              </td>
+                              <td
+                                className={`py-1.5 px-3 text-right font-semibold ${
+                                  (m.spreadWrPct ?? 0) > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : (m.spreadWrPct ?? 0) < 0
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {fmtSigned(m.spreadWrPct, 1, ' pts')}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right font-semibold ${
+                                  m.direction === 'Aligned'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : m.direction === 'Inverted'
+                                      ? 'text-rose-600 dark:text-rose-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {m.direction}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Czar 2.1 Viscous-Elastic Phase Space */}
+                <div>
+                  <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      4. Czar 2.1 Viscous-Elastic Phase-Space Telemetry
+                    </h3>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {veForensics.rowsWithPhase > 0
+                        ? `Dead-zero P_t: ${fmtPct(veForensics.newPowerDeadZeroPct)} (legacy Y=0: ${fmtPct(veForensics.oldYieldZeroPct)}) · Mean E=${veForensics.meanElasticEnergy?.toFixed(2) ?? '—'}`
+                        : `Phase columns pending new bars · Legacy Y=0 rate: ${fmtPct(veForensics.oldYieldZeroPct)}`}
+                    </span>
+                  </div>
+                  {veForensics.rowsWithPhase === 0 ? (
+                    <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                      This dataset predates the viscous-elastic phase-space columns (<span className="font-mono">CzarElasticEnergy</span>, <span className="font-mono">CzarFracturePower</span>, <span className="font-mono">CzarLiquidityRegime</span>). New live and WFO runs populate all four regimes automatically.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Liquidity Regime</th>
+                              <th scope="col" className="py-2 px-3 text-right">N</th>
+                              <th scope="col" className="py-2 px-3 text-right">WR</th>
+                              <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                            {veForensics.byLiquidityRegime.map((r) => (
+                              <tr key={r.key}>
+                                <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                                  {r.label}
+                                </td>
+                                <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {r.count}
+                                </td>
+                                <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                  {fmtPct(r.winRatePct)}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-4 text-right font-mono font-semibold tabular-nums ${
+                                    (r.avgNetPnlPct ?? 0) >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {fmtSigned(r.avgNetPnlPct, 3, '%')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <th scope="col" className="py-2 px-4">Phase-Space Quadrant</th>
+                              <th scope="col" className="py-2 px-3 text-right">N</th>
+                              <th scope="col" className="py-2 px-3 text-right">WR</th>
+                              <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                            {veForensics.byPowerQuadrant.map((q) => (
+                              <tr key={q.key}>
+                                <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                                  {q.label}
+                                </td>
+                                <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                  {q.count}
+                                </td>
+                                <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                  {fmtPct(q.winRatePct)}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-4 text-right font-mono font-semibold tabular-nums ${
+                                    (q.avgNetPnlPct ?? 0) >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {fmtSigned(q.avgNetPnlPct, 3, '%')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Live Sleeve Drift & Shadow Health */}
+                {liveSleeves && liveSleeves.length > 0 && (
+                  <div>
+                    <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        5. Live Sleeve Drift &amp; Meta-Shadow Health
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Drift trips at CUSUM ≥ 0.45 · releases at CUSUM ≤ 0.18 AND EMA Brier &lt; 0.23
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <th scope="col" className="py-2 px-4">Sleeve</th>
+                            <th scope="col" className="py-2 px-3 text-right">Closed</th>
+                            <th scope="col" className="py-2 px-3 text-right">Net PnL</th>
+                            <th scope="col" className="py-2 px-3 text-right">PF</th>
+                            <th scope="col" className="py-2 px-3 text-right">Shadow FN</th>
+                            <th scope="col" className="py-2 px-3 text-right">Shadow Brier</th>
+                            <th scope="col" className="py-2 px-3 text-right">CUSUM</th>
+                            <th scope="col" className="py-2 px-3 text-right">EMA Brier</th>
+                            <th scope="col" className="py-2 px-4 text-right">Drift Lock</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                          {liveSleeves.map((s) => (
+                            <tr key={s.strategyId}>
+                              <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                                {s.strategyName}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.closedTrades}
+                              </td>
+                              <td
+                                className={`py-1.5 px-3 text-right font-semibold ${
+                                  s.realizedNetPnl >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {s.realizedNetPnl >= 0 ? '+' : ''}${s.realizedNetPnl.toFixed(2)}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.profitFactor !== null ? s.profitFactor.toFixed(2) : '—'}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.shadowEvaluated > 0
+                                  ? `${s.shadowFalseNegatives}/${s.shadowEvaluated} (${((s.shadowFalseNegatives / s.shadowEvaluated) * 100).toFixed(0)}%)`
+                                  : '0/0'}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.shadowBrier !== null ? s.shadowBrier.toFixed(3) : '—'}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.brierCusum.toFixed(3)}
+                              </td>
+                              <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                                {s.rollingBrierEma.toFixed(3)}
+                              </td>
+                              <td
+                                className={`py-1.5 px-4 text-right font-semibold ${
+                                  s.cusumLocked
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {s.cusumLocked ? 'LOCKED' : 'OPEN'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {subTab === 'funnel' && (
               <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
@@ -652,13 +1204,20 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                   />
                 </div>
 
-                {/* Elastic State, Exit Reason, Bars Held */}
+                {/* Elastic State, Liquidity Regime, Exit Reason, Bars Held */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
-                  <SliceTable
-                    title="6. Czar Elastic State Attribution"
-                    rows={analysis.byElasticState}
-                    firstColumnLabel="CzarElasticState"
-                  />
+                  <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                    <SliceTable
+                      title="6. Czar Elastic State Attribution"
+                      rows={analysis.byElasticState}
+                      firstColumnLabel="CzarElasticState"
+                    />
+                    <SliceTable
+                      title="6b. Viscous-Elastic Liquidity Regime"
+                      rows={analysis.byLiquidityRegime}
+                      firstColumnLabel="CzarLiquidityRegime"
+                    />
+                  </div>
                   <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
                     <SliceTable
                       title="7. Exit Reason Distribution"
@@ -1480,6 +2039,8 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                       <option value="virtualNetPnlPct:desc">Highest Net %</option>
                       <option value="virtualNetPnlPct:asc">Lowest Net %</option>
                       <option value="metaPassProb:desc">Highest MetaProb</option>
+                      <option value="czarFracturePower:desc">Highest Fracture Power P</option>
+                      <option value="crPWin:desc">Highest CR P(Win)</option>
                       <option value="obsRangeImpactZ:desc">Highest RangeImpactZ</option>
                       <option value="netEvBps:desc">Highest NetEvBps</option>
                       <option value="barsHeld:desc">Longest BarsHeld</option>
@@ -1531,7 +2092,13 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                           NetEV
                         </th>
                         <th scope="col" className="py-2 px-3 text-right">
-                          ImpactZ
+                          P_t
+                        </th>
+                        <th scope="col" className="py-2 px-3">
+                          LiqRegime
+                        </th>
+                        <th scope="col" className="py-2 px-3 text-right">
+                          CR P(Win)
                         </th>
                         <th scope="col" className="py-2 px-3 text-right">
                           RLE_Z
@@ -1551,7 +2118,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                       {pageRows.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={13}
+                            colSpan={15}
                             className="py-8 text-center font-sans text-slate-500 dark:text-slate-400"
                           >
                             No shadow rows match the active filters.
@@ -1594,7 +2161,15 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                               {r.netEvBps !== null ? r.netEvBps.toFixed(1) : '—'}
                             </td>
                             <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
-                              {r.obsRangeImpactZ !== null ? r.obsRangeImpactZ.toFixed(2) : '—'}
+                              {r.czarFracturePower !== null
+                                ? `${r.czarFracturePower >= 0 ? '+' : ''}${r.czarFracturePower.toFixed(2)}`
+                                : '—'}
+                            </td>
+                            <td className="py-1.5 px-3 font-sans text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                              {r.czarLiquidityRegime || '—'}
+                            </td>
+                            <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                              {r.crPWin !== null ? `${(r.crPWin * 100).toFixed(1)}%` : '—'}
                             </td>
                             <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
                               {r.rleZ !== null ? r.rleZ.toFixed(2) : '—'}

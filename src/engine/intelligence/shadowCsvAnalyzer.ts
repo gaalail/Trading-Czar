@@ -1,3 +1,5 @@
+import type { CzarAttributionRecord } from '../types';
+
 export interface WfoShadowRow {
   rowNumber: number;
   scope: string;
@@ -19,6 +21,10 @@ export interface WfoShadowRow {
   netEvBps: number | null;
   czarFactor: number | null;
   czarYield: number | null;
+  czarElasticEnergy: number | null;
+  czarFracturePower: number | null;
+  czarLiquidityFriction: number | null;
+  czarLiquidityRegime: string;
   czarElasticState: string;
   czarTrendDelta: number | null;
   czarVolZ: number | null;
@@ -43,6 +49,17 @@ export interface WfoShadowRow {
   quantScoreDelta: number | null;
   quantSizeScale: number | null;
   quantAdmissionEffect: string;
+  crHorizonBars: number | null;
+  crRemainingMin: number | null;
+  crTruncationMode: string;
+  crPTp: number | null;
+  crPSl: number | null;
+  crPSurv: number | null;
+  crPTruncPos: number | null;
+  crPWin: number | null;
+  crPLoss: number | null;
+  crNetEvBps: number | null;
+  crBrier: number | null;
   exitReason: string;
   barsHeld: number | null;
   virtualNetPnlPct: number | null;
@@ -206,6 +223,7 @@ export interface WfoShadowAnalysis {
   decisionStageReplayByStrategy: ShadowSleeveStageReplay[];
   byRegime: ShadowSliceStats[];
   byElasticState: ShadowSliceStats[];
+  byLiquidityRegime: ShadowSliceStats[];
   byExitReason: ShadowSliceStats[];
   byBarsHeldBucket: ShadowSliceStats[];
   byClockSlot: ShadowSliceStats[];
@@ -254,21 +272,218 @@ function parseCsvLine(line: string): string[] {
 
 function toOptNumber(raw: string | undefined): number | null {
   if (raw === undefined) return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/%$/, '');
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : null;
 }
 
+/** Parses probabilities formatted as either decimals ("0.642") or percentages ("64.2%"). */
+function toOptProb(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isPct = trimmed.endsWith('%');
+  const n = Number(trimmed.replace(/%$/, ''));
+  if (!Number.isFinite(n)) return null;
+  if (isPct || n > 1.5) return Number((n / 100).toFixed(4));
+  return n;
+}
+
 export function isWfoShadowCsvText(csvText: string): boolean {
   const firstLine = csvText.trim().split(/\r?\n/, 1)[0] ?? '';
   const cols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
+  const hasStrategy = cols.includes('strategy') || cols.includes('strategyid');
   return (
     cols.includes('blockedstage') &&
-    cols.includes('strategy') &&
+    hasStrategy &&
     cols.includes('symbol') &&
     cols.includes('virtualnetpnlpct')
   );
+}
+
+/**
+ * Converts live in-memory `CzarAttributionRecord[]` across all sleeves directly into a
+ * normalized `WfoShadowDataset` without downloading or re-uploading CSVs.
+ */
+export function buildShadowDatasetFromAttributionRecords(
+  records: ReadonlyArray<CzarAttributionRecord>,
+  fileName = 'Live Desk (In-Memory)'
+): WfoShadowDataset {
+  const rows: WfoShadowRow[] = [];
+  const strategiesSet = new Set<string>();
+  const symbolsSet = new Set<string>();
+  const regimesSet = new Set<string>();
+  const blockedStagesSet = new Set<string>();
+
+  records.forEach((rec, i) => {
+    const openedAt = rec.openedAtTimestamp || '';
+    const [openedDateRaw, openedTimeRaw] = openedAt.split(' ');
+    const openedDate = openedDateRaw || openedAt || 'Unknown';
+    const openedTime = openedTimeRaw || '00:00';
+    const regime = rec.regime || 'Unknown';
+    const blockedStage = rec.blockedStage || 'NONE';
+    const cr = rec.competingRisksShadow;
+    const outcome =
+      typeof rec.outcomeLabel === 'number' && Number.isFinite(rec.outcomeLabel)
+        ? rec.outcomeLabel
+        : null;
+    const crBrier =
+      cr && rec.status === 'RESOLVED' && (outcome === 0 || outcome === 1)
+        ? Number(((cr.pWin - outcome) ** 2).toFixed(4))
+        : null;
+
+    strategiesSet.add(rec.strategyId);
+    symbolsSet.add(rec.symbol);
+    regimesSet.add(regime);
+    blockedStagesSet.add(blockedStage);
+
+    rows.push({
+      rowNumber: i + 1,
+      scope: 'LIVE',
+      strategy: rec.strategyId,
+      symbol: rec.symbol,
+      openedAt,
+      openedDate,
+      openedTime,
+      openedIndex: rec.openedAtIndex ?? i,
+      status: rec.status,
+      finalAction: rec.finalAction,
+      blockedStage,
+      admissionEffect: rec.admissionEffect || 'pass-unchanged',
+      preCzarProb: Number.isFinite(rec.preCzarBuyProb) ? rec.preCzarBuyProb : null,
+      postCzarProb: Number.isFinite(rec.postCzarBuyProb) ? rec.postCzarBuyProb : null,
+      czarScoreDelta: Number.isFinite(rec.czarScoreDelta) ? rec.czarScoreDelta : null,
+      czarSizeScale: Number.isFinite(rec.czarSizeScale) ? rec.czarSizeScale : null,
+      metaPassProb:
+        typeof rec.metaPassProb === 'number' && Number.isFinite(rec.metaPassProb)
+          ? rec.metaPassProb
+          : null,
+      netEvBps:
+        typeof rec.netEvBps === 'number' && Number.isFinite(rec.netEvBps) ? rec.netEvBps : null,
+      czarFactor:
+        typeof rec.czarFactor === 'number' && Number.isFinite(rec.czarFactor)
+          ? rec.czarFactor
+          : null,
+      czarYield:
+        typeof rec.czarYield === 'number' && Number.isFinite(rec.czarYield) ? rec.czarYield : null,
+      czarElasticEnergy:
+        typeof rec.czarElasticEnergy === 'number' && Number.isFinite(rec.czarElasticEnergy)
+          ? rec.czarElasticEnergy
+          : null,
+      czarFracturePower:
+        typeof rec.czarFracturePower === 'number' && Number.isFinite(rec.czarFracturePower)
+          ? rec.czarFracturePower
+          : null,
+      czarLiquidityFriction:
+        typeof rec.czarLiquidityFriction === 'number' && Number.isFinite(rec.czarLiquidityFriction)
+          ? rec.czarLiquidityFriction
+          : null,
+      czarLiquidityRegime: rec.czarLiquidityRegime || 'neutral',
+      czarElasticState: rec.czarElasticState || 'neutral',
+      czarTrendDelta:
+        typeof rec.czarTrendDelta === 'number' && Number.isFinite(rec.czarTrendDelta)
+          ? rec.czarTrendDelta
+          : null,
+      czarVolZ:
+        typeof rec.czarVolZ === 'number' && Number.isFinite(rec.czarVolZ) ? rec.czarVolZ : null,
+      czarRegimeScale:
+        typeof rec.czarRegimeScale === 'number' && Number.isFinite(rec.czarRegimeScale)
+          ? rec.czarRegimeScale
+          : null,
+      regime,
+      atrNorm:
+        typeof rec.atrPct20Norm === 'number' && Number.isFinite(rec.atrPct20Norm)
+          ? rec.atrPct20Norm
+          : null,
+      breadthSupport:
+        typeof rec.breadthSupport === 'number' && Number.isFinite(rec.breadthSupport)
+          ? rec.breadthSupport
+          : null,
+      volumeSource: rec.volumeSource || 'sim',
+      obsRangeImpactZ:
+        typeof rec.obsRangeImpactZ === 'number' && Number.isFinite(rec.obsRangeImpactZ)
+          ? rec.obsRangeImpactZ
+          : null,
+      obsSectorBench: rec.obsSectorBench || '',
+      obsSectorRes4Bps:
+        typeof rec.obsSectorRes4Bps === 'number' && Number.isFinite(rec.obsSectorRes4Bps)
+          ? rec.obsSectorRes4Bps
+          : null,
+      rle: typeof rec.rleRaw === 'number' && Number.isFinite(rec.rleRaw) ? rec.rleRaw : null,
+      rleZ: typeof rec.rleZ === 'number' && Number.isFinite(rec.rleZ) ? rec.rleZ : null,
+      rleRankPct:
+        typeof rec.rleRankPct === 'number' && Number.isFinite(rec.rleRankPct)
+          ? rec.rleRankPct
+          : null,
+      rlePersistence:
+        typeof rec.rlePersistence === 'number' && Number.isFinite(rec.rlePersistence)
+          ? rec.rlePersistence
+          : null,
+      rleInfoRatio:
+        typeof rec.rleInfoRatio === 'number' && Number.isFinite(rec.rleInfoRatio)
+          ? rec.rleInfoRatio
+          : null,
+      laa: typeof rec.laaScore === 'number' && Number.isFinite(rec.laaScore) ? rec.laaScore : null,
+      cis: typeof rec.cisScore === 'number' && Number.isFinite(rec.cisScore) ? rec.cisScore : null,
+      vtp: typeof rec.vtpScore === 'number' && Number.isFinite(rec.vtpScore) ? rec.vtpScore : null,
+      preQuantProb:
+        typeof rec.preQuantBuyProb === 'number' && Number.isFinite(rec.preQuantBuyProb)
+          ? rec.preQuantBuyProb
+          : null,
+      postQuantProb:
+        typeof rec.postQuantBuyProb === 'number' && Number.isFinite(rec.postQuantBuyProb)
+          ? rec.postQuantBuyProb
+          : null,
+      quantScoreDelta:
+        typeof rec.quantScoreDelta === 'number' && Number.isFinite(rec.quantScoreDelta)
+          ? rec.quantScoreDelta
+          : null,
+      quantSizeScale:
+        typeof rec.quantSizeScale === 'number' && Number.isFinite(rec.quantSizeScale)
+          ? rec.quantSizeScale
+          : null,
+      quantAdmissionEffect: rec.quantAdmissionEffect || 'none',
+      crHorizonBars: cr ? cr.horizonBars : null,
+      crRemainingMin: cr ? cr.remainingMinutesToFlatten : null,
+      crTruncationMode: cr ? cr.truncationMode : '',
+      crPTp: cr ? cr.pTpBeforeSl : null,
+      crPSl: cr ? cr.pSlBeforeTp : null,
+      crPSurv: cr ? cr.survivalProbH : null,
+      crPTruncPos: cr ? cr.pTruncPositive : null,
+      crPWin: cr ? cr.pWin : null,
+      crPLoss: cr ? cr.pLoss : null,
+      crNetEvBps: cr ? cr.shadowNetEvBps : null,
+      crBrier,
+      exitReason: rec.exitReason || 'OPEN',
+      barsHeld: Number.isFinite(rec.barsHeld) ? rec.barsHeld : null,
+      virtualNetPnlPct:
+        typeof rec.virtualNetPnlPct === 'number' && Number.isFinite(rec.virtualNetPnlPct)
+          ? rec.virtualNetPnlPct
+          : null,
+      outcomeLabel: outcome,
+    });
+  });
+
+  const resolvedRows = rows.filter(
+    (r) => r.status === 'RESOLVED' && r.virtualNetPnlPct !== null
+  ).length;
+  const dates = Array.from(new Set(rows.map((r) => r.openedDate))).sort();
+  const dateRangeLabel =
+    dates.length > 1 ? `${dates[0]} to ${dates[dates.length - 1]}` : (dates[0] ?? 'No records yet');
+
+  return {
+    fileName,
+    totalRows: rows.length,
+    resolvedRows,
+    openRows: rows.length - resolvedRows,
+    strategies: Array.from(strategiesSet).sort(),
+    symbols: Array.from(symbolsSet).sort(),
+    regimes: Array.from(regimesSet).sort(),
+    blockedStages: Array.from(blockedStagesSet),
+    dateRangeLabel,
+    rows,
+  };
 }
 
 export function parseWfoShadowCsv(
@@ -280,25 +495,37 @@ export function parseWfoShadowCsv(
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
   if (lines.length < 2) {
-    throw new Error('WFO Shadow CSV is empty or missing data rows.');
+    throw new Error('Shadow CSV is empty or missing data rows.');
   }
 
   const headers = parseCsvLine(lines[0]).map((h) => h.trim());
   const idx = new Map<string, number>();
   headers.forEach((h, i) => idx.set(h, i));
 
-  const required = ['Strategy', 'Symbol', 'OpenedAt', 'Status', 'FinalAction', 'BlockedStage'];
+  const hasStrategy = idx.has('Strategy') || idx.has('StrategyId');
+  if (!hasStrategy) {
+    throw new Error(
+      'Missing required Shadow column "Strategy" (or "StrategyId"). Expected a WFO Shadow, Unified Shadow, or Gate Attribution CSV.'
+    );
+  }
+  const required = ['Symbol', 'OpenedAt', 'Status', 'FinalAction', 'BlockedStage'];
   for (const col of required) {
     if (!idx.has(col)) {
       throw new Error(
-        `Missing required WFO Shadow column "${col}". Expected an exported trading-czar-wfo-shadow-*.csv file.`
+        `Missing required Shadow column "${col}". Expected a WFO Shadow, Unified Shadow, or Gate Attribution CSV.`
       );
     }
   }
 
-  const get = (cols: string[], name: string): string => {
-    const pos = idx.get(name);
-    return pos !== undefined && cols[pos] !== undefined ? cols[pos].trim() : '';
+  const getAny = (cols: string[], names: ReadonlyArray<string>): string => {
+    for (const name of names) {
+      const pos = idx.get(name);
+      if (pos !== undefined && cols[pos] !== undefined) {
+        const val = cols[pos].trim();
+        if (val !== '') return val;
+      }
+    }
+    return '';
   };
 
   const rows: WfoShadowRow[] = [];
@@ -311,76 +538,102 @@ export function parseWfoShadowCsv(
     const cols = parseCsvLine(lines[i]);
     if (cols.length < 6) continue;
 
-    const strategy = get(cols, 'Strategy');
-    const symbol = get(cols, 'Symbol');
-    const openedAt = get(cols, 'OpenedAt');
+    const strategy = getAny(cols, ['Strategy', 'StrategyId']);
+    const symbol = getAny(cols, ['Symbol']);
+    const openedAt = getAny(cols, ['OpenedAt']);
     if (!strategy || !symbol || !openedAt) continue;
 
     const [openedDateRaw, openedTimeRaw] = openedAt.split(' ');
     const openedDate = openedDateRaw || openedAt;
     const openedTime = openedTimeRaw || '00:00';
-    const regime = get(cols, 'Regime') || 'Unknown';
-    const blockedStage = get(cols, 'BlockedStage') || 'NONE';
+    const regime = getAny(cols, ['Regime']) || 'Unknown';
+    const blockedStage = getAny(cols, ['BlockedStage']) || 'NONE';
 
     strategiesSet.add(strategy);
     symbolsSet.add(symbol);
     regimesSet.add(regime);
     blockedStagesSet.add(blockedStage);
 
+    const status = getAny(cols, ['Status']) || 'RESOLVED';
+    const outcomeLabel = toOptNumber(getAny(cols, ['OutcomeLabel']));
+    const crPWin = toOptProb(getAny(cols, ['CR_P_Win']));
+    const explicitCrBrier = toOptNumber(getAny(cols, ['CR_Brier']));
+    const crBrier =
+      explicitCrBrier !== null
+        ? explicitCrBrier
+        : crPWin !== null && status === 'RESOLVED' && (outcomeLabel === 0 || outcomeLabel === 1)
+          ? Number(((crPWin - outcomeLabel) ** 2).toFixed(4))
+          : null;
+
     rows.push({
       rowNumber: i,
-      scope: get(cols, 'Scope') || 'ALL',
+      scope: getAny(cols, ['Scope']) || (idx.has('StrategyId') ? 'LIVE' : 'ALL'),
       strategy,
       symbol,
       openedAt,
       openedDate,
       openedTime,
-      openedIndex: toOptNumber(get(cols, 'OpenedIndex')) ?? i,
-      status: get(cols, 'Status') || 'RESOLVED',
-      finalAction: get(cols, 'FinalAction') || 'HOLD',
+      openedIndex: toOptNumber(getAny(cols, ['OpenedIndex'])) ?? i,
+      status,
+      finalAction: getAny(cols, ['FinalAction']) || 'HOLD',
       blockedStage,
-      admissionEffect: get(cols, 'AdmissionEffect') || 'pass-unchanged',
-      preCzarProb: toOptNumber(get(cols, 'PreCzarProb')),
-      postCzarProb: toOptNumber(get(cols, 'PostCzarProb')),
-      czarScoreDelta: toOptNumber(get(cols, 'CzarScoreDelta')),
-      czarSizeScale: toOptNumber(get(cols, 'CzarSizeScale')),
-      metaPassProb: toOptNumber(get(cols, 'MetaPassProb')),
-      netEvBps: toOptNumber(get(cols, 'NetEvBps')),
-      czarFactor: toOptNumber(get(cols, 'CzarFactor')),
-      czarYield: toOptNumber(get(cols, 'CzarYield')),
-      czarElasticState: get(cols, 'CzarElasticState') || 'neutral',
-      czarTrendDelta: toOptNumber(get(cols, 'CzarTrendDelta')),
-      czarVolZ: toOptNumber(get(cols, 'CzarVolZ')),
-      czarRegimeScale: toOptNumber(get(cols, 'CzarRegimeScale')),
+      admissionEffect: getAny(cols, ['AdmissionEffect', 'CzarGateEffect']) || 'pass-unchanged',
+      preCzarProb: toOptProb(getAny(cols, ['PreCzarProb', 'PreCzarBuyProb'])),
+      postCzarProb: toOptProb(getAny(cols, ['PostCzarProb', 'PostCzarBuyProb'])),
+      czarScoreDelta: toOptNumber(getAny(cols, ['CzarScoreDelta'])),
+      czarSizeScale: toOptNumber(getAny(cols, ['CzarSizeScale'])),
+      metaPassProb: toOptProb(getAny(cols, ['MetaPassProb'])),
+      netEvBps: toOptNumber(getAny(cols, ['NetEvBps'])),
+      czarFactor: toOptNumber(getAny(cols, ['CzarFactor'])),
+      czarYield: toOptNumber(getAny(cols, ['CzarYield', 'CzarYield_Y'])),
+      czarElasticEnergy: toOptNumber(getAny(cols, ['CzarElasticEnergy'])),
+      czarFracturePower: toOptNumber(getAny(cols, ['CzarFracturePower'])),
+      czarLiquidityFriction: toOptNumber(getAny(cols, ['CzarLiquidityFriction'])),
+      czarLiquidityRegime: getAny(cols, ['CzarLiquidityRegime']) || 'neutral',
+      czarElasticState: getAny(cols, ['CzarElasticState']) || 'neutral',
+      czarTrendDelta: toOptNumber(getAny(cols, ['CzarTrendDelta'])),
+      czarVolZ: toOptNumber(getAny(cols, ['CzarVolZ'])),
+      czarRegimeScale: toOptNumber(getAny(cols, ['CzarRegimeScale', 'CzarRegimeScale_R'])),
       regime,
-      atrNorm: toOptNumber(get(cols, 'AtrNorm')),
-      breadthSupport: toOptNumber(get(cols, 'BreadthSupport')),
-      volumeSource: get(cols, 'VolumeSource') || 'sim',
-      obsRangeImpactZ: toOptNumber(get(cols, 'ObsRangeImpactZ')),
-      obsSectorBench: get(cols, 'ObsSectorBench'),
-      obsSectorRes4Bps: toOptNumber(get(cols, 'ObsSectorRes4Bps')),
-      rle: toOptNumber(get(cols, 'RLE')),
-      rleZ: toOptNumber(get(cols, 'RLE_Z')),
-      rleRankPct: toOptNumber(get(cols, 'RLE_RankPct')),
-      rlePersistence: toOptNumber(get(cols, 'RLE_Persistence')),
-      rleInfoRatio: toOptNumber(get(cols, 'RLE_InfoRatio')),
-      laa: toOptNumber(get(cols, 'LAA')),
-      cis: toOptNumber(get(cols, 'CIS')),
-      vtp: toOptNumber(get(cols, 'VTP')),
-      preQuantProb: toOptNumber(get(cols, 'PreQuantProb')),
-      postQuantProb: toOptNumber(get(cols, 'PostQuantProb')),
-      quantScoreDelta: toOptNumber(get(cols, 'QuantScoreDelta')),
-      quantSizeScale: toOptNumber(get(cols, 'QuantSizeScale')),
-      quantAdmissionEffect: get(cols, 'QuantAdmissionEffect') || 'none',
-      exitReason: get(cols, 'ExitReason') || 'OPEN',
-      barsHeld: toOptNumber(get(cols, 'BarsHeld')),
-      virtualNetPnlPct: toOptNumber(get(cols, 'VirtualNetPnlPct')),
-      outcomeLabel: toOptNumber(get(cols, 'OutcomeLabel')),
+      atrNorm: toOptNumber(getAny(cols, ['AtrNorm', 'AtrPct20Norm'])),
+      breadthSupport: toOptProb(getAny(cols, ['BreadthSupport'])),
+      volumeSource: getAny(cols, ['VolumeSource']) || 'sim',
+      obsRangeImpactZ: toOptNumber(getAny(cols, ['ObsRangeImpactZ', 'Obs_RangeImpactZ'])),
+      obsSectorBench: getAny(cols, ['ObsSectorBench', 'Obs_SectorBench']),
+      obsSectorRes4Bps: toOptNumber(getAny(cols, ['ObsSectorRes4Bps', 'Obs_SectorRes4_bps'])),
+      rle: toOptNumber(getAny(cols, ['RLE'])),
+      rleZ: toOptNumber(getAny(cols, ['RLE_Z'])),
+      rleRankPct: toOptNumber(getAny(cols, ['RLE_RankPct'])),
+      rlePersistence: toOptNumber(getAny(cols, ['RLE_Persistence'])),
+      rleInfoRatio: toOptNumber(getAny(cols, ['RLE_InfoRatio'])),
+      laa: toOptNumber(getAny(cols, ['LAA'])),
+      cis: toOptNumber(getAny(cols, ['CIS'])),
+      vtp: toOptNumber(getAny(cols, ['VTP'])),
+      preQuantProb: toOptProb(getAny(cols, ['PreQuantProb', 'PreQuantBuyProb'])),
+      postQuantProb: toOptProb(getAny(cols, ['PostQuantProb', 'PostQuantBuyProb'])),
+      quantScoreDelta: toOptNumber(getAny(cols, ['QuantScoreDelta'])),
+      quantSizeScale: toOptNumber(getAny(cols, ['QuantSizeScale'])),
+      quantAdmissionEffect: getAny(cols, ['QuantAdmissionEffect']) || 'none',
+      crHorizonBars: toOptNumber(getAny(cols, ['CR_HorizonBars'])),
+      crRemainingMin: toOptNumber(getAny(cols, ['CR_RemainingMin', 'CR_RemainingMinToFlatten'])),
+      crTruncationMode: getAny(cols, ['CR_TruncationMode']),
+      crPTp: toOptProb(getAny(cols, ['CR_P_TP'])),
+      crPSl: toOptProb(getAny(cols, ['CR_P_SL'])),
+      crPSurv: toOptProb(getAny(cols, ['CR_P_Surv'])),
+      crPTruncPos: toOptProb(getAny(cols, ['CR_P_TruncPos'])),
+      crPWin,
+      crPLoss: toOptProb(getAny(cols, ['CR_P_Loss'])),
+      crNetEvBps: toOptNumber(getAny(cols, ['CR_NetEvBps'])),
+      crBrier,
+      exitReason: getAny(cols, ['ExitReason', 'VirtualExitReason']) || 'OPEN',
+      barsHeld: toOptNumber(getAny(cols, ['BarsHeld'])),
+      virtualNetPnlPct: toOptNumber(getAny(cols, ['VirtualNetPnlPct'])),
+      outcomeLabel,
     });
   }
 
   if (rows.length === 0) {
-    throw new Error('No valid candidate rows found in WFO Shadow CSV.');
+    throw new Error('No valid candidate rows found in Shadow CSV.');
   }
 
   const resolvedRows = rows.filter(
@@ -647,9 +900,14 @@ const FEATURE_SPECS: Array<{ field: keyof WfoShadowRow; label: string }> = [
   { field: 'cis', label: 'CIS (Cross-Sectional Impulse)' },
   { field: 'vtp', label: 'VTP (Volatility Tension Pressure)' },
   { field: 'czarFactor', label: 'CzarFactor (CF2 Strain)' },
-  { field: 'czarYield', label: 'CzarYield (Fracture Index Y)' },
+  { field: 'czarYield', label: 'CzarYield (Continuous Y)' },
+  { field: 'czarElasticEnergy', label: 'CzarElasticEnergy (Phase Energy E)' },
+  { field: 'czarFracturePower', label: 'CzarFracturePower (Signed Power P)' },
+  { field: 'czarLiquidityFriction', label: 'CzarLiquidityFriction (Ratio R)' },
   { field: 'czarTrendDelta', label: 'CzarTrendDelta (dT Curl)' },
   { field: 'czarVolZ', label: 'CzarVolZ (Clock Volume Z)' },
+  { field: 'crPWin', label: 'CR_P_Win (Competing Risks Prob)' },
+  { field: 'crNetEvBps', label: 'CR_NetEvBps (Competing Risks EV)' },
   { field: 'atrNorm', label: 'AtrNorm (Relative Volatility)' },
 ];
 
@@ -701,6 +959,17 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
   const byStrategy = groupByField(rows, (r) => r.strategy);
   const byRegime = groupByField(rows, (r) => r.regime);
   const byElasticState = groupByField(rows, (r) => r.czarElasticState);
+  const byLiquidityRegime = groupByField(
+    rows,
+    (r) => r.czarLiquidityRegime || 'neutral',
+    {
+      absorption: 'Absorption (High Vol / Small Move)',
+      'fragile-vacuum': 'Fragile Vacuum (Low Vol / Big Move)',
+      participation: 'Participation (High Vol / Big Move)',
+      neutral: 'Neutral',
+    },
+    ['absorption', 'fragile-vacuum', 'participation', 'neutral']
+  );
   const byExitReason = groupByField(
     resolved,
     (r) => r.exitReason,
@@ -1025,6 +1294,7 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
     decisionStageReplayByStrategy,
     byRegime,
     byElasticState,
+    byLiquidityRegime,
     byExitReason,
     byBarsHeldBucket,
     byClockSlot,

@@ -3,6 +3,7 @@ import {
   computeCzarFactor,
   computeCzarFactorRaw,
   computeCzarTailExcess,
+  computeCzarViscousElasticPhase,
   computeCzarVolumeMultiplier,
   computeCzarYieldIndex,
 } from './indicators';
@@ -38,15 +39,21 @@ import type {
  * Czar Factor 2.1 — Elastic Liquidity Absorption Engine
  * -----------------------------------------------------
  * Pairs `CF₂` (bounded dealer inventory strain normalized by channel capacity `R`)
- * with the parameter-free Yield / Fracture Index `Y_t`:
- *   Y_t = (|Z_p| - |3 * tanh(Z_p / 3)|) * max(0, sign(Z_p) * deltaT)
+ * with the continuous viscous-elastic phase-space submodel (zero clip dead-zone):
+ *   E_t   = 0.5 * Z_p^2 + 2 * deltaT^2                  (elastic energy >= 0)
+ *   P_t   = phi_t * Z_p * (2 * deltaT)                  (signed fracture power)
+ *   Y_t   = 0.25 * max(0, P_t)                          (continuous fracture yield)
+ *   Regime: 'absorption' | 'fragile-vacuum' | 'participation' | 'neutral'
  *
  * Economic behavior across sleeves when `mode === 'active'`:
  *  - Elastic dips (CF₂ <= -1.0, Y_t < 0.15) are supportive for mean-reversion;
- *    moderate quiet dips (-2 < Z_p <= -1, -1 <= logV <= 0) get a small air-pocket bonus.
+ *    negative signed fracture power (P_t <= -0.06) captures pre-tail elastic snap-back curls,
+ *    while absorption damping reinforces genuine dip absorption vs fragile vacuums.
  *  - Plastic dip fractures (Z_p < 0, Y_t >= 0.20, or deep extreme falling knife) veto BUY entries.
- *  - Stalled elastic rallies (CF₂ >= +1.50, Y_t < 0.05) veto chasing BUYs in Momentum & Ensemble.
- *  - Plastic upside breakouts (CF₂ >= +1.25, Y_t >= 0.05) are NOT vetoed in Momentum & Ensemble.
+ *  - Stalled elastic rallies (CF₂ >= +1.50, Y_t < 0.05) veto chasing BUYs in Momentum & Ensemble;
+ *    upside rollover (CF₂ >= +1.0, P_t <= -0.06) flags cooling momentum before deep reversal.
+ *  - Plastic upside breakouts (CF₂ >= +1.25, Y_t >= 0.05) are NOT vetoed in Momentum & Ensemble,
+ *    but fragile-vacuum breakouts are damped relative to participation-backed expansions.
  *  - Uptrend elastic pullbacks (T >= +0.40, CF₂ <= -0.60, Y_t < 0.15) boost trend sleeves.
  *
  * In `'observational' | 'shadow-gate' | 'shadow-score'` modes, `applied` is strictly `false`
@@ -142,10 +149,25 @@ export function buildCzarSignalContext(candle: Candle): CzarSignalContext {
     typeof candle.czarTailExcess === 'number' && Number.isFinite(candle.czarTailExcess)
       ? candle.czarTailExcess
       : computeCzarTailExcess(czarPriceZ, 3);
+  const computedPhase = computeCzarViscousElasticPhase(czarPriceZ, czarTrendDelta, czarVolZ);
   const czarYield =
     typeof candle.czarYield === 'number' && Number.isFinite(candle.czarYield)
       ? candle.czarYield
-      : computeCzarYieldIndex(czarPriceZ, czarTrendDelta, 3);
+      : computedPhase.yieldIndex;
+  const czarElasticEnergy =
+    typeof candle.czarElasticEnergy === 'number' && Number.isFinite(candle.czarElasticEnergy)
+      ? candle.czarElasticEnergy
+      : computedPhase.elasticEnergy;
+  const czarFracturePower =
+    typeof candle.czarFracturePower === 'number' && Number.isFinite(candle.czarFracturePower)
+      ? candle.czarFracturePower
+      : computedPhase.fracturePower;
+  const czarLiquidityFriction =
+    typeof candle.czarLiquidityFriction === 'number' &&
+    Number.isFinite(candle.czarLiquidityFriction)
+      ? candle.czarLiquidityFriction
+      : computedPhase.liquidityFriction;
+  const czarLiquidityRegime = candle.czarLiquidityRegime ?? computedPhase.liquidityRegime;
   const elasticState = classifyCzarElasticState(czarFactor, czarPriceZ, czarYield);
 
   const czarVolMult = Number(computeCzarVolumeMultiplier(czarVolZ).toFixed(4));
@@ -171,6 +193,10 @@ export function buildCzarSignalContext(candle: Candle): CzarSignalContext {
     czarRegimeScale,
     czarTailExcess,
     czarYield,
+    czarElasticEnergy,
+    czarFracturePower,
+    czarLiquidityFriction,
+    czarLiquidityRegime,
     elasticState,
     band,
     turnState,
@@ -202,6 +228,9 @@ export function evaluateCzarAdvisory(
     czarTrendDelta,
     czarVolZ,
     czarYield,
+    czarElasticEnergy,
+    czarFracturePower,
+    czarLiquidityRegime,
     pullbackInUptrend,
     thinTape,
   } = ctx;
@@ -268,6 +297,24 @@ export function evaluateCzarAdvisory(
     strategyId === 'neural-perceptron' ||
     (strategyId === 'regime-ensemble' && Boolean(options?.isTrendingEnsemble));
 
+  const isElasticDipCurl =
+    czarPriceZ <= -0.5 &&
+    czarFracturePower <= -0.06 &&
+    czarYield < CZAR_SHADOW_THRESHOLDS.dipTensionYield &&
+    czarLiquidityRegime !== 'fragile-vacuum';
+  const isPreTailDipStretch =
+    czarPriceZ < -0.5 &&
+    czarFracturePower >= 0.2 &&
+    !isDipFracture &&
+    !isDipTension &&
+    !isDeepFallingKnife;
+  const isUpsideRollover =
+    czarFactor >= CZAR_SHADOW_THRESHOLDS.rally &&
+    czarFracturePower <= -0.06 &&
+    !wouldFlagChasing;
+  const isFragileVacuumBreakout =
+    wouldFlagUpsideBreakout && czarLiquidityRegime === 'fragile-vacuum';
+
   if (strategyId === 'mean-reversion' || !useTrendBranch) {
     // Mean-Reversion Z-Score (and Regime Ensemble in non-trending mode): Elastic Reversion Hunter
     if (isDipFracture || isDeepFallingKnife) {
@@ -280,12 +327,12 @@ export function evaluateCzarAdvisory(
       rawSizeScale *= 0.82;
     } else if (wouldFlagFallingKnife) {
       // Uncurled dip with sharply falling trend acceleration (ΔT <= -0.10): defend against knife catches
-      rawDelta -= 0.26;
+      rawDelta -= czarLiquidityRegime === 'fragile-vacuum' ? 0.32 : 0.26;
       thresholdShift += 0.03;
       rawSizeScale *= 0.86;
     } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
       if (czarTrendDelta > 0) {
-        rawDelta += 0.32;
+        rawDelta += czarLiquidityRegime === 'absorption' ? 0.36 : 0.32;
         rawSizeScale *= 1.08;
       } else if (isTurnedOrFlatDip) {
         if (czarPriceZ < 0 && czarYield >= CZAR_SHADOW_THRESHOLDS.dipElasticPeakYield) {
@@ -295,10 +342,21 @@ export function evaluateCzarAdvisory(
         } else {
           rawDelta += 0.16;
         }
+      } else if (isPreTailDipStretch) {
+        // Continuous pre-tail downward stretching: defend gently before reaching old clip dead-zone edge
+        rawDelta -= czarLiquidityRegime === 'fragile-vacuum' ? 0.18 : 0.1;
+        rawSizeScale *= 0.92;
       }
       if (isQuietModerateDip && isTurnedOrFlatDip) {
         rawDelta += 0.1;
       }
+    } else if (isElasticDipCurl) {
+      // Continuous pre-tail elastic snap-back curl (negative signed fracture power)
+      rawDelta += czarLiquidityRegime === 'absorption' ? 0.2 : 0.14;
+      rawSizeScale *= 1.04;
+    } else if (isPreTailDipStretch) {
+      rawDelta -= czarLiquidityRegime === 'fragile-vacuum' ? 0.18 : 0.1;
+      rawSizeScale *= 0.92;
     } else if (isQuietModerateDip && isTurnedOrFlatDip) {
       rawDelta += 0.1;
     } else if (wouldFlagChasing) {
@@ -309,7 +367,7 @@ export function evaluateCzarAdvisory(
       rawSizeScale *= 0.85;
     }
   } else {
-    // Momentum Perceptron (and Regime Ensemble in trending mode): Breakout vs. Stall Filter
+    // Momentum Perceptron (and Regime Ensemble in trending mode): Breakout vs. Stall / Rollover Filter
     const atrNorm = candle.atrPct20Norm ?? 1;
     if (wouldFlagChasing) {
       rawDelta -= 0.45;
@@ -320,6 +378,11 @@ export function evaluateCzarAdvisory(
       rawDelta -= calmClimb ? 0.1 : 0.28;
       thresholdShift += calmClimb ? 0 : 0.02;
       rawSizeScale *= calmClimb ? 0.94 : 0.84;
+    } else if (isUpsideRollover) {
+      // Stretched rally rolling over with negative fracture power (cooling stall across 1.0..1.5 CF2)
+      rawDelta -= czarFactor >= CZAR_SHADOW_THRESHOLDS.mildStallRally ? 0.32 : 0.22;
+      thresholdShift += 0.02;
+      rawSizeScale *= 0.85;
     } else if (isDipFracture || isDeepFallingKnife) {
       rawDelta -= 0.45;
       thresholdShift += 0.05;
@@ -329,14 +392,21 @@ export function evaluateCzarAdvisory(
       thresholdShift += 0.03;
       rawSizeScale *= 0.88;
     } else if (pullbackInUptrend) {
-      rawDelta += czarTrendDelta >= 0 ? 0.34 : 0.22;
+      const curlLift =
+        czarFracturePower < 0 || czarLiquidityRegime === 'absorption' ? 0.04 : 0;
+      rawDelta += (czarTrendDelta >= 0 ? 0.34 : 0.22) + curlLift;
       rawSizeScale *= 1.08;
     } else if (wouldFlagUpsideBreakout) {
-      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto, but gently damp expanded-ATR breakout chasing
-      if (atrNorm >= 1.0 || czarFactor >= 1.5) {
-        rawDelta -= atrNorm >= 1.05 ? 0.14 : 0.06;
+      // Genuine plastic upside expansion (Y >= 0.05) — do NOT veto; separate participation vs fragile vacuum
+      if (isFragileVacuumBreakout) {
+        rawDelta -= 0.18;
+        rawSizeScale *= 0.86;
+      } else if (atrNorm >= 1.0 || czarFactor >= 1.5 || czarElasticEnergy >= 4.5) {
+        rawDelta -= atrNorm >= 1.05 || czarElasticEnergy >= 5.5 ? 0.14 : 0.06;
+        rawSizeScale *= 0.94;
+      } else {
+        rawSizeScale *= 0.94;
       }
-      rawSizeScale *= 0.94;
     } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip && czarTrendDelta > 0 && !isDipTension) {
       rawDelta += 0.2;
       rawSizeScale *= 1.04;
@@ -387,9 +457,21 @@ export function evaluateCzarAdvisory(
     notes.push(
       `uptrend pullback (CF₂ ${czarFactor.toFixed(2)}, T +${ctx.czarTrend.toFixed(2)}, Y ${czarYield.toFixed(3)})`
     );
+  } else if (isUpsideRollover && useTrendBranch) {
+    stance = 'caution';
+    notes.push(
+      `upside rollover (CF₂ +${czarFactor.toFixed(2)}, P ${czarFracturePower.toFixed(2)}, E ${czarElasticEnergy.toFixed(2)})`
+    );
+  } else if (isFragileVacuumBreakout && useTrendBranch) {
+    stance = 'caution';
+    notes.push(
+      `vacuum breakout (CF₂ +${czarFactor.toFixed(2)}, P ${czarFracturePower.toFixed(2)}, ${czarLiquidityRegime})`
+    );
   } else if (wouldFlagUpsideBreakout && useTrendBranch) {
     stance = 'supportive';
-    notes.push(`upside breakout (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
+    notes.push(
+      `upside breakout (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)}, ${czarLiquidityRegime})`
+    );
   } else if (isMildElasticStall) {
     stance = 'caution';
     notes.push(`mild stall (CF₂ +${czarFactor.toFixed(2)}, Y ${czarYield.toFixed(3)})`);
@@ -397,8 +479,18 @@ export function evaluateCzarAdvisory(
     stance = 'supportive';
     notes.push(
       czarTrendDelta > 0
-        ? `elastic dip curling (CF₂ ${czarFactor.toFixed(2)}, ΔT +${czarTrendDelta.toFixed(2)})`
+        ? `elastic dip curling (CF₂ ${czarFactor.toFixed(2)}, P ${czarFracturePower.toFixed(2)}, ${czarLiquidityRegime})`
         : `elastic dip stabilized (CF₂ ${czarFactor.toFixed(2)}, ΔT ${czarTrendDelta.toFixed(2)})`
+    );
+  } else if (isElasticDipCurl && !useTrendBranch) {
+    stance = 'supportive';
+    notes.push(
+      `elastic curl (Zp ${czarPriceZ.toFixed(2)}, P ${czarFracturePower.toFixed(2)}, ${czarLiquidityRegime})`
+    );
+  } else if (isPreTailDipStretch && !useTrendBranch) {
+    stance = 'caution';
+    notes.push(
+      `pre-tail stretch (Zp ${czarPriceZ.toFixed(2)}, P +${czarFracturePower.toFixed(2)}, ${czarLiquidityRegime})`
     );
   } else if (czarFactor <= CZAR_SHADOW_THRESHOLDS.dip) {
     stance = 'neutral';

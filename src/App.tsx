@@ -4070,6 +4070,37 @@ export function App() {
             <ShadowCsvAnalyzer
               externalDataset={uploadedShadowDataset}
               onDatasetLoaded={setUploadedShadowDataset}
+              feedMode={feedMode}
+              liveSleeves={STRATEGY_LIST.map((s) => {
+                const pf = workspace.sleeves[s.id];
+                const stats = computePortfolioStats(pf, INITIAL_CAPITAL);
+                const attrLog = pf?.attributionLog ?? [];
+                const shadowEval = pf?.shadowEvaluated ?? 0;
+                return {
+                  strategyId: s.id,
+                  strategyName: s.name,
+                  closedTrades: stats.closedCount,
+                  winRatePct: stats.closedCount > 0 ? stats.winRatePct : null,
+                  realizedNetPnl: stats.realizedPnl,
+                  profitFactor: Number.isFinite(stats.profitFactor) ? stats.profitFactor : null,
+                  attributionCount: attrLog.length,
+                  resolvedAttributionCount: attrLog.filter((r) => r.status === 'RESOLVED').length,
+                  activeShadowEpisodes: pf?.shadowTrades?.length ?? 0,
+                  shadowUpdates: pf?.shadowUpdates ?? 0,
+                  shadowEvaluated: shadowEval,
+                  shadowFalseNegatives: pf?.shadowFalseNegatives ?? 0,
+                  shadowBrier:
+                    shadowEval > 0 ? Number(((pf?.shadowBrierSum ?? 0) / shadowEval).toFixed(4)) : null,
+                  brierCusum: pf?.brierCusum ?? 0,
+                  rollingBrierEma: pf?.rollingBrierEma ?? 0.22,
+                  cusumLocked: pf?.cusumLocked ?? false,
+                  cusumLockTrips: pf?.cusumLockTrips ?? 0,
+                  competingRisksState: pf?.competingRisksState,
+                  trades: pf?.trades ?? [],
+                  attributionLog: attrLog,
+                  shadowTrades: pf?.shadowTrades ?? [],
+                };
+              })}
             />
           )}
 

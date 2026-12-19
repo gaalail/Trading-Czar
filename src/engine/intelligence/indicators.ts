@@ -2,6 +2,8 @@ import type {
   Candle,
   CzarAblationRow,
   CzarElasticState,
+  CzarLiquidityRegime,
+  CzarViscousElasticPhase,
   CzarVolNormTier,
   MarketRegime,
   RawCandle,
@@ -425,7 +427,8 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const czarImpulse = computeCzarFactor(rawBarImpulse, czarVolZ, czarRegimeScale);
     const czarLegacy = computeCzarLegacy(zScore20, volumeZ, regime);
     const czarTailExcess = computeCzarTailExcess(czarPriceZ, 3);
-    const czarYield = computeCzarYieldIndex(czarPriceZ, czarTrendDelta, 3);
+    const czarPhase = computeCzarViscousElasticPhase(czarPriceZ, czarTrendDelta, czarVolZ);
+    const czarYield = czarPhase.yieldIndex;
     const czarElasticState = classifyCzarElasticState(czarFactor, czarPriceZ, czarYield);
 
     result.push({
@@ -473,6 +476,10 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
       czarRegimeScale,
       czarTailExcess,
       czarYield,
+      czarElasticEnergy: czarPhase.elasticEnergy,
+      czarFracturePower: czarPhase.fracturePower,
+      czarLiquidityFriction: czarPhase.liquidityFriction,
+      czarLiquidityRegime: czarPhase.liquidityRegime,
       czarElasticState,
       ...(typeof impactSeries[i]?.obsRangeImpactZ === 'number'
         ? { obsRangeImpactZ: impactSeries[i].obsRangeImpactZ }
@@ -519,23 +526,92 @@ export function computeCzarTailExcess(priceZ: number, clipLimit = 3): number {
   return Number(excess.toFixed(4));
 }
 
+/** Velocity-to-position scaling constant (sigma per ATR_{t-1}/bar) in viscous-elastic phase space. */
+export const CZAR_PHASE_VELOCITY_KAPPA = 4.0;
+/** Maps positive phase-space fracture power P_t to the legacy [0, +inf) yield threshold ladder (0.05 / 0.15 / 0.20). */
+export const CZAR_PHASE_YIELD_SCALE = 0.25;
+
 /**
- * Elastic Liquidity Absorption Yield / Fracture Index (`Y_t`):
- * `Y_t = (|Z_p| - |L * tanh(Z_p / L)|) * max(0, sign(Z_p) * deltaT)`.
- * Zero extra free parameters: spikes only when price is stretched into the tail AND
- * the ATR-normalized EMA spread (`deltaT`) is actively accelerating in the same direction.
+ * Classifies the viscous-elastic liquidity regime from strictly causal volume activity `volZ`
+ * and dimensionless phase-space radius `r_t = sqrt(q_t^2 + kappa * qDot_t^2)`.
+ * Explicitly separates:
+ *  - `absorption`: high volume resisting displacement (low impact per unit volume)
+ *  - `fragile-vacuum`: low volume permitting large displacement (thin-book move)
+ *  - `participation`: high volume accompanying large directional displacement
+ */
+export function classifyCzarLiquidityRegime(
+  volZ: number,
+  phaseRadius: number
+): CzarLiquidityRegime {
+  const vz = Number.isFinite(volZ) ? volZ : 0;
+  const r = Number.isFinite(phaseRadius) ? Math.max(0, phaseRadius) : 0;
+  if (vz >= 0.35 && r < 1.15) return 'absorption';
+  if (vz <= -0.5 && r >= 1.0) return 'fragile-vacuum';
+  if (vz >= 0.35 && r >= 1.15) return 'participation';
+  return 'neutral';
+}
+
+/**
+ * Continuous Viscous-Elastic Phase-Space Model (Czar 2.1 upgrade; CF₂ itself remains unchanged).
+ *
+ * State coordinates (strictly causal, dimensionless):
+ *   q_t    = priceZ     (prior-20-bar displacement in sigma units)
+ *   qDot_t = trendDelta (EMA9-EMA21 change normalized by frozen ATR_{t-1}, per 15-min bar)
+ *   M_v,t  = 1 + 0.5 * tanh(volZ / 1.5)  (time-of-day log-volume MAD multiplier)
+ *
+ * Outputs:
+ *   E_t   = 0.5 * q_t^2 + 0.5 * kappa * qDot_t^2        (elastic energy >= 0)
+ *   r_t   = sqrt(2 * E_t)                               (phase-space radius)
+ *   R_t   = M_v,t / max(r_t, 0.35)                      (liquidity friction ratio)
+ *   phi_t = 1 / sqrt(clamp(R_t, 0.64, 1.56))            (inverse-damping mult in [0.80, 1.25])
+ *   P_t   = phi_t * q_t * (sqrt(kappa) * qDot_t)        (signed fracture power: >0 stretching, <0 snap-back)
+ *   Y_t   = 0.25 * max(0, P_t)                          (continuous non-negative yield scalar)
+ */
+export function computeCzarViscousElasticPhase(
+  priceZ: number,
+  trendDelta: number,
+  volZ = 0
+): CzarViscousElasticPhase {
+  const q = Number.isFinite(priceZ) ? priceZ : 0;
+  const qDot = Number.isFinite(trendDelta) ? trendDelta : 0;
+  const vz = Number.isFinite(volZ) ? volZ : 0;
+  const sqrtKappa = Math.sqrt(CZAR_PHASE_VELOCITY_KAPPA);
+
+  const elasticEnergy = 0.5 * q * q + 0.5 * CZAR_PHASE_VELOCITY_KAPPA * qDot * qDot;
+  const phaseRadius = Math.sqrt(2 * elasticEnergy);
+  const volMult = computeCzarVolumeMultiplier(vz);
+  const liquidityFriction = volMult / Math.max(phaseRadius, 0.35);
+  const clampedFriction = Math.max(0.64, Math.min(1.56, liquidityFriction));
+  const fragilityMult = 1 / Math.sqrt(clampedFriction);
+  const fracturePower = fragilityMult * q * (sqrtKappa * qDot);
+  const liquidityRegime = classifyCzarLiquidityRegime(vz, phaseRadius);
+  const yieldIndex = Math.max(0, fracturePower) * CZAR_PHASE_YIELD_SCALE;
+
+  return {
+    displacement: Number(q.toFixed(4)),
+    velocity: Number(qDot.toFixed(4)),
+    phaseRadius: Number(phaseRadius.toFixed(4)),
+    elasticEnergy: Number(elasticEnergy.toFixed(4)),
+    fracturePower: Number(fracturePower.toFixed(4)),
+    liquidityFriction: Number(liquidityFriction.toFixed(4)),
+    fragilityMult: Number(fragilityMult.toFixed(4)),
+    liquidityRegime,
+    yieldIndex: Number(yieldIndex.toFixed(4)),
+  };
+}
+
+/**
+ * Continuous Czar 2.1 Yield/Fracture scalar (`Y_t >= 0`), derived from the viscous-elastic
+ * phase-space model with zero piecewise clip dead-zone.
+ * Pass `volZ` for full liquidity-friction conditioning (defaults to 0 = neutral volume).
  */
 export function computeCzarYieldIndex(
   priceZ: number,
   trendDelta: number,
-  clipLimit = 3
+  _clipLimitOrUnused = 3,
+  volZ = 0
 ): number {
-  const safeZ = Number.isFinite(priceZ) ? priceZ : 0;
-  const safeDt = Number.isFinite(trendDelta) ? trendDelta : 0;
-  if (safeZ === 0) return 0;
-  const excess = Math.max(0, Math.abs(safeZ) - Math.abs(softClipCzar(safeZ, clipLimit)));
-  const alignedAccel = Math.max(0, Math.sign(safeZ) * safeDt);
-  return Number((excess * alignedAccel).toFixed(4));
+  return computeCzarViscousElasticPhase(priceZ, trendDelta, volZ).yieldIndex;
 }
 
 /**
@@ -902,6 +978,10 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
     'CzarRegimeScale_R',
     'CzarTailExcess',
     'CzarYield_Y',
+    'CzarElasticEnergy',
+    'CzarFracturePower',
+    'CzarLiquidityFriction',
+    'CzarLiquidityRegime',
     'CzarElasticState',
     'ER5',
     'ER20',
@@ -965,6 +1045,10 @@ export function buildCzarBarsCsv(symbol: string, candles: Candle[]): string {
       fmt(c.czarRegimeScale, 4),
       fmt(c.czarTailExcess, 4),
       fmt(c.czarYield, 4),
+      fmt(c.czarElasticEnergy, 4),
+      fmt(c.czarFracturePower, 4),
+      fmt(c.czarLiquidityFriction, 4),
+      c.czarLiquidityRegime ?? '',
       c.czarElasticState ?? '',
       fmt(c.er5, 4),
       fmt(c.er20, 4),
@@ -1034,6 +1118,7 @@ export function needsMarketIntelligenceHydration(
     typeof latest.czarTrendDelta !== 'number' ||
     typeof latest.czarVolNormTier !== 'string' ||
     typeof latest.czarYield !== 'number' ||
+    typeof latest.czarFracturePower !== 'number' ||
     (candles.length >= 20 &&
       typeof latest.volume === 'number' &&
       latest.volume > 0 &&

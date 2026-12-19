@@ -298,11 +298,46 @@ export interface Candle extends RawCandle {
   czarRegimeScale?: number;
   /** Unclipped tail excess discarded by softClipCzar: max(0, |Zp| - |3*tanh(Zp/3)|). */
   czarTailExcess?: number;
-  /** Elastic Liquidity Absorption Yield/Fracture index Y_t = tailExcess * max(0, sign(Zp) * deltaT). */
+  /** Continuous viscous-elastic fracture yield Y_t = 0.25 * max(0, P_t) (zero clip dead-zone). */
   czarYield?: number;
+  /** Dimensionless phase-space elastic energy E_t = 0.5*Zp^2 + 2*deltaT^2 (>= 0). */
+  czarElasticEnergy?: number;
+  /** Signed viscous-elastic fracture power P_t = phi_t * Zp * (2*deltaT); >0 stretching away, <0 elastic snap-back. */
+  czarFracturePower?: number;
+  /** Dimensionless liquidity friction ratio R_t = M_v / max(r_t, 0.35); high = absorption, low = unresisted move. */
+  czarLiquidityFriction?: number;
+  /** Disambiguates high-volume absorption from thin-book fragile vacuums and high-volume participation expansion. */
+  czarLiquidityRegime?: CzarLiquidityRegime;
   czarElasticState?: CzarElasticState;
   /** Strictly causal log-range price-impact Z-score (clock-adjusted dollar volume normalized). */
   obsRangeImpactZ?: number;
+}
+
+export type CzarLiquidityRegime =
+  | 'neutral'
+  | 'absorption'
+  | 'fragile-vacuum'
+  | 'participation';
+
+export interface CzarViscousElasticPhase {
+  /** Dimensionless phase-space displacement q_t = prior-20 Z_p (sigma units). */
+  displacement: number;
+  /** Dimensionless phase-space velocity qDot_t = frozen-ATR deltaT (ATR_{t-1} units/bar). */
+  velocity: number;
+  /** Phase-space radius r_t = sqrt(q_t^2 + 4*qDot_t^2) (>= 0). */
+  phaseRadius: number;
+  /** Dimensionless elastic energy E_t = 0.5*q_t^2 + 2*qDot_t^2 (>= 0). */
+  elasticEnergy: number;
+  /** Signed fracture power P_t = phi_t * q_t * (2*qDot_t). >0 stretching away, <0 snapping back. */
+  fracturePower: number;
+  /** Dimensionless liquidity friction ratio R_t = M_v / max(r_t, 0.35). */
+  liquidityFriction: number;
+  /** Bounded inverse-damping multiplier phi_t in [0.80, 1.25]. */
+  fragilityMult: number;
+  /** Economic damping regime separating absorption, fragile vacuum, and participation. */
+  liquidityRegime: CzarLiquidityRegime;
+  /** Continuous non-negative yield scalar Y_t = 0.25 * max(0, P_t) for backward-compatible thresholds. */
+  yieldIndex: number;
 }
 
 export type CzarElasticState =
@@ -428,6 +463,10 @@ export interface CzarSignalContext {
   czarRegimeScale: number;
   czarTailExcess: number;
   czarYield: number;
+  czarElasticEnergy: number;
+  czarFracturePower: number;
+  czarLiquidityFriction: number;
+  czarLiquidityRegime: CzarLiquidityRegime;
   elasticState: CzarElasticState;
   band: CzarBand;
   turnState: CzarTurnState;
@@ -642,6 +681,10 @@ export interface CzarAttributionRecord {
   kellyScale?: number;
   czarFactor?: number;
   czarYield?: number;
+  czarElasticEnergy?: number;
+  czarFracturePower?: number;
+  czarLiquidityFriction?: number;
+  czarLiquidityRegime?: CzarLiquidityRegime;
   czarElasticState?: CzarElasticState;
   czarVolZ?: number;
   czarTrendDelta?: number;
@@ -787,6 +830,10 @@ export interface EntryFeatureSnapshot {
   czarRegimeScale?: number;
   czarTailExcess?: number;
   czarYield?: number;
+  czarElasticEnergy?: number;
+  czarFracturePower?: number;
+  czarLiquidityFriction?: number;
+  czarLiquidityRegime?: CzarLiquidityRegime;
   czarElasticState?: CzarElasticState;
   /** Live cross-sectional Quant signals captured on entry for attribution diagnostics. */
   rleRaw?: number;
@@ -880,6 +927,10 @@ export interface TradeFill {
   czarRegimeScale?: number;
   czarTailExcess?: number;
   czarYield?: number;
+  czarElasticEnergy?: number;
+  czarFracturePower?: number;
+  czarLiquidityFriction?: number;
+  czarLiquidityRegime?: CzarLiquidityRegime;
   czarElasticState?: CzarElasticState;
   czarMode?: CzarIntegrationMode;
   czarAppliedDelta?: number;

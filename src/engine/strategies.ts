@@ -310,6 +310,10 @@ export function extractModelFeatures(
     czarRegimeScale: current.czarRegimeScale,
     czarTailExcess: current.czarTailExcess,
     czarYield: current.czarYield,
+    czarElasticEnergy: current.czarElasticEnergy,
+    czarFracturePower: current.czarFracturePower,
+    czarLiquidityFriction: current.czarLiquidityFriction,
+    czarLiquidityRegime: current.czarLiquidityRegime,
     czarElasticState: current.czarElasticState,
     ...(quantSignal
       ? {
@@ -331,6 +335,8 @@ export function extractModelFeatures(
       czarTrend: current.czarTrend,
       czarTrendDelta: current.czarTrendDelta,
       czarYield: current.czarYield,
+      czarFracturePower: current.czarFracturePower,
+      czarLiquidityRegime: current.czarLiquidityRegime,
       obsRangeImpactZ: current.obsRangeImpactZ,
       clv,
       rleZ: quantSignal?.rleZ,
@@ -358,6 +364,8 @@ export function computeOverlayAlignmentFromPrimitives(
     czarTrend?: number;
     czarTrendDelta?: number;
     czarYield?: number;
+    czarFracturePower?: number;
+    czarLiquidityRegime?: Candle['czarLiquidityRegime'];
     obsRangeImpactZ?: number;
     clv?: number;
     rleZ?: number;
@@ -373,6 +381,8 @@ export function computeOverlayAlignmentFromPrimitives(
   const cTrend = input.czarTrend ?? 0;
   const cDelta = input.czarTrendDelta ?? 0;
   const cYield = input.czarYield ?? 0;
+  const cPower = input.czarFracturePower;
+  const cLiqRegime = input.czarLiquidityRegime;
   const clv = input.clv ?? 0;
   const impactZ = input.obsRangeImpactZ;
   const rleZ = input.rleZ;
@@ -387,8 +397,11 @@ export function computeOverlayAlignmentFromPrimitives(
   if (isRevertMode) {
     if (zp < 0 && cYield >= 0.18) {
       czarAlign = -0.68;
-    } else if (cf2 <= -0.8 && cYield < 0.12 && cDelta > 0) {
-      czarAlign = 0.22;
+    } else if (
+      (cf2 <= -0.8 && cYield < 0.12 && cDelta > 0) ||
+      (zp <= -0.5 && typeof cPower === 'number' && cPower <= -0.06 && cLiqRegime !== 'fragile-vacuum')
+    ) {
+      czarAlign = cLiqRegime === 'absorption' ? 0.26 : 0.22;
     } else if (cf2 >= 1.25 && cYield < 0.05) {
       czarAlign = -0.42;
     }
@@ -399,6 +412,8 @@ export function computeOverlayAlignmentFromPrimitives(
       czarAlign = 0.22;
     } else if (cf2 >= 1.4 && cYield < 0.05) {
       czarAlign = -0.55;
+    } else if (cf2 >= 1.0 && typeof cPower === 'number' && cPower <= -0.06) {
+      czarAlign = -0.28;
     }
   }
 
@@ -716,6 +731,8 @@ export function extractMetaFeatures(
         czarTrend: candle.czarTrend,
         czarTrendDelta: candle.czarTrendDelta,
         czarYield: candle.czarYield,
+        czarFracturePower: candle.czarFracturePower,
+        czarLiquidityRegime: candle.czarLiquidityRegime,
         obsRangeImpactZ: candle.obsRangeImpactZ,
         clv,
         rleZ: overlayOptions?.quantSignal?.rleZ,
@@ -799,6 +816,8 @@ export function extractMetaFeatures(
         czarTrend: candle.czarTrend,
         czarTrendDelta: candle.czarTrendDelta,
         czarYield: candle.czarYield,
+        czarFracturePower: candle.czarFracturePower,
+        czarLiquidityRegime: candle.czarLiquidityRegime,
         obsRangeImpactZ: candle.obsRangeImpactZ,
         clv,
         rleZ: overlayOptions?.quantSignal?.rleZ,
@@ -871,6 +890,8 @@ export function extractMetaFeatures(
       czarTrend: candle.czarTrend,
       czarTrendDelta: candle.czarTrendDelta,
       czarYield: candle.czarYield,
+      czarFracturePower: candle.czarFracturePower,
+      czarLiquidityRegime: candle.czarLiquidityRegime,
       obsRangeImpactZ: candle.obsRangeImpactZ,
       clv,
       rleZ: overlayOptions?.quantSignal?.rleZ,
@@ -1700,10 +1721,12 @@ export function evaluateModel(
     rawScore += czarPreEval.shadowScoreDelta;
     entryThresholdShift += czarPreEval.thresholdShift;
     const cf = czarPreEval.context.czarFactor;
-    const y = czarPreEval.context.czarYield;
+    const e = czarPreEval.context.czarElasticEnergy;
+    const p = czarPreEval.context.czarFracturePower;
+    const liq = czarPreEval.context.czarLiquidityRegime;
     contributions.push({
       label: 'Czar Factor 2.1',
-      rawValue: `CF₂ ${cf >= 0 ? '+' : ''}${cf.toFixed(2)} · Y ${y.toFixed(3)} (${czarPreEval.context.elasticState})`,
+      rawValue: `CF₂ ${cf >= 0 ? '+' : ''}${cf.toFixed(2)} · E ${e.toFixed(2)} · P ${p >= 0 ? '+' : ''}${p.toFixed(2)} (${liq})`,
       contribution: czarPreEval.shadowScoreDelta,
     });
   }
@@ -2001,7 +2024,9 @@ export function evaluateModel(
     if (config.id === 'mean-reversion') {
       const elasticRallyLock =
         czarPreEval.applied &&
-        czarPreEval.context.elasticState === 'elastic-stall' &&
+        (czarPreEval.context.elasticState === 'elastic-stall' ||
+          (czarPreEval.context.czarFactor >= 1.0 &&
+            czarPreEval.context.czarFracturePower <= -0.08)) &&
         unrealizedPnlPct >= 0.002;
       const minMrProfitPct = Math.max(guards.stopLossPct * 1.05, guards.takeProfitPct * 0.55);
       const reversionHit =
@@ -2012,7 +2037,7 @@ export function evaluateModel(
         action = 'SELL';
         confidence = Math.max(0.68, sellProb);
         rationale = elasticRallyLock
-          ? `Czar 2.1 elastic rally stall exit (CF₂=+${czarPreEval.context.czarFactor.toFixed(2)}, Y=${czarPreEval.context.czarYield.toFixed(3)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`
+          ? `Czar 2.1 elastic rollover/stall exit (CF₂=+${czarPreEval.context.czarFactor.toFixed(2)}, P=${czarPreEval.context.czarFracturePower >= 0 ? '+' : ''}${czarPreEval.context.czarFracturePower.toFixed(2)}, E=${czarPreEval.context.czarElasticEnergy.toFixed(2)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`
           : `Mean-reversion target cleared (z=${zScore20.toFixed(2)}, P&L +${(unrealizedPnlPct * 100).toFixed(2)}%); locking reversion profit.`;
       }
     } else {
