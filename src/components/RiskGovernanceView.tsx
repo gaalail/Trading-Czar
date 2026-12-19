@@ -225,8 +225,8 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                         </span>
                       </div>
                       {activeOms.positionDiffs.length > 0 && (
-                        <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
-                          {activeOms.positionDiffs.slice(0, 6).map((diff) => (
+                        <div className="mt-1.5 max-h-56 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums pr-0.5">
+                          {activeOms.positionDiffs.map((diff) => (
                             <div
                               key={diff.symbol}
                               className="flex items-center justify-between border border-slate-200/80 dark:border-slate-800/80 px-2 py-1"
