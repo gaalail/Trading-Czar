@@ -93,6 +93,13 @@ import {
   jacobiEigenSymmetric,
 } from '../src/engine/intelligence/spectral';
 import {
+  buildModelProvenance,
+  classifyValidationStatus,
+  CODE_FINGERPRINT,
+  computeOosSessionAndSharpeDiagnostics,
+  extractTradingDateKey,
+} from '../src/engine/intelligence/modelProvenance';
+import {
   buildNormalizedShadowCsv,
   buildShadowMarkdownBrief,
   buildShadowProjectsOverview,
@@ -7035,5 +7042,102 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(parsedBundle.candidates).toHaveLength(2);
     expect(parsedBundle.sleeves).toHaveLength(1);
     expect(typeof parsedBundle.markdownBrief).toBe('string');
+    expect(parsedBundle.modelProvenance.czarModel).toBe('2.2-viscous-elastic');
+    expect(parsedBundle.modelProvenance.codeFingerprint).toBe(CODE_FINGERPRINT);
+  });
+
+  it('Separates Czar model provenance from strategyVersion, tracks distinct OOS sessions, guards Sharpe, and gates Clean Pass', () => {
+    const prov = buildModelProvenance('1.9.1', 'czar22-baseline-comparison');
+    expect(prov.strategyVersion).toBe('1.9.1');
+    expect(prov.czarModel).toBe('2.2-viscous-elastic');
+    expect(prov.czarFactorVersion).toBe('CF2');
+    expect(prov.yieldFractureVersion).toBe('viscous-elastic');
+    expect(prov.competingRisksMode).toBe('shadow-only');
+    expect(prov.experimentId).toBe('czar22-baseline-comparison');
+    expect(prov.codeFingerprint).toMatch(/^ve-[0-9a-f]{8}$/);
+    expect(buildModelProvenance('1.9.1').codeFingerprint).toBe(prov.codeFingerprint);
+
+    // Date key extraction across formats
+    expect(extractTradingDateKey('2026-12-17 15:15')).toBe('2026-12-17');
+    expect(extractTradingDateKey('2026-12-17T15:15:00Z')).toBe('2026-12-17');
+    expect(extractTradingDateKey('12-17 15:15')).toBe('12-17');
+
+    // Short 4-session OOS series must null out guarded & daily Sharpe
+    const shortEq: number[] = [];
+    const shortTs: string[] = [];
+    for (let d = 1; d <= 4; d++) {
+      for (let b = 0; b < 26; b++) {
+        shortEq.push(100000 + d * 120 + b * 4);
+        shortTs.push(`12-0${d} ${String(9 + Math.floor(b / 4)).padStart(2, '0')}:00`);
+      }
+    }
+    const shortDiag = computeOosSessionAndSharpeDiagnostics({
+      oosEquitySeries: shortEq,
+      oosTimestamps: shortTs,
+      totalTimestamps: shortTs,
+    });
+    expect(shortDiag.oosSessionCount).toBe(4);
+    expect(shortDiag.oosGuardedSharpe).toBeNull();
+    expect(shortDiag.oosDailySharpe).toBeNull();
+    expect(shortDiag.oosDailySharpeSampleReady).toBe(false);
+
+    // 12-session OOS series satisfies daily Sharpe gate (>= 10 daily returns)
+    const longEq: number[] = [];
+    const longTs: string[] = [];
+    let eq = 100000;
+    for (let d = 1; d <= 12; d++) {
+      for (let b = 0; b < 26; b++) {
+        eq *= 1 + (d % 2 === 0 ? 0.0004 : -0.0001) + (b % 3 === 0 ? 0.0002 : -0.0001);
+        longEq.push(eq);
+        longTs.push(`2026-11-${String(d).padStart(2, '0')} ${String(9 + Math.floor(b / 4)).padStart(2, '0')}:00`);
+      }
+    }
+    const longDiag = computeOosSessionAndSharpeDiagnostics({
+      oosEquitySeries: longEq,
+      oosTimestamps: longTs,
+      totalTimestamps: longTs,
+    });
+    expect(longDiag.oosSessionCount).toBe(12);
+    expect(longDiag.oosSharpeSampleReady).toBe(true);
+    expect(longDiag.oosDailySharpeSampleReady).toBe(true);
+    expect(typeof longDiag.oosGuardedSharpe).toBe('number');
+    expect(typeof longDiag.oosDailySharpe).toBe('number');
+
+    // Validation status tiers
+    expect(classifyValidationStatus({ oosSessionCount: 5, tradeCount: 10 })).toBe('ENGINEERING_CHECK');
+    expect(classifyValidationStatus({ oosSessionCount: 12, tradeCount: 10 })).toBe('SHORT_HORIZON_BEHAVIORAL');
+    expect(classifyValidationStatus({ oosSessionCount: 25, tradeCount: 25 })).toBe('STATISTICAL_OOS_READY');
+
+    // Portfolio WFO preserves provenance & never awards Clean Pass on a 360-bar run
+    const { summaries, diagnostics } = runPortfolioWalkForwardWithDiagnostics(
+      100000,
+      360,
+      65,
+      1,
+      undefined,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      ['SPY', 'QQQ', 'NVDA'],
+      'OOS'
+    );
+    expect(diagnostics.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
+    expect(diagnostics.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
+    for (const s of summaries) {
+      expect(s.strategyVersion).toBe('1.9.1');
+      expect(s.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
+      expect(s.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
+      expect(s.oosSessionCount).toBeGreaterThan(0);
+      expect(s.validationStatus).not.toBe('STATISTICAL_OOS_READY');
+      expect(s.validationFlags).not.toContain('Clean Pass');
+    }
+
+    // Matrix rows also carry provenance
+    const matrixRows = runWalkForwardMatrix(100000, 180, 65, 1, undefined, undefined, DEFAULT_RISK_LIMITS, ['SPY']);
+    expect(matrixRows.length).toBeGreaterThan(0);
+    for (const row of matrixRows) {
+      expect(row.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
+      expect(row.oosSessionCount).toBeGreaterThan(0);
+      expect(row.validationFlags).not.toContain('Clean Pass');
+    }
   });
 });

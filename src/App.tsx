@@ -1679,11 +1679,19 @@ export function App() {
       createdAt: new Date().toISOString(),
       title: `${row.strategyName} on ${row.symbol} (${row.horizonBars}b WFO)`,
       hypothesis: `Testing whether ${row.strategyName} achieves positive out-of-sample risk-adjusted return on ${row.symbol} under ${row.feeBps} bps transaction costs.`,
-      limitations: `Simulated 15m multi-regime series (${row.inSamplePct}/${100 - row.inSamplePct} IS/OOS split); single-symbol isolation.`,
-      verdict: row.outOfSampleSharpe >= 0.8 && row.outOfSampleReturnPct > 0 ? 'Validated' : 'Pending Review',
+      limitations: `Simulated 15m multi-regime series (${row.inSamplePct}/${100 - row.inSamplePct} IS/OOS split; ${row.oosSessionCount ?? 0} distinct OOS sessions); single-symbol isolation.`,
+      verdict:
+        row.validationStatus === 'STATISTICAL_OOS_READY' &&
+        row.outOfSampleSharpe >= 0.8 &&
+        row.outOfSampleReturnPct > 0
+          ? 'Validated'
+          : 'Pending Review',
       strategyId: row.strategyId,
       strategyName: row.strategyName,
       strategyVersion: row.strategyVersion,
+      modelProvenance: row.modelProvenance,
+      validationStatus: row.validationStatus,
+      oosSessionCount: row.oosSessionCount,
       symbol: row.symbol,
       datasetFingerprint: row.datasetFingerprint,
       horizonBars: row.horizonBars,
@@ -1700,6 +1708,8 @@ export function App() {
         outOfSampleReturnPct: row.outOfSampleReturnPct,
         benchmarkReturnPct: row.benchmarkOosReturnPct,
         sharpeRatio: row.outOfSampleSharpe,
+        guardedSharpeRatio: row.oosGuardedSharpe ?? null,
+        dailySharpeRatio: row.oosDailySharpe ?? null,
         maxDrawdownPct: row.maxDrawdownPct,
         winRatePct: row.winRatePct,
         profitFactor: row.profitFactor,
@@ -1723,16 +1733,21 @@ export function App() {
       createdAt: new Date().toISOString(),
       title: `${summary.strategyName} Multi-Asset Portfolio WFO (${summary.horizonBars}b)`,
       hypothesis: `Testing whether ${summary.strategyName} beats the equal-weight ${universeSymbols.length}-ticker benchmark across one shared $100k pool with correlation & exposure caps enforced.`,
-      limitations: `${summary.inSamplePct}/${100 - summary.inSamplePct} IS/OOS split with frozen OOS weights (${summary.feeBps} bps costs; ${summary.riskBlockedCount} orders blocked by Risk Gateway).`,
+      limitations: `${summary.inSamplePct}/${100 - summary.inSamplePct} IS/OOS split with frozen OOS weights (${summary.feeBps} bps costs; ${summary.oosSessionCount ?? 0} distinct OOS sessions; ${summary.riskBlockedCount} orders blocked by Risk Gateway).`,
       verdict:
-        summary.outOfSampleSharpe >= 0.8 && summary.outOfSampleReturnPct > summary.benchmarkOosReturnPct
+        summary.validationStatus === 'STATISTICAL_OOS_READY' &&
+        summary.outOfSampleSharpe >= 0.8 &&
+        summary.outOfSampleReturnPct > summary.benchmarkOosReturnPct
           ? 'Validated'
           : 'Pending Review',
       strategyId: summary.strategyId,
       strategyName: summary.strategyName,
       strategyVersion: summary.strategyVersion,
+      modelProvenance: summary.modelProvenance,
+      validationStatus: summary.validationStatus,
+      oosSessionCount: summary.oosSessionCount,
       symbol: 'MULTI-ASSET',
-      datasetFingerprint: `port-wfo-${summary.horizonBars}b-${summary.feeBps}bps`,
+      datasetFingerprint: `port-wfo-${summary.horizonBars}b-${summary.feeBps}bps-${summary.modelProvenance?.codeFingerprint ?? 'unknown'}`,
       horizonBars: summary.horizonBars,
       feeBps: summary.feeBps,
       parameters: {
@@ -1747,6 +1762,8 @@ export function App() {
         outOfSampleReturnPct: summary.outOfSampleReturnPct,
         benchmarkReturnPct: summary.benchmarkOosReturnPct,
         sharpeRatio: summary.outOfSampleSharpe,
+        guardedSharpeRatio: summary.oosGuardedSharpe ?? null,
+        dailySharpeRatio: summary.oosDailySharpe ?? null,
         maxDrawdownPct: summary.maxDrawdownPct,
         winRatePct: summary.winRatePct,
         profitFactor: summary.profitFactor,

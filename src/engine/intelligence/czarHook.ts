@@ -8,6 +8,7 @@ import {
   computeCzarYieldIndex,
 } from './indicators';
 import { computeInformationTheoryDiagnostics } from './informationTheory';
+import { buildModelProvenance } from './modelProvenance';
 import { computeSpectralControlSummary } from './spectral';
 import type {
   Candle,
@@ -1155,6 +1156,7 @@ export function summarizeWalkForwardCzarDiagnostics(params: {
   return {
     scopeLabel: scope,
     splitIndex,
+    modelProvenance: buildModelProvenance('1.9.1'),
     attributionSummary: summarizeCzarAttributionLog(scopedAttr),
     attributionRecords: scopedAttr,
     stallExitHorizons,

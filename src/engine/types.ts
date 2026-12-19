@@ -589,9 +589,25 @@ export interface CzarThinTapeAttributionRow {
   avgImpactBps: number | null;
 }
 
+export type ValidationStatus =
+  | 'ENGINEERING_CHECK'
+  | 'SHORT_HORIZON_BEHAVIORAL'
+  | 'STATISTICAL_OOS_READY';
+
+export interface ModelProvenance {
+  strategyVersion: string;
+  czarModel: string;
+  czarFactorVersion: string;
+  yieldFractureVersion: string;
+  competingRisksMode: 'shadow-only';
+  codeFingerprint: string;
+  experimentId?: string;
+}
+
 export interface CzarWalkForwardDiagnostics {
   scopeLabel: 'OOS' | 'ALL';
   splitIndex: number;
+  modelProvenance?: ModelProvenance;
   attributionSummary: CzarAttributionSummary;
   attributionRecords: CzarAttributionRecord[];
   stallExitHorizons: CzarStallExitHorizonStats[];
@@ -1151,6 +1167,16 @@ export interface BacktestRow {
   benchmarkOosReturnPct: number;
   inSampleSharpe: number;
   outOfSampleSharpe: number;
+  oosBars?: number;
+  oosActiveBars?: number;
+  oosSessionCount?: number;
+  totalSessionCount?: number;
+  oosGuardedSharpe?: number | null;
+  oosDailySharpe?: number | null;
+  oosSharpeSampleReady?: boolean;
+  oosDailySharpeSampleReady?: boolean;
+  validationStatus?: ValidationStatus;
+  modelProvenance?: ModelProvenance;
   maxDrawdownPct: number;
   winRatePct: number;
   tradeCount: number;
@@ -1172,6 +1198,16 @@ export interface PortfolioBacktestSummary {
   benchmarkOosReturnPct: number;
   outOfSampleSharpe: number;
   outOfSampleSortino: number;
+  oosBars?: number;
+  oosActiveBars?: number;
+  oosSessionCount?: number;
+  totalSessionCount?: number;
+  oosGuardedSharpe?: number | null;
+  oosDailySharpe?: number | null;
+  oosSharpeSampleReady?: boolean;
+  oosDailySharpeSampleReady?: boolean;
+  validationStatus?: ValidationStatus;
+  modelProvenance?: ModelProvenance;
   maxDrawdownPct: number;
   winRatePct: number;
   profitFactor: number;
@@ -1193,6 +1229,9 @@ export interface ExperimentRecord {
   strategyId: StrategyId;
   strategyName: string;
   strategyVersion: string;
+  modelProvenance?: ModelProvenance;
+  validationStatus?: ValidationStatus;
+  oosSessionCount?: number;
   symbol: string;
   datasetFingerprint: string;
   horizonBars: number;
@@ -1209,6 +1248,8 @@ export interface ExperimentRecord {
     outOfSampleReturnPct: number;
     benchmarkReturnPct: number;
     sharpeRatio: number;
+    guardedSharpeRatio?: number | null;
+    dailySharpeRatio?: number | null;
     maxDrawdownPct: number;
     winRatePct: number;
     profitFactor: number;

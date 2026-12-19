@@ -8,6 +8,10 @@ import {
   RESEARCH_EQUITY_IDS,
   type SampleScenarioId,
 } from '../engine/data/marketData';
+import {
+  buildModelProvenance,
+  formatValidationStatusLabel,
+} from '../engine/intelligence/modelProvenance';
 import { getSectorBenchmarkCandidates } from '../engine/intelligence/observationalTelemetry';
 import { downloadTextFile } from '../lib/download';
 import { parseJsonResponse } from '../lib/safeJson';
@@ -395,9 +399,15 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
 
   const handleExportWfoShadowCsv = () => {
     if (!czarDiagnostics || czarDiagnostics.attributionRecords.length === 0) return;
+    const prov = czarDiagnostics.modelProvenance ?? buildModelProvenance('1.9.1');
     const header = [
       'Scope',
       'Strategy',
+      'StrategyVersion',
+      'CzarModel',
+      'CzarFactorVersion',
+      'YieldFractureVersion',
+      'CodeFingerprint',
       'Symbol',
       'OpenedAt',
       'OpenedIndex',
@@ -465,6 +475,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
       [
         czarDiagnostics.scopeLabel,
         r.strategyId,
+        prov.strategyVersion,
+        prov.czarModel,
+        prov.czarFactorVersion,
+        prov.yieldFractureVersion,
+        prov.codeFingerprint,
         r.symbol,
         r.openedAtTimestamp,
         r.openedAtIndex,
@@ -770,6 +785,23 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 All {universeSymbols.length} active symbols compete for capital simultaneously under active Risk Gateway exposure and SPY-correlation limits
               </p>
+              {(() => {
+                const refProv =
+                  portfolioSummaries[0]?.modelProvenance ?? buildModelProvenance('1.9.1');
+                const oosSess = portfolioSummaries[0]?.oosSessionCount ?? 0;
+                const totalSess = portfolioSummaries[0]?.totalSessionCount ?? 0;
+                const oosBars = portfolioSummaries[0]?.oosBars ?? 0;
+                return (
+                  <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Strategy v{refProv.strategyVersion} · Czar {refProv.czarModel} ·{' '}
+                    {refProv.czarFactorVersion} · Y/F {refProv.yieldFractureVersion} · Build{' '}
+                    {refProv.codeFingerprint} · CR {refProv.competingRisksMode}
+                    {oosSess > 0
+                      ? ` · OOS ${oosBars}b (${oosSess}/${totalSess} sessions)`
+                      : ''}
+                  </p>
+                );
+              })()}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {showDiagnostics && (
@@ -819,11 +851,11 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <th scope="col" className="py-2.5 px-4">Strategy Sleeve</th>
-                  <th scope="col" className="py-2.5 px-4">Validation</th>
+                  <th scope="col" className="py-2.5 px-4">Validation Status</th>
                   <th scope="col" className="py-2.5 px-4 text-right">IS Return</th>
                   <th scope="col" className="py-2.5 px-4 text-right">OOS Return</th>
                   <th scope="col" className="py-2.5 px-4 text-right">EW Bench</th>
-                  <th scope="col" className="py-2.5 px-4 text-right">OOS Sharpe / Sortino</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Raw 15m / Guarded / Daily SR</th>
                   <th scope="col" className="py-2.5 px-4 text-right">Max DD</th>
                   <th scope="col" className="py-2.5 px-4 text-right">Closed / Blocks</th>
                   <th scope="col" className="py-2.5 px-4 text-right">Action</th>
@@ -840,16 +872,24 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {s.strategyName} · v{s.strategyVersion}
+                        <div>{s.strategyName} · v{s.strategyVersion}</div>
+                        <div className="text-[10px] font-mono font-normal text-slate-500 dark:text-slate-400">
+                          {s.modelProvenance?.czarModel ?? '2.2-viscous-elastic'} · {s.oosSessionCount ?? 0} OOS sess
+                        </div>
                       </td>
                       <td
                         className={`py-2.5 px-4 font-mono whitespace-nowrap ${
                           isClean
                             ? 'text-emerald-600 dark:text-emerald-400 font-medium'
-                            : 'text-amber-600 dark:text-amber-400'
+                            : s.validationStatus === 'SHORT_HORIZON_BEHAVIORAL'
+                              ? 'text-sky-600 dark:text-sky-400'
+                              : 'text-amber-600 dark:text-amber-400'
                         }`}
                       >
-                        {s.validationFlags.join(' · ')}
+                        <div>{formatValidationStatusLabel(s.validationStatus)}</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {s.validationFlags.join(' · ')}
+                        </div>
                       </td>
                       <td
                         className={`py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap ${
@@ -876,7 +916,19 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         {s.benchmarkOosReturnPct.toFixed(2)}%
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {s.outOfSampleSharpe.toFixed(2)} / {s.outOfSampleSortino.toFixed(2)}
+                        <div>
+                          {s.outOfSampleSharpe.toFixed(2)} /{' '}
+                          {typeof s.oosGuardedSharpe === 'number'
+                            ? s.oosGuardedSharpe.toFixed(2)
+                            : 'n/a'}{' '}
+                          /{' '}
+                          {typeof s.oosDailySharpe === 'number'
+                            ? s.oosDailySharpe.toFixed(2)
+                            : 'n/a'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Sortino {s.outOfSampleSortino.toFixed(2)} · {s.oosActiveBars ?? 0} act/{s.oosBars ?? 0}b
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">
                         -{s.maxDrawdownPct.toFixed(2)}%

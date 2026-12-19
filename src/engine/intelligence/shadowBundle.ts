@@ -5,6 +5,7 @@ import type {
   StrategyId,
   TradeFill,
 } from '../types';
+import { buildModelProvenance } from './modelProvenance';
 import type { WfoShadowAnalysis, WfoShadowDataset, WfoShadowRow } from './shadowCsvAnalyzer';
 
 export interface ShadowSleeveSnapshot {
@@ -699,9 +700,13 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
   const metaSplit = computeMetaCalibrationSplit(dataset.rows);
   const projects = buildShadowProjectsOverview(dataset.rows, analysis, sleeveSnapshots);
 
+  const prov = buildModelProvenance('1.9.1');
   const lines: string[] = [];
   lines.push(`# Trading-Czar Shadow Forensics Brief`);
   lines.push(`- **Source**: ${sourceLabel}`);
+  lines.push(
+    `- **Provenance**: strategy v${prov.strategyVersion} · czarModel=${prov.czarModel} · ${prov.czarFactorVersion} · Y/F=${prov.yieldFractureVersion} · build=${prov.codeFingerprint} · CR=${prov.competingRisksMode}`
+  );
   lines.push(`- **Generated**: ${generatedAt}`);
   lines.push(
     `- **Scope**: ${dataset.totalRows} candidates (${dataset.resolvedRows} resolved, ${dataset.openRows} open) · ${dataset.symbols.length} symbols · ${dataset.dateRangeLabel}`
@@ -850,6 +855,7 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
     schemaVersion: 'trading-czar-shadow-bundle-v1',
     generatedAtIso: generatedAt,
     sourceLabel: ctx.sourceLabel,
+    modelProvenance: buildModelProvenance('1.9.1'),
     summary: {
       totalCandidates: ctx.dataset.totalRows,
       resolvedCandidates: ctx.dataset.resolvedRows,

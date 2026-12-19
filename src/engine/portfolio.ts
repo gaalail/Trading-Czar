@@ -33,6 +33,11 @@ import {
 } from './intelligence/spectral';
 import { summarizeWalkForwardCzarDiagnostics } from './intelligence/czarHook';
 import {
+  buildModelProvenance,
+  classifyValidationStatus,
+  computeOosSessionAndSharpeDiagnostics,
+} from './intelligence/modelProvenance';
+import {
   createInitialCompetingRisksState,
   evaluateCompetingRisksShadow,
   updateCompetingRisksShadowState,
@@ -78,6 +83,7 @@ import type {
   StrategyId,
   SymbolId,
   TradeFill,
+  ValidationStatus,
 } from './types';
 
 function snapshotQuantFillTelemetry(
@@ -2512,6 +2518,15 @@ interface SingleSymbolSimResult {
   benchmarkOosReturnPct: number;
   inSampleSharpe: number;
   outOfSampleSharpe: number;
+  oosBars: number;
+  oosActiveBars: number;
+  oosSessionCount: number;
+  totalSessionCount: number;
+  oosGuardedSharpe: number | null;
+  oosDailySharpe: number | null;
+  oosSharpeSampleReady: boolean;
+  oosDailySharpeSampleReady: boolean;
+  validationStatus: ValidationStatus;
   maxDrawdownPct: number;
   winRatePct: number;
   profitFactor: number;
@@ -2552,6 +2567,15 @@ function simulateSingleSymbolWalkForward(params: {
       benchmarkOosReturnPct: 0,
       inSampleSharpe: 0,
       outOfSampleSharpe: 0,
+      oosBars: 0,
+      oosActiveBars: 0,
+      oosSessionCount: 0,
+      totalSessionCount: 0,
+      oosGuardedSharpe: null,
+      oosDailySharpe: null,
+      oosSharpeSampleReady: false,
+      oosDailySharpeSampleReady: false,
+      validationStatus: 'ENGINEERING_CHECK' as const,
       maxDrawdownPct: 0,
       winRatePct: 0,
       profitFactor: 0,
@@ -2594,6 +2618,8 @@ function simulateSingleSymbolWalkForward(params: {
   const closedPnls: number[] = [];
   const isEquitySeries: number[] = [];
   const oosEquitySeries: number[] = [];
+  const oosTimestamps: string[] = [];
+  const totalTimestamps: string[] = [];
   let oosStartEquity = initialCapital;
   const oosStartPrice = candles[splitIndex]?.close ?? candles[0].close;
 
@@ -2783,10 +2809,12 @@ function simulateSingleSymbolWalkForward(params: {
     }
 
     const eq = cash + shares * bar.close;
+    totalTimestamps.push(bar.timestamp);
     if (i < splitIndex) {
       isEquitySeries.push(eq);
     } else {
       oosEquitySeries.push(eq);
+      oosTimestamps.push(bar.timestamp);
     }
 
     if (eq > peak) peak = eq;
@@ -2809,6 +2837,15 @@ function simulateSingleSymbolWalkForward(params: {
   const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 3.5 : 0;
   const inSampleSharpe = calcSharpeFromSeries(isEquitySeries);
   const outOfSampleSharpe = calcSharpeFromSeries(oosEquitySeries);
+  const sharpeDiag = computeOosSessionAndSharpeDiagnostics({
+    oosEquitySeries,
+    oosTimestamps,
+    totalTimestamps,
+  });
+  const validationStatus = classifyValidationStatus({
+    oosSessionCount: sharpeDiag.oosSessionCount,
+    tradeCount: closedPnls.length,
+  });
 
   const validationFlags: string[] = [];
   if (closedPnls.length < minTradesForSample) {
@@ -2824,7 +2861,9 @@ function simulateSingleSymbolWalkForward(params: {
     validationFlags.push('Win-Rate Trap');
   }
   if (validationFlags.length === 0) {
-    validationFlags.push('Clean Pass');
+    validationFlags.push(
+      validationStatus === 'STATISTICAL_OOS_READY' ? 'Clean Pass' : 'Short-Horizon Only'
+    );
   }
 
   return {
@@ -2834,6 +2873,15 @@ function simulateSingleSymbolWalkForward(params: {
     benchmarkOosReturnPct,
     inSampleSharpe,
     outOfSampleSharpe,
+    oosBars: sharpeDiag.oosBars,
+    oosActiveBars: sharpeDiag.oosActiveBars,
+    oosSessionCount: sharpeDiag.oosSessionCount,
+    totalSessionCount: sharpeDiag.totalSessionCount,
+    oosGuardedSharpe: sharpeDiag.oosGuardedSharpe,
+    oosDailySharpe: sharpeDiag.oosDailySharpe,
+    oosSharpeSampleReady: sharpeDiag.oosSharpeSampleReady,
+    oosDailySharpeSampleReady: sharpeDiag.oosDailySharpeSampleReady,
+    validationStatus,
     maxDrawdownPct: maxDd,
     winRatePct,
     profitFactor,
@@ -2921,6 +2969,16 @@ export function runWalkForwardMatrix(
         benchmarkOosReturnPct: sim.benchmarkOosReturnPct,
         inSampleSharpe: sim.inSampleSharpe,
         outOfSampleSharpe: sim.outOfSampleSharpe,
+        oosBars: sim.oosBars,
+        oosActiveBars: sim.oosActiveBars,
+        oosSessionCount: sim.oosSessionCount,
+        totalSessionCount: sim.totalSessionCount,
+        oosGuardedSharpe: sim.oosGuardedSharpe,
+        oosDailySharpe: sim.oosDailySharpe,
+        oosSharpeSampleReady: sim.oosSharpeSampleReady,
+        oosDailySharpeSampleReady: sim.oosDailySharpeSampleReady,
+        validationStatus: sim.validationStatus,
+        modelProvenance: buildModelProvenance(effectiveConfig.version),
         maxDrawdownPct: sim.maxDrawdownPct,
         winRatePct: sim.winRatePct,
         tradeCount: sim.tradeCount,
@@ -3015,6 +3073,16 @@ function executePortfolioWalkForward(
       benchmarkOosReturnPct: 0,
       outOfSampleSharpe: 0,
       outOfSampleSortino: 0,
+      oosBars: 0,
+      oosActiveBars: 0,
+      oosSessionCount: 0,
+      totalSessionCount: 0,
+      oosGuardedSharpe: null,
+      oosDailySharpe: null,
+      oosSharpeSampleReady: false,
+      oosDailySharpeSampleReady: false,
+      validationStatus: 'ENGINEERING_CHECK' as const,
+      modelProvenance: buildModelProvenance(strategy.version),
       maxDrawdownPct: 0,
       winRatePct: 0,
       profitFactor: 0,
@@ -3071,6 +3139,9 @@ function executePortfolioWalkForward(
     let portfolio = createInitialPortfolio(effectiveConfig.id, initialCapital, initPrefix);
     const isEquitySeries: number[] = [];
     const oosEquitySeries: number[] = [];
+    const oosTimestamps: string[] = [];
+    const totalTimestamps: string[] = [];
+    const clockSymbol = symbols.includes('SPY') ? 'SPY' : symbols[0];
     let oosStartEquity = initialCapital;
 
     const benchOosReturns = symbols.map((sym) => {
@@ -3187,10 +3258,13 @@ function executePortfolioWalkForward(
         portfolio = { ...portfolio, maxDrawdownPct: dd };
       }
 
+      const barTs = enrichedBySymbol[clockSymbol]?.[i]?.timestamp ?? '';
+      totalTimestamps.push(barTs);
       if (i < splitIndex) {
         isEquitySeries.push(eq);
       } else {
         oosEquitySeries.push(eq);
+        oosTimestamps.push(barTs);
       }
     }
 
@@ -3217,6 +3291,15 @@ function executePortfolioWalkForward(
     const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 3.5 : 0;
     const outOfSampleSharpe = calcSharpeFromSeries(oosEquitySeries);
     const outOfSampleSortino = calcSortinoFromSeries(oosEquitySeries);
+    const sharpeDiag = computeOosSessionAndSharpeDiagnostics({
+      oosEquitySeries,
+      oosTimestamps,
+      totalTimestamps,
+    });
+    const validationStatus = classifyValidationStatus({
+      oosSessionCount: sharpeDiag.oosSessionCount,
+      tradeCount: closed.length,
+    });
     const riskBlockedCount = portfolio.riskEvents.filter((e) => e.status === 'BLOCKED').length;
 
     const validationFlags: string[] = [];
@@ -3230,7 +3313,11 @@ function executePortfolioWalkForward(
     if (closed.length >= 4 && winRatePct >= 65 && profitFactor < 1.15) {
       validationFlags.push('Win-Rate Trap');
     }
-    if (validationFlags.length === 0) validationFlags.push('Clean Pass');
+    if (validationFlags.length === 0) {
+      validationFlags.push(
+        validationStatus === 'STATISTICAL_OOS_READY' ? 'Clean Pass' : 'Short-Horizon Only'
+      );
+    }
 
     return {
       strategyId: effectiveConfig.id,
@@ -3244,6 +3331,16 @@ function executePortfolioWalkForward(
       benchmarkOosReturnPct,
       outOfSampleSharpe,
       outOfSampleSortino,
+      oosBars: sharpeDiag.oosBars,
+      oosActiveBars: sharpeDiag.oosActiveBars,
+      oosSessionCount: sharpeDiag.oosSessionCount,
+      totalSessionCount: sharpeDiag.totalSessionCount,
+      oosGuardedSharpe: sharpeDiag.oosGuardedSharpe,
+      oosDailySharpe: sharpeDiag.oosDailySharpe,
+      oosSharpeSampleReady: sharpeDiag.oosSharpeSampleReady,
+      oosDailySharpeSampleReady: sharpeDiag.oosDailySharpeSampleReady,
+      validationStatus,
+      modelProvenance: buildModelProvenance(effectiveConfig.version),
       maxDrawdownPct: portfolio.maxDrawdownPct,
       winRatePct,
       profitFactor,
