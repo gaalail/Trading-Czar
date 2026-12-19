@@ -4071,6 +4071,8 @@ export function App() {
               externalDataset={uploadedShadowDataset}
               onDatasetLoaded={setUploadedShadowDataset}
               feedMode={feedMode}
+              onStepDesk={advanceMarketBar}
+              onOpenBacktest={() => setActiveTab('backtest')}
               liveSleeves={STRATEGY_LIST.map((s) => {
                 const pf = workspace.sleeves[s.id];
                 const stats = computePortfolioStats(pf, INITIAL_CAPITAL);

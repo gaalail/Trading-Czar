@@ -31,6 +31,29 @@ export const ATTACHED_SHADOW_CSV_URL =
   '/assets/aistudio/trading-czar-wfo-shadow-all_d0e06e57.csv';
 export const ATTACHED_SHADOW_CSV_NAME = 'trading-czar-wfo-shadow-all.csv';
 
+const BUNDLED_SHADOW_SAMPLES = [
+  {
+    id: 'gate-12-17',
+    label: '12-17 Gate Attribution',
+    fileName: 'trading-czar-gate-attribution-12-17.csv (Historical Archive)',
+    url: '/assets/aistudio/trading-czar-gate-attribution_a24c4dd2.csv',
+  },
+  {
+    id: 'wfo-oos',
+    label: 'WFO Shadow OOS',
+    fileName: 'trading-czar-wfo-shadow-oos.csv (Historical Sample)',
+    url: '/assets/aistudio/trading-czar-wfo-shadow-oos_c8a36921.csv',
+  },
+  {
+    id: 'wfo-all',
+    label: 'WFO Shadow All',
+    fileName: `${ATTACHED_SHADOW_CSV_NAME} (Sample)`,
+    url: ATTACHED_SHADOW_CSV_URL,
+  },
+] as const;
+
+type BundledSampleId = (typeof BUNDLED_SHADOW_SAMPLES)[number]['id'];
+
 type AnalyzerSubTab = 'projects' | 'funnel' | 'features' | 'replay' | 'explorer';
 type DataSourceMode = 'live' | 'upload' | 'sample';
 type ExplorerSortKey =
@@ -49,6 +72,8 @@ interface ShadowCsvAnalyzerProps {
   onDatasetLoaded?: (dataset: WfoShadowDataset) => void;
   liveSleeves?: ReadonlyArray<ShadowSleeveSnapshot>;
   feedMode?: 'simulated' | 'alpaca';
+  onStepDesk?: () => void;
+  onOpenBacktest?: () => void;
 }
 
 function fmtSigned(val: number | null, digits = 3, suffix = '%'): string {
@@ -162,6 +187,8 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
   onDatasetLoaded,
   liveSleeves,
   feedMode = 'simulated',
+  onStepDesk,
+  onOpenBacktest,
 }) => {
   const liveAttributionRecords = useMemo(
     () => (liveSleeves ? liveSleeves.flatMap((s) => s.attributionLog) : []),
@@ -187,6 +214,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     externalDataset ?? null
   );
   const [sampleDataset, setSampleDataset] = useState<WfoShadowDataset | null>(null);
+  const [activeSampleId, setActiveSampleId] = useState<BundledSampleId>('wfo-all');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
@@ -215,16 +243,22 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     }
   }, [externalDataset]);
 
-  const loadBundledCsv = async (switchToSample = true) => {
+  const loadBundledCsv = async (
+    sampleId: BundledSampleId = activeSampleId,
+    switchToSample = true
+  ) => {
+    const spec =
+      BUNDLED_SHADOW_SAMPLES.find((s) => s.id === sampleId) ?? BUNDLED_SHADOW_SAMPLES[2];
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch(ATTACHED_SHADOW_CSV_URL);
+      const resp = await fetch(spec.url);
       if (!resp.ok) {
-        throw new Error(`Unable to fetch sample Shadow CSV (${resp.status}).`);
+        throw new Error(`Unable to fetch ${spec.label} (${resp.status}).`);
       }
       const text = await resp.text();
-      const parsed = parseWfoShadowCsv(text, `${ATTACHED_SHADOW_CSV_NAME} (Sample)`);
+      const parsed = parseWfoShadowCsv(text, spec.fileName);
+      setActiveSampleId(spec.id);
       setSampleDataset(parsed);
       if (switchToSample) setSourceMode('sample');
     } catch (err) {
@@ -236,7 +270,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   useEffect(() => {
     if (sourceMode === 'sample' && !sampleDataset && !externalDataset && !liveDataset) {
-      void loadBundledCsv(true);
+      void loadBundledCsv('wfo-all', true);
     }
     // Load bundled sample only when neither live records nor an uploaded CSV are active
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,6 +283,9 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
         ? uploadedDataset
         : sampleDataset;
 
+  const activeSampleSpec =
+    BUNDLED_SHADOW_SAMPLES.find((s) => s.id === activeSampleId) ?? BUNDLED_SHADOW_SAMPLES[2];
+
   const sourceLabel =
     sourceMode === 'live'
       ? feedMode === 'alpaca'
@@ -256,14 +293,14 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
         : 'Simulated Desk (In-Memory)'
       : sourceMode === 'upload'
         ? uploadedDataset?.fileName ?? 'Uploaded CSV'
-        : `${ATTACHED_SHADOW_CSV_NAME} (Historical Sample)`;
+        : activeSampleSpec.fileName;
 
   const handleSelectSource = (mode: DataSourceMode) => {
     setSourceMode(mode);
     setError(null);
     setExplorerPage(0);
     if (mode === 'sample' && !sampleDataset) {
-      void loadBundledCsv(true);
+      void loadBundledCsv(activeSampleId, true);
     } else if (mode === 'upload' && !uploadedDataset) {
       fileInputRef.current?.click();
     }
@@ -472,13 +509,13 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                 options={[
                   {
                     value: 'live',
-                    label: liveDataset ? `Live Desk (${liveDataset.totalRows})` : 'Live Desk',
+                    label: liveDataset ? `Live Desk (${liveDataset.totalRows})` : 'Live Desk (0)',
                   },
                   {
                     value: 'upload',
                     label: uploadedDataset ? `CSV (${uploadedDataset.totalRows})` : 'Upload CSV',
                   },
-                  { value: 'sample', label: 'Sample CSV' },
+                  { value: 'sample', label: 'Archive / Sample' },
                 ]}
               />
 
@@ -569,6 +606,25 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
               )}
             </div>
           </div>
+
+          {sourceMode === 'sample' && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                Historical snapshots:
+              </span>
+              {BUNDLED_SHADOW_SAMPLES.map((spec) => (
+                <Button
+                  key={spec.id}
+                  variant={activeSampleId === spec.id ? 'primary' : 'outline'}
+                  size="xs"
+                  disabled={loading}
+                  onClick={() => void loadBundledCsv(spec.id, true)}
+                >
+                  {spec.label}
+                </Button>
+              ))}
+            </div>
+          )}
         </SurfaceHeader>
 
         {error && (
@@ -587,29 +643,126 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
         )}
 
         {!loading && !analysis && !error && (
-          <div className="p-10 text-center space-y-3">
-            <p className="text-sm text-slate-700 dark:text-slate-300">
-              {sourceMode === 'live'
-                ? 'No live shadow candidates recorded yet in this session.'
-                : 'No shadow dataset loaded yet.'}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
-              Step or run the desk to populate Live Desk shadow projects automatically, upload any <span className="font-mono">trading-czar-wfo-shadow-*.csv</span> or <span className="font-mono">trading-czar-gate-attribution.csv</span>, or inspect the historical sample.
-            </p>
-            <div className="flex items-center justify-center gap-2 pt-1">
-              <Button variant="primary" size="sm" onClick={() => void loadBundledCsv(true)}>
-                <RotateCcw className="w-3.5 h-3.5" />
-                Load Sample CSV
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Upload CSV
-              </Button>
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+            <div className="p-8 text-center space-y-3">
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                {sourceMode === 'live'
+                  ? 'No live shadow candidates recorded yet in this session.'
+                  : 'No shadow dataset loaded yet.'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
+                {sourceMode === 'live' && feedMode === 'alpaca'
+                  ? 'Live Alpaca persistence currently has 0 logged candidates. New records populate automatically as 15-minute bars complete during market hours (or on manual sync). You can also inspect Thursday’s archived Gate Attribution file or WFO shadow snapshots below.'
+                  : 'Step or run the desk to populate Live Desk shadow projects automatically, load Thursday’s archived Gate Attribution snapshot or WFO shadow samples below, or upload any CSV.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {sourceMode === 'live' && onStepDesk && (
+                  <Button variant="primary" size="sm" onClick={onStepDesk}>
+                    {feedMode === 'alpaca' ? 'Sync Live Desk' : 'Step Desk +1 Bar'}
+                  </Button>
+                )}
+                <Button
+                  variant={sourceMode === 'live' && onStepDesk ? 'outline' : 'primary'}
+                  size="sm"
+                  onClick={() => void loadBundledCsv('gate-12-17', true)}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Load 12-17 Gate Attribution
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadBundledCsv('wfo-oos', true)}
+                >
+                  WFO Shadow OOS
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadBundledCsv('wfo-all', true)}
+                >
+                  WFO Shadow All
+                </Button>
+                {onOpenBacktest && (
+                  <Button variant="outline" size="sm" onClick={onOpenBacktest}>
+                    Run Backtest
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload CSV
+                </Button>
+              </div>
             </div>
+
+            {liveSleeves && liveSleeves.length > 0 && (
+              <div>
+                <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Current Live Sleeve Drift &amp; Shadow State
+                  </h3>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Live in-memory state · Drift trips at CUSUM ≥ 0.45
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-2 px-4">Sleeve</th>
+                        <th scope="col" className="py-2 px-3 text-right">Closed</th>
+                        <th scope="col" className="py-2 px-3 text-right">Candidates</th>
+                        <th scope="col" className="py-2 px-3 text-right">Shadow Episodes</th>
+                        <th scope="col" className="py-2 px-3 text-right">CR Updates</th>
+                        <th scope="col" className="py-2 px-3 text-right">CUSUM</th>
+                        <th scope="col" className="py-2 px-3 text-right">EMA Brier</th>
+                        <th scope="col" className="py-2 px-4 text-right">Drift Lock</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                      {liveSleeves.map((s) => (
+                        <tr key={s.strategyId}>
+                          <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                            {s.strategyName}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.closedTrades}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.attributionCount}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.activeShadowEpisodes}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.competingRisksState?.updates ?? 0}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.brierCusum.toFixed(3)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {s.rollingBrierEma.toFixed(3)}
+                          </td>
+                          <td
+                            className={`py-1.5 px-4 text-right font-semibold ${
+                              s.cusumLocked
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {s.cusumLocked ? 'LOCKED' : 'OPEN'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
