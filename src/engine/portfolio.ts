@@ -698,7 +698,12 @@ export function executeOrder(
               entryBreadth,
               extraContext?.buyProb ?? confidence ?? undefined,
               extraContext?.metaPassProb,
-              extraContext?.quantSignal
+              extraContext?.quantSignal,
+              {
+                strategyId: config.id,
+                useAdxRegimeGate: config.useAdxRegimeGate,
+                useLiveQuantSignals: config.useLiveQuantSignals,
+              }
             )
           : currentPos.entryFeatures,
     };
@@ -1418,7 +1423,12 @@ function advanceAndRecordShadowTrades(
         entryBreadth,
         buyProb,
         item.decision.metaPassProb,
-        item.decision.quantSignal
+        item.decision.quantSignal,
+        {
+          strategyId: config.id,
+          useAdxRegimeGate: config.useAdxRegimeGate,
+          useLiveQuantSignals: config.useLiveQuantSignals,
+        }
       ),
     });
   }
@@ -2748,7 +2758,12 @@ function simulateSingleSymbolWalkForward(params: {
             breadth,
             decision.buyProb ?? decision.confidence,
             decision.metaPassProb,
-            decision.quantSignal
+            decision.quantSignal,
+            {
+              strategyId: strategy.id,
+              useAdxRegimeGate: strategy.useAdxRegimeGate,
+              useLiveQuantSignals: strategy.useLiveQuantSignals,
+            }
           );
         }
       }

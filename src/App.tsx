@@ -184,8 +184,9 @@ function hydrateClientSession(): {
                       summary: STRATEGIES[strat.id].summary,
                     }
                   : {}),
-                useLiveQuantSignals:
-                  savedCfg.useLiveQuantSignals ?? STRATEGIES[strat.id].useLiveQuantSignals,
+                useLiveQuantSignals: upgradingVersion
+                  ? STRATEGIES[strat.id].useLiveQuantSignals
+                  : (savedCfg.useLiveQuantSignals ?? STRATEGIES[strat.id].useLiveQuantSignals),
                 version: STRATEGIES[strat.id].version,
               };
             }

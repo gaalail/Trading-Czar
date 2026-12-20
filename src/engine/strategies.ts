@@ -255,12 +255,33 @@ export function computeSmoothedVolumeBaseline(candles: Candle[], latest: Candle)
   return Math.max(1, 0.7 * medianVol + 0.3 * latest.volume);
 }
 
+export function isEnsembleTrendingCandle(
+  current: Candle,
+  emaSpreadPct: number,
+  useAdxRegimeGate = true
+): boolean {
+  const volRatio = current.atr14 / Math.max(0.01, current.close);
+  return (
+    current.regime === 'Trend Up' ||
+    current.regime === 'Trend Down' ||
+    (useAdxRegimeGate && current.adx14 >= 25) ||
+    Math.abs(emaSpreadPct) > 0.65 ||
+    volRatio > 0.022
+  );
+}
+
 export function extractModelFeatures(
   candles: Candle[],
   breadth?: MarketBreadthSnapshot,
   primaryConfidence?: number,
   metaPassProb?: number,
-  quantSignal?: QuantSignalSnapshot
+  quantSignal?: QuantSignalSnapshot,
+  options?: {
+    strategyId?: StrategyId;
+    isTrendingEnsemble?: boolean;
+    useAdxRegimeGate?: boolean;
+    useLiveQuantSignals?: boolean;
+  }
 ): EntryFeatureSnapshot {
   const current = candles[candles.length - 1];
   const prev = candles[Math.max(0, candles.length - 2)];
@@ -342,21 +363,37 @@ export function extractModelFeatures(
           quantSizeScale: quantSignal.quantSizeScale,
         }
       : {}),
-    overlayAlignment: computeOverlayAlignmentFromPrimitives({
-      czarFactor: current.czarFactor,
-      czarPriceZ: current.czarPriceZ,
-      czarTrend: current.czarTrend,
-      czarTrendDelta: current.czarTrendDelta,
-      czarYield: current.czarYield,
-      czarFracturePower: current.czarFracturePower,
-      czarLiquidityRegime: current.czarLiquidityRegime,
-      obsRangeImpactZ: current.obsRangeImpactZ,
-      clv,
-      rleZ: quantSignal?.rleZ,
-      rlePersistence: quantSignal?.rlePersistence,
-      laaScore: quantSignal?.laaScore,
-      vtpScore: quantSignal?.vtpScore,
-    }),
+    overlayAlignment: (() => {
+      const includeQuant = options?.useLiveQuantSignals !== false;
+      const resolvedTrending =
+        options?.strategyId === 'regime-ensemble'
+          ? (options.isTrendingEnsemble ??
+            isEnsembleTrendingCandle(current, emaSpread, options.useAdxRegimeGate ?? true))
+          : options?.strategyId === 'neural-perceptron'
+            ? true
+            : options?.strategyId === 'mean-reversion'
+              ? false
+              : options?.isTrendingEnsemble;
+      return computeOverlayAlignmentFromPrimitives(
+        {
+          czarFactor: current.czarFactor,
+          czarPriceZ: current.czarPriceZ,
+          czarTrend: current.czarTrend,
+          czarTrendDelta: current.czarTrendDelta,
+          czarYield: current.czarYield,
+          czarFracturePower: current.czarFracturePower,
+          czarLiquidityRegime: current.czarLiquidityRegime,
+          obsRangeImpactZ: current.obsRangeImpactZ,
+          clv,
+          rleZ: includeQuant ? quantSignal?.rleZ : undefined,
+          rlePersistence: includeQuant ? quantSignal?.rlePersistence : undefined,
+          laaScore: includeQuant ? quantSignal?.laaScore : undefined,
+          vtpScore: includeQuant ? quantSignal?.vtpScore : undefined,
+        },
+        options?.strategyId,
+        resolvedTrending
+      );
+    })(),
   };
 }
 
@@ -1597,12 +1634,11 @@ export function evaluateModel(
       emaSpread > 0.1 &&
       current.plusDi14 >= current.minusDi14 &&
       (current.regime === 'Trend Up' || current.adx14 >= 20);
-    const isTrending =
-      current.regime === 'Trend Up' ||
-      current.regime === 'Trend Down' ||
-      (config.useAdxRegimeGate && current.adx14 >= 25) ||
-      Math.abs(emaSpread) > 0.65 ||
-      volRatio > 0.022;
+    const isTrending = isEnsembleTrendingCandle(
+      current,
+      emaSpread,
+      Boolean(config.useAdxRegimeGate)
+    );
     isTrendingEnsemble = isTrending;
 
     let ensembleCore = 0;

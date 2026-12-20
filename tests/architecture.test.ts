@@ -7307,4 +7307,53 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(momEv.evFloorBps).toBeGreaterThan(ensEv.evFloorBps);
     expect(momEv.evFloorBps).toBeGreaterThanOrEqual(12);
   });
+
+  it('Maintains zero-drift overlayAlignment parity between extractModelFeatures (training) and extractMetaFeatures (inference)', () => {
+    const raw = generateRawSeries('NVDA', 160, 42).rawCandles;
+    const bars = enrichMarketIntelligence(raw);
+    const spy = enrichMarketIntelligence(generateRawSeries('SPY', 160, 99).rawCandles);
+    const qSeries = computeCausalQuantSeriesForPanel({ NVDA: bars, SPY: spy });
+
+    for (let i = 60; i < bars.length; i++) {
+      const slice = bars.slice(0, i + 1);
+      const cur = bars[i];
+      const qs = extractQuantSnapshotsAtBarPos(qSeries.seriesBySymbol, i)['NVDA'];
+      const emaSpread = ((cur.ema9 - cur.ema21) / Math.max(0.01, cur.ema21)) * 100;
+      const volRatio = cur.atr14 / Math.max(0.01, cur.close);
+      const isTrending =
+        cur.regime === 'Trend Up' ||
+        cur.regime === 'Trend Down' ||
+        cur.adx14 >= 25 ||
+        Math.abs(emaSpread) > 0.65 ||
+        volRatio > 0.022;
+
+      const ensTrain = extractModelFeatures(slice, undefined, 0.6, 0.5, qs, {
+        strategyId: 'regime-ensemble',
+        useAdxRegimeGate: true,
+        useLiveQuantSignals: false,
+      });
+      const ensInfer = extractMetaFeatures(cur, 0.6, undefined, 'regime-ensemble', {
+        isTrendingEnsemble: isTrending,
+      });
+      expect(ensTrain.overlayAlignment).toBe(ensInfer.overlayAlignment);
+
+      const mrTrain = extractModelFeatures(slice, undefined, 0.6, 0.5, qs, {
+        strategyId: 'mean-reversion',
+        useLiveQuantSignals: true,
+      });
+      const mrInfer = extractMetaFeatures(cur, 0.6, undefined, 'mean-reversion', {
+        quantSignal: qs,
+      });
+      expect(mrTrain.overlayAlignment).toBe(mrInfer.overlayAlignment);
+
+      const momTrain = extractModelFeatures(slice, undefined, 0.6, 0.5, qs, {
+        strategyId: 'neural-perceptron',
+        useLiveQuantSignals: true,
+      });
+      const momInfer = extractMetaFeatures(cur, 0.6, undefined, 'neural-perceptron', {
+        quantSignal: qs,
+      });
+      expect(momTrain.overlayAlignment).toBe(momInfer.overlayAlignment);
+    }
+  });
 });
