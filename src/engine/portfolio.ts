@@ -3085,6 +3085,27 @@ function executePortfolioWalkForward(
       winRatePct: 0,
       profitFactor: 0,
       tradeCount: 0,
+      isTradeCount: 0,
+      isWinRatePct: 0,
+      isProfitFactor: 0,
+      oosTradeCount: 0,
+      oosEnteredTradeCount: 0,
+      oosBoundaryCarryOverCount: 0,
+      oosWinRatePct: 0,
+      oosProfitFactor: 0,
+      oosMaxDrawdownPct: 0,
+      oosGrossPnl: 0,
+      oosFees: 0,
+      oosSlippage: 0,
+      oosNetPnl: 0,
+      oosDailyReturnMeanPct: null,
+      oosDailyReturnStdPct: null,
+      oosDailyReturnCount: 0,
+      combinedTradeCount: 0,
+      combinedWinRatePct: 0,
+      combinedProfitFactor: 0,
+      isEquityCurve: [],
+      oosEquityCurve: [],
       riskBlockedCount: 0,
       finalEquity: initialCapital,
       validationFlags: ['Low Sample'],
@@ -3280,13 +3301,127 @@ function executePortfolioWalkForward(
     const inSampleReturnPct = ((isEndEquity - initialCapital) / initialCapital) * 100;
     const outOfSampleReturnPct = ((finalEquity - oosStartEquity) / oosStartEquity) * 100;
 
+    const computeClosedStats = (subset: TradeFill[]) => {
+      const wins = subset.filter((t) => (t.realizedPnl ?? 0) > 0);
+      const losses = subset.filter((t) => (t.realizedPnl ?? 0) < 0);
+      const grossWin = wins.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
+      const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.realizedPnl ?? 0), 0));
+      return {
+        count: subset.length,
+        winRatePct: subset.length > 0 ? (wins.length / subset.length) * 100 : 0,
+        profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 3.5 : 0,
+      };
+    };
+
+    const barPosByTimestamp = new Map<string, number>();
+    const clockSeries = enrichedBySymbol[clockSymbol] ?? [];
+    for (let k = 0; k < clockSeries.length; k++) {
+      barPosByTimestamp.set(clockSeries[k].timestamp, k);
+    }
+    const resolveTradeBarPos = (ts?: string, fallbackIdx?: number): number => {
+      if (ts && barPosByTimestamp.has(ts)) return barPosByTimestamp.get(ts)!;
+      return typeof fallbackIdx === 'number' && Number.isFinite(fallbackIdx) ? fallbackIdx : -1;
+    };
+
     const closed = portfolio.trades.filter((t) => t.realizedPnl !== null);
-    const wins = closed.filter((t) => (t.realizedPnl ?? 0) > 0);
-    const losses = closed.filter((t) => (t.realizedPnl ?? 0) < 0);
-    const grossWin = wins.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
-    const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.realizedPnl ?? 0), 0));
-    const winRatePct = closed.length > 0 ? (wins.length / closed.length) * 100 : 0;
-    const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 3.5 : 0;
+    const isClosedTrades: TradeFill[] = [];
+    const oosClosedTrades: TradeFill[] = [];
+    let oosEnteredTradeCount = 0;
+    let oosBoundaryCarryOverCount = 0;
+    let oosGrossPnl = 0;
+    let oosFees = 0;
+    let oosSlippage = 0;
+    let oosNetPnl = 0;
+
+    // Pair BUY entries chronologically to attribute entry bar & raw close slippage accurately
+    const latestBuyBySymbol = new Map<string, TradeFill>();
+    const chronTrades = [...portfolio.trades].reverse();
+    for (const t of chronTrades) {
+      if (t.side === 'BUY') {
+        latestBuyBySymbol.set(t.symbol, t);
+        continue;
+      }
+      if (t.realizedPnl === null) continue;
+      const matchedEntry = latestBuyBySymbol.get(t.symbol);
+      const exitBarPos = resolveTradeBarPos(t.timestamp, t.candleIndex);
+      const entryBarPos = t.entryTimestamp
+        ? resolveTradeBarPos(t.entryTimestamp, matchedEntry?.candleIndex)
+        : resolveTradeBarPos(matchedEntry?.timestamp, matchedEntry?.candleIndex);
+
+      if (exitBarPos >= splitIndex) {
+        oosClosedTrades.push(t);
+        if (entryBarPos >= splitIndex) {
+          oosEnteredTradeCount += 1;
+        } else {
+          oosBoundaryCarryOverCount += 1;
+        }
+        const symSeries = enrichedBySymbol[t.symbol];
+        const entryRawClose =
+          symSeries && entryBarPos >= 0 && entryBarPos < symSeries.length
+            ? symSeries[entryBarPos].close
+            : (t.entryPrice ?? matchedEntry?.price ?? t.price);
+        const exitRawClose =
+          symSeries && exitBarPos >= 0 && exitBarPos < symSeries.length
+            ? symSeries[exitBarPos].close
+            : t.price;
+        const grossRaw = (exitRawClose - entryRawClose) * t.quantity;
+        const tradeFees = (t.entryFee ?? matchedEntry?.fee ?? 0) + t.fee;
+        const tradeNet = t.realizedPnl;
+        oosGrossPnl += grossRaw;
+        oosFees += tradeFees;
+        oosSlippage += grossRaw - tradeFees - tradeNet;
+        oosNetPnl += tradeNet;
+      } else {
+        isClosedTrades.push(t);
+      }
+    }
+
+    const combinedStats = computeClosedStats(closed);
+    const isStats = computeClosedStats(isClosedTrades);
+    const oosStats = computeClosedStats(oosClosedTrades);
+    const winRatePct = combinedStats.winRatePct;
+    const profitFactor = combinedStats.profitFactor;
+
+    let oosPeakEq = oosStartEquity;
+    let oosMaxDrawdownPct = 0;
+    for (const eq of oosEquitySeries) {
+      if (eq > oosPeakEq) oosPeakEq = eq;
+      const eqDd = oosPeakEq > 0 ? ((oosPeakEq - eq) / oosPeakEq) * 100 : 0;
+      if (eqDd > oosMaxDrawdownPct) oosMaxDrawdownPct = eqDd;
+    }
+
+    const oosDayMap = new Map<string, { first: number; last: number }>();
+    for (let k = 0; k < oosEquitySeries.length; k++) {
+      const dk = getSessionDateKey(oosTimestamps[k]);
+      const eq = oosEquitySeries[k];
+      const existing = oosDayMap.get(dk);
+      if (!existing) {
+        oosDayMap.set(dk, { first: eq, last: eq });
+      } else {
+        existing.last = eq;
+      }
+    }
+    const orderedOosDays = Array.from(oosDayMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const oosDailyRetsPct: number[] = [];
+    for (let k = 0; k < orderedOosDays.length; k++) {
+      const prevEq = k === 0 ? oosStartEquity : orderedOosDays[k - 1][1].last;
+      if (prevEq > 0) {
+        oosDailyRetsPct.push(((orderedOosDays[k][1].last - prevEq) / prevEq) * 100);
+      }
+    }
+    const oosDailyReturnCount = oosDailyRetsPct.length;
+    const oosDailyReturnMeanPct =
+      oosDailyReturnCount > 0
+        ? oosDailyRetsPct.reduce((s, v) => s + v, 0) / oosDailyReturnCount
+        : null;
+    const oosDailyReturnStdPct =
+      oosDailyReturnCount >= 2 && oosDailyReturnMeanPct !== null
+        ? Math.sqrt(
+            oosDailyRetsPct.reduce((s, v) => s + (v - oosDailyReturnMeanPct) ** 2, 0) /
+              (oosDailyReturnCount - 1)
+          )
+        : null;
+
     const outOfSampleSharpe = calcSharpeFromSeries(oosEquitySeries);
     const outOfSampleSortino = calcSortinoFromSeries(oosEquitySeries);
     const sharpeDiag = computeOosSessionAndSharpeDiagnostics({
@@ -3296,19 +3431,19 @@ function executePortfolioWalkForward(
     });
     const validationStatus = classifyValidationStatus({
       oosSessionCount: sharpeDiag.oosSessionCount,
-      tradeCount: closed.length,
+      tradeCount: oosStats.count,
     });
     const riskBlockedCount = portfolio.riskEvents.filter((e) => e.status === 'BLOCKED').length;
 
     const validationFlags: string[] = [];
-    if (closed.length < 4) validationFlags.push('Low Sample');
+    if (oosStats.count < 4) validationFlags.push('Low Sample');
     if (inSampleReturnPct > 1.5 && outOfSampleReturnPct < inSampleReturnPct * 0.3) {
       validationFlags.push('OOS Decay');
     }
     if (outOfSampleReturnPct < benchmarkOosReturnPct - 0.5) {
       validationFlags.push('Trails Benchmark');
     }
-    if (closed.length >= 4 && winRatePct >= 65 && profitFactor < 1.15) {
+    if (oosStats.count >= 4 && oosStats.winRatePct >= 65 && oosStats.profitFactor < 1.15) {
       validationFlags.push('Win-Rate Trap');
     }
     if (validationFlags.length === 0) {
@@ -3343,6 +3478,29 @@ function executePortfolioWalkForward(
       winRatePct,
       profitFactor,
       tradeCount: closed.length,
+      isTradeCount: isStats.count,
+      isWinRatePct: isStats.winRatePct,
+      isProfitFactor: isStats.profitFactor,
+      oosTradeCount: oosStats.count,
+      oosEnteredTradeCount,
+      oosBoundaryCarryOverCount,
+      oosWinRatePct: oosStats.winRatePct,
+      oosProfitFactor: oosStats.profitFactor,
+      oosMaxDrawdownPct,
+      oosGrossPnl: Number(oosGrossPnl.toFixed(2)),
+      oosFees: Number(oosFees.toFixed(2)),
+      oosSlippage: Number(oosSlippage.toFixed(2)),
+      oosNetPnl: Number(oosNetPnl.toFixed(2)),
+      oosDailyReturnMeanPct:
+        oosDailyReturnMeanPct !== null ? Number(oosDailyReturnMeanPct.toFixed(4)) : null,
+      oosDailyReturnStdPct:
+        oosDailyReturnStdPct !== null ? Number(oosDailyReturnStdPct.toFixed(4)) : null,
+      oosDailyReturnCount,
+      combinedTradeCount: combinedStats.count,
+      combinedWinRatePct: combinedStats.winRatePct,
+      combinedProfitFactor: combinedStats.profitFactor,
+      isEquityCurve: isEquitySeries,
+      oosEquityCurve: oosEquitySeries,
       riskBlockedCount,
       finalEquity,
       validationFlags,

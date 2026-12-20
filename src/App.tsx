@@ -1764,10 +1764,10 @@ export function App() {
         sharpeRatio: summary.outOfSampleSharpe,
         guardedSharpeRatio: summary.oosGuardedSharpe ?? null,
         dailySharpeRatio: summary.oosDailySharpe ?? null,
-        maxDrawdownPct: summary.maxDrawdownPct,
-        winRatePct: summary.winRatePct,
-        profitFactor: summary.profitFactor,
-        tradeCount: summary.tradeCount,
+        maxDrawdownPct: summary.oosMaxDrawdownPct ?? summary.maxDrawdownPct,
+        winRatePct: summary.oosWinRatePct ?? summary.winRatePct,
+        profitFactor: summary.oosProfitFactor ?? summary.profitFactor,
+        tradeCount: summary.oosTradeCount ?? summary.tradeCount,
       },
     };
     setExperiments((prev) => [record, ...prev]);

@@ -935,8 +935,8 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                   <th scope="col" className="py-2.5 px-4 text-right">OOS Return</th>
                   <th scope="col" className="py-2.5 px-4 text-right">EW Bench</th>
                   <th scope="col" className="py-2.5 px-4 text-right">Raw 15m / Guarded / Daily SR</th>
-                  <th scope="col" className="py-2.5 px-4 text-right">Max DD</th>
-                  <th scope="col" className="py-2.5 px-4 text-right">Closed / Blocks</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Max DD (OOS)</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">OOS Closed / WR / PF</th>
                   <th scope="col" className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>
@@ -1010,10 +1010,18 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
                         </div>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">
-                        -{s.maxDrawdownPct.toFixed(2)}%
+                        <div>-{(s.oosMaxDrawdownPct ?? s.maxDrawdownPct).toFixed(2)}%</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          All -{s.maxDrawdownPct.toFixed(2)}%
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                        {s.tradeCount} / {s.riskBlockedCount} blk
+                        <div>
+                          {s.oosTradeCount ?? s.tradeCount} tr · {(s.oosWinRatePct ?? s.winRatePct).toFixed(0)}% · {(s.oosProfitFactor ?? s.profitFactor).toFixed(2)} PF
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          IS {s.isTradeCount ?? 0}{(s.oosBoundaryCarryOverCount ?? 0) > 0 ? ` · +${s.oosBoundaryCarryOverCount} carry` : ''} · {s.riskBlockedCount} blk
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         <button

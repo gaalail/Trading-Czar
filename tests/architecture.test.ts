@@ -7140,4 +7140,34 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       expect(row.validationFlags).not.toContain('Clean Pass');
     }
   });
+
+  it('Enforces explicit IS, OOS, and combined trade, boundary carry-over, cost, and equity-curve attribution on PortfolioBacktestSummary', () => {
+    const summaries = runPortfolioWalkForward(
+      100000,
+      260,
+      60,
+      5,
+      undefined,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      ['SPY', 'QQQ', 'NVDA', 'AAPL']
+    );
+    expect(summaries.length).toBeGreaterThan(0);
+    for (const s of summaries) {
+      expect(s.isTradeCount).toBeTypeOf('number');
+      expect(s.oosTradeCount).toBeTypeOf('number');
+      expect(s.combinedTradeCount).toBeTypeOf('number');
+      expect((s.isTradeCount ?? 0) + (s.oosTradeCount ?? 0)).toBe(s.combinedTradeCount);
+      expect(s.combinedTradeCount).toBe(s.tradeCount);
+      expect((s.oosEnteredTradeCount ?? 0) + (s.oosBoundaryCarryOverCount ?? 0)).toBe(
+        s.oosTradeCount
+      );
+      expect(s.oosGrossPnl! - s.oosFees! - s.oosSlippage!).toBeCloseTo(s.oosNetPnl!, 1);
+      expect(s.isEquityCurve?.length ?? 0).toBeGreaterThan(0);
+      expect(s.oosEquityCurve?.length ?? 0).toBe(s.oosBars);
+      expect(s.oosMaxDrawdownPct ?? 0).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(s.oosWinRatePct ?? 0)).toBe(true);
+      expect(Number.isFinite(s.oosProfitFactor ?? 0)).toBe(true);
+    }
+  });
 });

@@ -1211,9 +1211,37 @@ export interface PortfolioBacktestSummary {
   validationStatus?: ValidationStatus;
   modelProvenance?: ModelProvenance;
   maxDrawdownPct: number;
+  /** Legacy combined (IS + OOS) closed-trade stats kept for backward compatibility; prefer explicit oos* / is* / combined* fields. */
   winRatePct: number;
   profitFactor: number;
   tradeCount: number;
+  /** Explicit IS-only closed trades (exitBar < splitIndex). */
+  isTradeCount?: number;
+  isWinRatePct?: number;
+  isProfitFactor?: number;
+  /** Explicit OOS-only closed trades (exitBar >= splitIndex, exit-date attribution). */
+  oosTradeCount?: number;
+  /** OOS trades both entered and exited inside OOS (entryBar >= splitIndex && exitBar >= splitIndex). */
+  oosEnteredTradeCount?: number;
+  /** Boundary carry-over trades opened in IS (entryBar < splitIndex) and closed in OOS (exitBar >= splitIndex). */
+  oosBoundaryCarryOverCount?: number;
+  oosWinRatePct?: number;
+  oosProfitFactor?: number;
+  oosMaxDrawdownPct?: number;
+  oosGrossPnl?: number;
+  oosFees?: number;
+  oosSlippage?: number;
+  oosNetPnl?: number;
+  oosDailyReturnMeanPct?: number | null;
+  oosDailyReturnStdPct?: number | null;
+  oosDailyReturnCount?: number;
+  /** Explicit combined (IS + OOS) closed-trade stats (isTradeCount + oosTradeCount === combinedTradeCount). */
+  combinedTradeCount?: number;
+  combinedWinRatePct?: number;
+  combinedProfitFactor?: number;
+  /** Separate IS and OOS equity curves (bar-close marked). */
+  isEquityCurve?: number[];
+  oosEquityCurve?: number[];
   riskBlockedCount: number;
   finalEquity: number;
   validationFlags: string[];
