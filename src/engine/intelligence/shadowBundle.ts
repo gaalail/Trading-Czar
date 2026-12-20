@@ -280,7 +280,20 @@ export function computeViscousElasticForensics(
     ['fragile-vacuum', 'Fragile Vacuum (Low Vol / Big Move)'],
     ['participation', 'Participation (High Vol / Big Move)'],
     ['neutral', 'Neutral'],
+    ['unclassified', 'Unclassified (Missing / Pre-2.1)'],
   ];
+  const normLiq = (raw: string | undefined | null): string => {
+    const v = (raw ?? '').trim().toLowerCase();
+    if (
+      v === 'absorption' ||
+      v === 'fragile-vacuum' ||
+      v === 'participation' ||
+      v === 'neutral'
+    ) {
+      return v;
+    }
+    return 'unclassified';
+  };
 
   const resolvedPhase = resolved.filter((r) => r.czarFracturePower !== null);
   const byPowerQuadrant: PhasePowerSlice[] = [
@@ -354,13 +367,15 @@ export function computeViscousElasticForensics(
       const m = mean(powers);
       return m !== null ? Number(m.toFixed(3)) : null;
     })(),
-    byLiquidityRegime: regimeSpecs.map(([k, lbl]) =>
-      summarizeSlice(
-        k,
-        lbl,
-        resolved.filter((r) => (r.czarLiquidityRegime || 'neutral') === k)
+    byLiquidityRegime: regimeSpecs
+      .map(([k, lbl]) =>
+        summarizeSlice(
+          k,
+          lbl,
+          resolved.filter((r) => normLiq(r.czarLiquidityRegime) === k)
+        )
       )
-    ),
+      .filter((s) => s.key !== 'unclassified' || s.count > 0),
     byPowerQuadrant,
   };
 }

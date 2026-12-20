@@ -1365,11 +1365,38 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                       rows={analysis.byElasticState}
                       firstColumnLabel="CzarElasticState"
                     />
-                    <SliceTable
-                      title="6b. Viscous-Elastic Liquidity Regime"
-                      rows={analysis.byLiquidityRegime}
-                      firstColumnLabel="CzarLiquidityRegime"
-                    />
+                    <div>
+                      <SliceTable
+                        title="6b. Viscous-Elastic Liquidity Regime"
+                        rows={analysis.byLiquidityRegime}
+                        firstColumnLabel="CzarLiquidityRegime"
+                      />
+                      {(() => {
+                        const unclass = analysis.byLiquidityRegime.find(
+                          (r) => r.key === 'unclassified'
+                        );
+                        const nonNeutral = analysis.byLiquidityRegime.filter(
+                          (r) => r.key !== 'neutral' && r.key !== 'unclassified' && r.totalCount > 0
+                        );
+                        if (unclass && unclass.totalCount > 0) {
+                          return (
+                            <p className="px-4 py-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 border-t border-amber-200/70 dark:border-amber-900/50">
+                              {unclass.totalCount} of {analysis.totalRows} candidates are missing{' '}
+                              <span className="font-mono">CzarLiquidityRegime</span> (pre-2.1 export or blank column) and are labeled{' '}
+                              <span className="font-mono">unclassified</span> rather than <span className="font-mono">neutral</span>.
+                            </p>
+                          );
+                        }
+                        if (analysis.totalRows > 0 && nonNeutral.length === 0) {
+                          return (
+                            <p className="px-4 py-2 text-[11px] text-slate-600 dark:text-slate-400 border-t border-slate-200/70 dark:border-slate-800/70">
+                              All {analysis.totalRows} candidates were explicitly classified as <span className="font-mono">neutral</span> (no absorption, fragile-vacuum, or participation bars observed in this sample).
+                            </p>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
                   </div>
                   <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
                     <SliceTable

@@ -290,6 +290,19 @@ function toOptProb(raw: string | undefined): number | null {
   return n;
 }
 
+function normalizeLiquidityRegime(raw: string | undefined | null): string {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (
+    v === 'absorption' ||
+    v === 'fragile-vacuum' ||
+    v === 'participation' ||
+    v === 'neutral'
+  ) {
+    return v;
+  }
+  return 'unclassified';
+}
+
 export function isWfoShadowCsvText(csvText: string): boolean {
   const firstLine = csvText.trim().split(/\r?\n/, 1)[0] ?? '';
   const cols = parseCsvLine(firstLine).map((c) => c.trim().toLowerCase());
@@ -380,7 +393,7 @@ export function buildShadowDatasetFromAttributionRecords(
         typeof rec.czarLiquidityFriction === 'number' && Number.isFinite(rec.czarLiquidityFriction)
           ? rec.czarLiquidityFriction
           : null,
-      czarLiquidityRegime: rec.czarLiquidityRegime || 'neutral',
+      czarLiquidityRegime: normalizeLiquidityRegime(rec.czarLiquidityRegime),
       czarElasticState: rec.czarElasticState || 'neutral',
       czarTrendDelta:
         typeof rec.czarTrendDelta === 'number' && Number.isFinite(rec.czarTrendDelta)
@@ -518,9 +531,15 @@ export function parseWfoShadowCsv(
     }
   }
 
+  const idxLower = new Map<string, number>();
+  headers.forEach((h, i) => {
+    const key = h.toLowerCase();
+    if (!idxLower.has(key)) idxLower.set(key, i);
+  });
+
   const getAny = (cols: string[], names: ReadonlyArray<string>): string => {
     for (const name of names) {
-      const pos = idx.get(name);
+      const pos = idx.get(name) ?? idxLower.get(name.toLowerCase());
       if (pos !== undefined && cols[pos] !== undefined) {
         const val = cols[pos].trim();
         if (val !== '') return val;
@@ -591,7 +610,14 @@ export function parseWfoShadowCsv(
       czarElasticEnergy: toOptNumber(getAny(cols, ['CzarElasticEnergy'])),
       czarFracturePower: toOptNumber(getAny(cols, ['CzarFracturePower'])),
       czarLiquidityFriction: toOptNumber(getAny(cols, ['CzarLiquidityFriction'])),
-      czarLiquidityRegime: getAny(cols, ['CzarLiquidityRegime']) || 'neutral',
+      czarLiquidityRegime: normalizeLiquidityRegime(
+        getAny(cols, [
+          'CzarLiquidityRegime',
+          'LiquidityRegime',
+          'czar_liquidity_regime',
+          'czarLiquidityRegime',
+        ])
+      ),
       czarElasticState: getAny(cols, ['CzarElasticState']) || 'neutral',
       czarTrendDelta: toOptNumber(getAny(cols, ['CzarTrendDelta'])),
       czarVolZ: toOptNumber(getAny(cols, ['CzarVolZ'])),
@@ -963,14 +989,15 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
   const byElasticState = groupByField(rows, (r) => r.czarElasticState);
   const byLiquidityRegime = groupByField(
     rows,
-    (r) => r.czarLiquidityRegime || 'neutral',
+    (r) => normalizeLiquidityRegime(r.czarLiquidityRegime),
     {
       absorption: 'Absorption (High Vol / Small Move)',
       'fragile-vacuum': 'Fragile Vacuum (Low Vol / Big Move)',
       participation: 'Participation (High Vol / Big Move)',
       neutral: 'Neutral',
+      unclassified: 'Unclassified (Missing / Pre-2.1)',
     },
-    ['absorption', 'fragile-vacuum', 'participation', 'neutral']
+    ['absorption', 'fragile-vacuum', 'participation', 'neutral', 'unclassified']
   );
   const byExitReason = groupByField(
     resolved,
@@ -1183,20 +1210,48 @@ export function analyzeWfoShadowDataset(rows: ReadonlyArray<WfoShadowRow>): WfoS
     });
   }
 
-  const mrRegime = byRegime.find((r) => r.key === 'Mean Reverting');
-  const consRegime = byRegime.find((r) => r.key === 'Consolidation');
-  if (mrRegime && (mrRegime.avgNetPnlPct ?? 0) > 0.1) {
+  const totalSlCount = resolved.reduce((s, r) => s + (r.exitReason === 'SL' ? 1 : 0), 0);
+  const overallSlRatePct = resolved.length > 0 ? (totalSlCount / resolved.length) * 100 : 0;
+  const qualifiedRegimes = byRegime
+    .filter((r) => r.resolvedCount >= 10 && r.avgNetPnlPct !== null)
+    .sort((a, b) => (b.avgNetPnlPct ?? -Infinity) - (a.avgNetPnlPct ?? -Infinity));
+  const topRegime = qualifiedRegimes[0];
+  if (topRegime && (topRegime.avgNetPnlPct ?? 0) > 0.05) {
+    const slRateOf = (r: ShadowSliceStats) =>
+      r.resolvedCount > 0 ? (r.slCount / r.resolvedCount) * 100 : 0;
+    const fmtRegime = (r: ShadowSliceStats) => {
+      const avg = r.avgNetPnlPct ?? 0;
+      return `${r.label} (${r.resolvedCount}): ${r.winRatePct?.toFixed(1) ?? '—'}% WR, ${avg >= 0 ? '+' : ''}${avg.toFixed(3)}%, ${r.slCount} SL (${slRateOf(r).toFixed(1)}%)`;
+    };
+    const trendingRows = resolved.filter(
+      (r) => r.regime === 'Trend Up' || r.regime === 'Trend Down'
+    );
+    const rangeRows = resolved.filter(
+      (r) => r.regime === 'Mean Reverting' || r.regime === 'Consolidation'
+    );
+    const meanNet = (arr: ReadonlyArray<WfoShadowRow>) =>
+      arr.length > 0
+        ? arr.reduce((s, r) => s + (r.virtualNetPnlPct ?? 0), 0) / arr.length
+        : null;
+    const trendMean = meanNet(trendingRows);
+    const rangeMean = meanNet(rangeRows);
+    const compareText =
+      trendMean !== null && rangeMean !== null
+        ? `Trending (${trendingRows.length}): ${trendMean >= 0 ? '+' : ''}${trendMean.toFixed(3)}% avg vs non-trending (${rangeRows.length}): ${rangeMean >= 0 ? '+' : ''}${rangeMean.toFixed(3)}% avg.`
+        : '';
+    const highSlRegimes = qualifiedRegimes.filter(
+      (r) => r.slCount >= 5 && slRateOf(r) >= overallSlRatePct + 5
+    );
+    const slText =
+      highSlRegimes.length > 0
+        ? `Elevated SL rate in ${highSlRegimes.map((r) => `${r.label} (${r.slCount}/${r.resolvedCount}, ${slRateOf(r).toFixed(1)}%)`).join(', ')} vs ${overallSlRatePct.toFixed(1)}% overall.`
+        : `Stop-losses are low across the resolved sample (${totalSlCount}/${resolved.length}, ${overallSlRatePct.toFixed(1)}%).`;
     findings.push({
       id: 'regime-edge',
       severity: 'positive',
-      title: 'Mean Reverting & Consolidation Regimes Capture Positive Expectancy',
-      metricSummary: `Mean Reverting (${mrRegime.resolvedCount}): ${mrRegime.winRatePct?.toFixed(1)}% WR, +${mrRegime.avgNetPnlPct?.toFixed(3)}%${
-        consRegime
-          ? ` · Consolidation (${consRegime.resolvedCount}): ${consRegime.winRatePct?.toFixed(1)}% WR, ${(consRegime.avgNetPnlPct ?? 0) >= 0 ? '+' : ''}${consRegime.avgNetPnlPct?.toFixed(3)}%`
-          : ''
-      }`,
-      detail:
-        'Non-trending range regimes show positive virtual net return while High Volatility and Trend Up chases suffer elevated stop-loss rates.',
+      title: `${topRegime.label} Leads Regime Expectancy`,
+      metricSummary: qualifiedRegimes.slice(0, 3).map(fmtRegime).join(' · '),
+      detail: [compareText, slText].filter(Boolean).join(' '),
     });
   }
 

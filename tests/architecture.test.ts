@@ -7356,4 +7356,44 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       expect(momTrain.overlayAlignment).toBe(momInfer.overlayAlignment);
     }
   });
+
+  it('Labels missing CzarLiquidityRegime as unclassified (not neutral), parses aliases, and aligns regime-edge narrative with actual stats', () => {
+    const csvMissingLiq = [
+      'Strategy,Symbol,OpenedAt,Status,FinalAction,BlockedStage,Regime,ExitReason,VirtualNetPnlPct',
+      ...Array.from({ length: 12 }, (_, i) =>
+        `regime-ensemble,NVDA,12-10 10:${String(i).padStart(2, '0')},RESOLVED,BUY,NONE,Trend Up,TP,0.21`
+      ),
+      ...Array.from({ length: 10 }, (_, i) =>
+        `regime-ensemble,AAPL,12-10 11:${String(i).padStart(2, '0')},RESOLVED,HOLD,EV_GATE,Mean Reverting,VERTICAL,0.123`
+      ),
+      ...Array.from({ length: 10 }, (_, i) =>
+        `regime-ensemble,MSFT,12-10 12:${String(i).padStart(2, '0')},RESOLVED,HOLD,EV_GATE,Consolidation,VERTICAL,0.093`
+      ),
+      `regime-ensemble,AMD,12-10 13:00,RESOLVED,HOLD,EV_GATE,Trend Up,SL,-0.50`,
+    ].join('\n');
+    const ds = parseWfoShadowCsv(csvMissingLiq, 'missing-liq.csv');
+    expect(ds.rows.every((r) => r.czarLiquidityRegime === 'unclassified')).toBe(true);
+    const analysis = analyzeWfoShadowDataset(ds.rows);
+    expect(analysis.byLiquidityRegime.find((r) => r.key === 'unclassified')?.totalCount).toBe(33);
+    expect(analysis.byLiquidityRegime.find((r) => r.key === 'neutral')).toBeUndefined();
+
+    const ve = computeViscousElasticForensics(ds.rows);
+    expect(ve.byLiquidityRegime.find((r) => r.key === 'unclassified')?.count).toBe(33);
+    expect(ve.byLiquidityRegime.find((r) => r.key === 'neutral')?.count).toBe(0);
+
+    const regimeEdge = analysis.findings.find((f) => f.id === 'regime-edge');
+    expect(regimeEdge?.title).toBe('Trend Up Leads Regime Expectancy');
+    expect(regimeEdge?.detail).toContain('Stop-losses are low');
+    expect(regimeEdge?.detail).toContain('1/33');
+    expect(regimeEdge?.detail).not.toContain('elevated stop-loss');
+
+    const csvWithAlias = [
+      'Strategy,Symbol,OpenedAt,Status,FinalAction,BlockedStage,Regime,liquidity_regime_ignored,liquidityregime,ExitReason,VirtualNetPnlPct',
+      'regime-ensemble,NVDA,12-10 10:00,RESOLVED,BUY,NONE,Trend Up,,Absorption,TP,0.20',
+      'regime-ensemble,AMD,12-10 10:15,RESOLVED,BUY,NONE,Trend Up,,fragile-vacuum,SL,-0.10',
+    ].join('\n');
+    const aliasDs = parseWfoShadowCsv(csvWithAlias, 'alias.csv');
+    expect(aliasDs.rows[0].czarLiquidityRegime).toBe('absorption');
+    expect(aliasDs.rows[1].czarLiquidityRegime).toBe('fragile-vacuum');
+  });
 });
