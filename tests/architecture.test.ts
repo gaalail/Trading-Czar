@@ -7170,4 +7170,139 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       expect(Number.isFinite(s.oosProfitFactor ?? 0)).toBe(true);
     }
   });
+
+  it('Enforces live vs shadow-only sleeve isolation across entries, exits, allocator weights, Alpaca OMS targets, and EV cost-buffer floors', () => {
+    // 1. Default lane assignments match tentative rework
+    expect(STRATEGIES['regime-ensemble'].sleeveMode).toBe('live');
+    expect(STRATEGIES['neural-perceptron'].sleeveMode).toBe('live');
+    expect(STRATEGIES['mean-reversion'].sleeveMode).toBe('shadow-only');
+    expect(STRATEGIES['neural-perceptron'].minEvFloorBps).toBe(12);
+    expect(STRATEGIES['neural-perceptron'].evBufferMultiplier).toBe(0.85);
+
+    // 2. Shadow-only sleeve records attribution telemetry, opens zero live BUYs, gets 0 allocator weight,
+    //    is excluded from OMS targets even if holding legacy shares, and still exits safely on stop breach
+    const baseRaw = generateRawSeries('NVDA', 50, 777).rawCandles;
+    const baseNvda = enrichMarketIntelligence(baseRaw);
+    const spyRaw = generateRawSeries('SPY', 50, 778).rawCandles;
+    const market: Record<SymbolId, Candle[]> = {
+      NVDA: baseNvda.map((c, idx, arr) =>
+        idx === arr.length - 1
+          ? {
+              ...c,
+              isRegularHours: true,
+              timestamp: '12-10 10:45',
+              zScore20: -2.1,
+              rsi14: 26,
+              liquiditySweepReclaim: true,
+              vwapReclaim: true,
+              clv: 0.75,
+              rvol20: 1.4,
+            }
+          : c
+      ),
+      SPY: enrichMarketIntelligence(spyRaw).map((c, idx, arr) =>
+        idx === arr.length - 1 ? { ...c, isRegularHours: true, timestamp: '12-10 10:45' } : c
+      ),
+    };
+
+    const sleeves = {
+      'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, market),
+      'mean-reversion': createInitialPortfolio('mean-reversion', 100000, market),
+      'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, market),
+    };
+
+    const testConfigs = {
+      'neural-perceptron': { ...STRATEGIES['neural-perceptron'] },
+      'mean-reversion': {
+        ...STRATEGIES['mean-reversion'],
+        sleeveMode: 'shadow-only' as const,
+        confidenceThreshold: 0.52,
+        useMetaLabeling: false,
+        useEvKellyGate: false,
+      },
+      'regime-ensemble': { ...STRATEGIES['regime-ensemble'] },
+    };
+
+    const initAlloc = createInitialMetaAllocator(100000, market, sleeves, 'NVDA', undefined, testConfigs);
+    expect(initAlloc.currentWeights['mean-reversion']).toBe(0);
+    expect(
+      initAlloc.currentWeights['neural-perceptron'] + initAlloc.currentWeights['regime-ensemble']
+    ).toBeCloseTo(1, 3);
+    expect(initAlloc.currentWeights['regime-ensemble']).toBeGreaterThan(
+      initAlloc.currentWeights['neural-perceptron']
+    );
+
+    const stepped = stepDeskSleeves(sleeves, market, testConfigs, true, DEFAULT_RISK_LIMITS, {
+      entriesEnabled: true,
+      activeSymbol: 'NVDA',
+      metaAllocator: initAlloc,
+    });
+    expect(stepped.sleeves['mean-reversion'].positions.NVDA.quantity).toBe(0);
+    expect(stepped.sleeves['mean-reversion'].trades.length).toBe(0);
+    expect(stepped.sleeves['mean-reversion'].attributionLog?.length ?? 0).toBeGreaterThan(0);
+    expect(stepped.metaAllocator.currentWeights['mean-reversion']).toBe(0);
+    expect(
+      stepped.metaAllocator.currentWeights['neural-perceptron'] +
+        stepped.metaAllocator.currentWeights['regime-ensemble']
+    ).toBeCloseTo(1, 3);
+
+    // 3. Alpaca OMS excludes shadow-only legacy shares from desk target aggregation
+    const legacyMr = createInitialPortfolio('mean-reversion', 100000, market);
+    legacyMr.positions.NVDA.quantity = 50;
+    legacyMr.positions.NVDA.avgEntryPrice = market.NVDA[market.NVDA.length - 1].close;
+    const legacyNe = createInitialPortfolio('neural-perceptron', 100000, market);
+    legacyNe.positions.NVDA.quantity = 10;
+    legacyNe.positions.NVDA.avgEntryPrice = market.NVDA[market.NVDA.length - 1].close;
+    const omsTargets = aggregateDeskTargetPositions(
+      {
+        'neural-perceptron': legacyNe,
+        'mean-reversion': legacyMr,
+        'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, market),
+      },
+      market,
+      testConfigs
+    );
+    expect(omsTargets.NVDA.deskQty).toBe(10);
+
+    // 4. Shadow-only legacy position still exits safely on stop-loss breach
+    const latestNvda = market.NVDA[market.NVDA.length - 1];
+    legacyMr.positions.NVDA.avgEntryPrice = latestNvda.close * 1.05;
+    legacyMr.positions.NVDA.openedAtIndex = latestNvda.index - 2;
+    legacyMr.positions.NVDA.openedAtTimestamp = market.NVDA[market.NVDA.length - 3].timestamp;
+    const stopStep = stepDeskSleeves(
+      {
+        'neural-perceptron': createInitialPortfolio('neural-perceptron', 100000, market),
+        'mean-reversion': legacyMr,
+        'regime-ensemble': createInitialPortfolio('regime-ensemble', 100000, market),
+      },
+      market,
+      testConfigs,
+      true,
+      { ...DEFAULT_RISK_LIMITS, enforceMarketHours: false, flattenBeforeClose: false },
+      { entriesEnabled: true, activeSymbol: 'NVDA', metaAllocator: initAlloc }
+    );
+    expect(stopStep.sleeves['mean-reversion'].positions.NVDA.quantity).toBe(0);
+    expect(stopStep.sleeves['mean-reversion'].trades.some((t) => t.side === 'SELL')).toBe(true);
+
+    // 5. Momentum EV cost-buffer hysteresis raises the EV floor cleanly above Ensemble baseline
+    const refBar = { ...latestNvda, isRegularHours: true, timestamp: '12-10 10:45' };
+    const momEv = computeSessionEvAndKelly({
+      candle: refBar,
+      config: STRATEGIES['neural-perceptron'],
+      guards: computeAtrScaledRiskGuards(refBar, STRATEGIES['neural-perceptron']),
+      winProb: 0.56,
+      effectiveMaxBars: 16,
+      assumedEquity: 100000,
+    });
+    const ensEv = computeSessionEvAndKelly({
+      candle: refBar,
+      config: STRATEGIES['regime-ensemble'],
+      guards: computeAtrScaledRiskGuards(refBar, STRATEGIES['regime-ensemble']),
+      winProb: 0.56,
+      effectiveMaxBars: 16,
+      assumedEquity: 100000,
+    });
+    expect(momEv.evFloorBps).toBeGreaterThan(ensEv.evFloorBps);
+    expect(momEv.evFloorBps).toBeGreaterThanOrEqual(12);
+  });
 });

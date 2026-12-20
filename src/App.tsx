@@ -58,6 +58,7 @@ import {
 } from './engine/intelligence/discovery';
 import {
   computeAllocatorStats,
+  computeParityWeights,
   createInitialMetaAllocator,
 } from './engine/intelligence/allocator';
 import { enrichMarketIntelligence, stripCandleToRaw } from './engine/intelligence/indicators';
@@ -290,7 +291,14 @@ function hydrateClientSession(): {
               decisionsByStrategy,
               metaAllocator:
                 parsed.metaAllocator ??
-                createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, anchorSymbol),
+                createInitialMetaAllocator(
+                  INITIAL_CAPITAL,
+                  candlesBySymbol,
+                  sleeves,
+                  anchorSymbol,
+                  undefined,
+                  strategyConfigs
+                ),
             },
             activeSymbol: anchorSymbol,
             activeStrategyId:
@@ -398,7 +406,14 @@ function createWorkspace(
   }
 
   const anchorSymbol = candlesBySymbol.NVDA ? 'NVDA' : activeSymbols[0];
-  let metaAllocator = createInitialMetaAllocator(INITIAL_CAPITAL, candlesBySymbol, sleeves, anchorSymbol);
+  let metaAllocator = createInitialMetaAllocator(
+    INITIAL_CAPITAL,
+    candlesBySymbol,
+    sleeves,
+    anchorSymbol,
+    undefined,
+    strategyConfigs
+  );
 
   for (let step = 0; step < warmupSteps; step++) {
     for (const symbol of activeSymbols) {
@@ -706,7 +721,14 @@ export function App() {
         decisionsByStrategy: decisions,
         metaAllocator:
           data.metaAllocator ??
-          createInitialMetaAllocator(INITIAL_CAPITAL, candles, sleeves, fallbackSym),
+          createInitialMetaAllocator(
+            INITIAL_CAPITAL,
+            candles,
+            sleeves,
+            fallbackSym,
+            undefined,
+            data.strategyConfigs
+          ),
       }));
     }
   }, []);
@@ -1594,13 +1616,27 @@ export function App() {
   };
 
   const handleUpdateStrategyConfig = (patch: Partial<StrategyConfig>) => {
-    setStrategyConfigs((prev) => ({
-      ...prev,
+    const nextConfigs = {
+      ...strategyConfigs,
       [activeStrategyId]: {
-        ...prev[activeStrategyId],
+        ...strategyConfigs[activeStrategyId],
         ...patch,
       },
-    }));
+    };
+    setStrategyConfigs(nextConfigs);
+    if (patch.sleeveMode !== undefined) {
+      setWorkspace((prev) => {
+        if (!prev.metaAllocator) return prev;
+        const bucket = prev.metaAllocator.regimeWeights[prev.metaAllocator.activeRegime];
+        return {
+          ...prev,
+          metaAllocator: {
+            ...prev.metaAllocator,
+            currentWeights: computeParityWeights(bucket, prev.sleeves, nextConfigs),
+          },
+        };
+      });
+    }
     syncLiveConfig({ strategyConfigs: { [activeStrategyId]: patch } });
   };
 
@@ -2942,15 +2978,24 @@ export function App() {
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="inline-block w-2 h-2 rounded-xs bg-sky-500 dark:bg-sky-400" />
-                        Momentum {(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}%
+                        Momentum{' '}
+                        {strategyConfigs['neural-perceptron']?.sleeveMode === 'shadow-only'
+                          ? 'SHADOW'
+                          : `${(workspace.metaAllocator.currentWeights['neural-perceptron'] * 100).toFixed(0)}%`}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="inline-block w-2 h-2 rounded-xs bg-amber-500 dark:bg-amber-400" />
-                        Mean-Rev {(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}%
+                        Mean-Rev{' '}
+                        {strategyConfigs['mean-reversion']?.sleeveMode === 'shadow-only'
+                          ? 'SHADOW'
+                          : `${(workspace.metaAllocator.currentWeights['mean-reversion'] * 100).toFixed(0)}%`}
                       </span>
                       <span className="inline-flex items-center gap-1.5">
                         <span className="inline-block w-2 h-2 rounded-xs bg-emerald-500 dark:bg-emerald-400" />
-                        Ensemble {(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%
+                        Ensemble{' '}
+                        {strategyConfigs['regime-ensemble']?.sleeveMode === 'shadow-only'
+                          ? 'SHADOW'
+                          : `${(workspace.metaAllocator.currentWeights['regime-ensemble'] * 100).toFixed(0)}%`}
                       </span>
                     </div>
                     {activeSpectralSummary && (
@@ -3995,6 +4040,7 @@ export function App() {
             <StrategyConfigView
               activeStrategyId={activeStrategyId}
               strategyConfig={currentStrategyConfig}
+              allStrategyConfigs={strategyConfigs}
               weights={activePortfolio.weights}
               weightUpdates={activePortfolio.weightUpdates}
               metaWeights={activePortfolio.metaWeights}

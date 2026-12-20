@@ -9,6 +9,7 @@ import {
   fetchPublicMacroContext,
 } from '../engine/data/publicFeeds';
 import {
+  computeParityWeights,
   createInitialMetaAllocator,
   stepMetaAllocator,
 } from '../engine/intelligence/allocator';
@@ -584,7 +585,9 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       INITIAL_CAPITAL,
       candlesBySymbol,
       sleeves,
-      anchor
+      anchor,
+      undefined,
+      strategyConfigs
     );
     return { sleeves, decisionsByStrategy, metaAllocator };
   }
@@ -906,7 +909,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             nextCandles,
             nextSleeves,
             canonicalSymbol,
-            researchAnalytics.spectralControl
+            researchAnalytics.spectralControl,
+            liveState.strategyConfigs
           );
         let nextDecisions = liveState.decisionsByStrategy;
         let nextFlattenDate = liveState.lastFlattenDateEt;
@@ -975,6 +979,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             {
               spectralSummary: researchAnalytics.spectralControl ?? undefined,
               enableSpectralControl: liveState.riskLimits.enableSpectralControl !== false,
+              strategyConfigs: liveState.strategyConfigs,
             }
           );
           nextFlattenDate = etClock.dateKey;
@@ -1213,7 +1218,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
                 nextSleeves,
                 postExitEquities,
                 nextCandles,
-                canonicalSymbol
+                canonicalSymbol,
+                { strategyConfigs: liveState.strategyConfigs }
               );
             } else if (anyHighWaterUpdated) {
               nextSleeves = updatedSleeves;
@@ -1475,6 +1481,11 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       throw new Error(`${symbol} is not loaded in active desk market data yet.`);
     }
     const cfgStrat = liveState.strategyConfigs[strategyId];
+    if (side === 'BUY' && cfgStrat.sleeveMode === 'shadow-only') {
+      throw new Error(
+        `${cfgStrat.name} is parked in shadow-only mode. Switch it to Live Test before placing manual BUY orders.`
+      );
+    }
     const activeQuantSignal = liveState.liveQuant?.symbols?.[symbol];
     const executed = executeOrder(
       liveState.sleeves[strategyId],
@@ -1866,6 +1877,14 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         }
       }
       liveState.strategyConfigs = updated;
+      if (liveState.metaAllocator) {
+        const bucket =
+          liveState.metaAllocator.regimeWeights[liveState.metaAllocator.activeRegime];
+        liveState.metaAllocator = {
+          ...liveState.metaAllocator,
+          currentWeights: computeParityWeights(bucket, liveState.sleeves, updated),
+        };
+      }
     }
     if (
       patch.resetWeightsStrategyId &&

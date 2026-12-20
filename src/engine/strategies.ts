@@ -132,13 +132,16 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     metaThreshold: 0.45,
     maxHoldingBars: 16,
     czarIntegrationMode: 'active',
+    sleeveMode: 'live',
+    evBufferMultiplier: 0.85,
+    minEvFloorBps: 12,
   },
   'mean-reversion': {
     id: 'mean-reversion',
     version: '1.9.1',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Statistical arbitrage engine targeting 20-bar, VWAP, and SPY beta-residual dislocations with Czar Factor 2.1 elastic-dip protection, live RLE/LAA/CIS/VTP quality overlay, dynamic ER×RVOL exits, and EV/Kelly sizing.',
+      'Parked in shadow-only lane to collect untouched out-of-time telemetry (legacy dip thesis & TDR failed FDR) without consuming live capital, desk caps, or broker orders.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
@@ -158,13 +161,16 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     metaThreshold: 0.45,
     maxHoldingBars: 14,
     czarIntegrationMode: 'active',
+    sleeveMode: 'shadow-only',
+    evBufferMultiplier: 0.35,
+    minEvFloorBps: 5,
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
     version: '1.9.1',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Combines ATR volatility parity, ADX(14), Czar Factor 2.1 routing, live RLE/LAA/CIS/VTP cross-sectional leadership signals, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
+      'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, live RLE/LAA/CIS/VTP cross-sectional leadership signals, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -184,6 +190,9 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     metaThreshold: 0.45,
     maxHoldingBars: 18,
     czarIntegrationMode: 'active',
+    sleeveMode: 'live',
+    evBufferMultiplier: 0.35,
+    minEvFloorBps: 5,
   },
 };
 
@@ -629,7 +638,15 @@ export function computeSessionEvAndKelly(params: {
   const riskBps = Math.max(25, empLossPct * 10000 * riskHorizonFactor);
   const grossEvBps = pWin * rewardBps - (1 - pWin) * riskBps;
   const netEvBps = Number((grossEvBps - roundTripCostBps - volFrictionBps).toFixed(2));
-  const evFloorBps = Number(Math.max(5, roundTripCostBps * 0.35).toFixed(2));
+  const evFloorMult =
+    typeof config.evBufferMultiplier === 'number' && Number.isFinite(config.evBufferMultiplier)
+      ? Math.max(0.1, config.evBufferMultiplier)
+      : 0.35;
+  const evFloorMin =
+    typeof config.minEvFloorBps === 'number' && Number.isFinite(config.minEvFloorBps)
+      ? Math.max(0, config.minEvFloorBps)
+      : 5;
+  const evFloorBps = Number(Math.max(evFloorMin, roundTripCostBps * evFloorMult).toFixed(2));
 
   // True cost-adjusted half-Kelly scaling across [0.55, 1.15] proportional to net edge per unit reward
   const netEdgeFraction = Math.max(0, netEvBps / Math.max(1, rewardBps));

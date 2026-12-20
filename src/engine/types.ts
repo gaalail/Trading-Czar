@@ -442,7 +442,19 @@ export interface StrategyConfig {
    * - 'observational' | 'shadow-gate' | 'shadow-score': strictly read-only shadow telemetry
    */
   czarIntegrationMode?: CzarIntegrationMode;
+  /**
+   * Execution lane separating live paper testing from strictly observational shadow data collection:
+   * - 'live': participates in live capital allocation, shared desk exposure caps, and Alpaca OMS targets
+   * - 'shadow-only': evaluates signals, shadow trades, competing risks, and Czar attribution with zero live BUY execution, zero allocator weight, and zero broker OMS targets
+   */
+  sleeveMode?: SleeveExecutionMode;
+  /** Multiplier on round-trip cost (bps) for the EV admission floor (default 0.35). */
+  evBufferMultiplier?: number;
+  /** Minimum EV floor (bps) required to admit a new BUY (default 5). */
+  minEvFloorBps?: number;
 }
+
+export type SleeveExecutionMode = 'live' | 'shadow-only';
 
 export type CzarIntegrationMode = 'observational' | 'shadow-gate' | 'shadow-score' | 'active';
 

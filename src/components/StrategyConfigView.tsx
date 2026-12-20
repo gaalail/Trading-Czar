@@ -16,6 +16,7 @@ import { cn } from '../lib/utils';
 interface StrategyConfigViewProps {
   activeStrategyId: StrategyId;
   strategyConfig: StrategyConfig;
+  allStrategyConfigs?: Record<StrategyId, StrategyConfig>;
   weights: StrategyWeights;
   weightUpdates: number;
   metaWeights: MetaLabelWeights;
@@ -40,6 +41,7 @@ interface StrategyConfigViewProps {
 export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
   activeStrategyId,
   strategyConfig,
+  allStrategyConfigs,
   weights,
   weightUpdates,
   metaWeights,
@@ -101,6 +103,8 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {STRATEGY_LIST.map((strat) => {
               const selected = strat.id === activeStrategyId;
+              const laneMode = allStrategyConfigs?.[strat.id]?.sleeveMode ?? strat.sleeveMode ?? 'live';
+              const isShadowOnly = laneMode === 'shadow-only';
               return (
                 <button
                   key={strat.id}
@@ -113,8 +117,20 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                       : 'border-slate-200/80 dark:border-slate-800/80 desk-surface-muted hover:border-slate-300 dark:hover:border-slate-700'
                   )}
                 >
-                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {strat.name}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {strat.name}
+                    </div>
+                    <span
+                      className={cn(
+                        'font-mono text-[10px] font-semibold tracking-wide shrink-0 mt-0.5',
+                        isShadowOnly
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      )}
+                    >
+                      {isShadowOnly ? 'SHADOW' : 'LIVE'}
+                    </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
                     {strat.summary}
@@ -122,6 +138,27 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
                 </button>
               );
             })}
+          </div>
+
+          <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Execution Lane (Live Test vs. Shadow-Only)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Shadow-only keeps counterfactual trades, competing risks, and Czar attribution running without live BUY orders, allocator weight, or Alpaca OMS targets.
+                </div>
+              </div>
+              <Switch
+                ariaLabel="Toggle sleeve execution lane between Live Test and Shadow-Only"
+                checked={(strategyConfig.sleeveMode ?? 'live') === 'live'}
+                onCheckedChange={(checked) =>
+                  onUpdateConfig({ sleeveMode: checked ? 'live' : 'shadow-only' })
+                }
+                statusLabel={(strategyConfig.sleeveMode ?? 'live') === 'live' ? 'Live Test' : 'Shadow-Only'}
+              />
+            </div>
           </div>
 
           <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-5 grid grid-cols-1 sm:grid-cols-2 gap-6">
@@ -312,6 +349,56 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
               />
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
                 Max holding bars before vertical barrier exit resolves and labels trade outcome.
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="ev-floor-slider" className="font-medium text-slate-700 dark:text-slate-300">
+                  EV Minimum Floor
+                </label>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {(strategyConfig.minEvFloorBps ?? 5).toFixed(0)} bps
+                </span>
+              </div>
+              <input
+                id="ev-floor-slider"
+                type="range"
+                min={0}
+                max={30}
+                step={1}
+                value={Math.round(strategyConfig.minEvFloorBps ?? 5)}
+                onChange={(e) => onUpdateConfig({ minEvFloorBps: Number(e.target.value) })}
+                className="tc-range"
+              />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                Minimum cost-cleared net EV required to admit a new BUY (damps marginal churn).
+              </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-xs mb-2">
+                <label htmlFor="ev-mult-slider" className="font-medium text-slate-700 dark:text-slate-300">
+                  EV Cost-Buffer Multiplier
+                </label>
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {(strategyConfig.evBufferMultiplier ?? 0.35).toFixed(2)}×
+                </span>
+              </div>
+              <input
+                id="ev-mult-slider"
+                type="range"
+                min={25}
+                max={150}
+                step={5}
+                value={Math.round((strategyConfig.evBufferMultiplier ?? 0.35) * 100)}
+                onChange={(e) =>
+                  onUpdateConfig({ evBufferMultiplier: Number(e.target.value) / 100 })
+                }
+                className="tc-range"
+              />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                Scales the EV admission floor as a multiple of estimated round-trip friction.
               </p>
             </div>
           </div>

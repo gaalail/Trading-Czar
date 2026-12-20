@@ -5,6 +5,7 @@ import type {
   DeskRegime,
   PortfolioState,
   SpectralControlSummary,
+  StrategyConfig,
   StrategyId,
   SymbolId,
 } from '../types';
@@ -13,21 +14,30 @@ const STRATEGY_IDS: StrategyId[] = ['neural-perceptron', 'mean-reversion', 'regi
 const BARS_PER_YEAR_15M = 252 * 26;
 const RF_PER_BAR_15M = 0.045 / BARS_PER_YEAR_15M;
 
+function isShadowOnlySleeve(
+  sid: StrategyId,
+  strategyConfigs?: Partial<Record<StrategyId, StrategyConfig>> | null
+): boolean {
+  return strategyConfigs?.[sid]?.sleeveMode === 'shadow-only';
+}
+
+// Empirical live-test priors: Ensemble anchors every regime, Momentum stays variance-capped,
+// and Mean-Reversion remains minimal even if manually toggled back from shadow-only.
 export const DEFAULT_REGIME_PRIORS: Record<DeskRegime, Record<StrategyId, number>> = {
   TREND: {
-    'neural-perceptron': 0.46,
-    'mean-reversion': 0.18,
-    'regime-ensemble': 0.36,
+    'neural-perceptron': 0.34,
+    'mean-reversion': 0.1,
+    'regime-ensemble': 0.56,
   },
   MEAN_REVERT: {
     'neural-perceptron': 0.18,
-    'mean-reversion': 0.52,
-    'regime-ensemble': 0.3,
+    'mean-reversion': 0.1,
+    'regime-ensemble': 0.72,
   },
   CHOP: {
     'neural-perceptron': 0.18,
-    'mean-reversion': 0.5,
-    'regime-ensemble': 0.32,
+    'mean-reversion': 0.1,
+    'regime-ensemble': 0.72,
   },
 };
 
@@ -74,11 +84,16 @@ export function detectDeskRegime(marketBySymbol: Record<SymbolId, Candle[]>): De
 
 export function computeParityWeights(
   rawWeights: Record<StrategyId, number>,
-  sleeves?: Record<StrategyId, PortfolioState> | null
+  sleeves?: Record<StrategyId, PortfolioState> | null,
+  strategyConfigs?: Partial<Record<StrategyId, StrategyConfig>> | null
 ): Record<StrategyId, number> {
   const adjusted = {} as Record<StrategyId, number>;
   let sum = 0;
   for (const sid of STRATEGY_IDS) {
+    if (isShadowOnlySleeve(sid, strategyConfigs)) {
+      adjusted[sid] = 0;
+      continue;
+    }
     const base = Math.max(0.05, rawWeights[sid] ?? 1 / 3);
     const ddPct = sleeves?.[sid]?.maxDrawdownPct ?? 0;
     const parityScale = 1 / (1 + Math.max(0, ddPct) * 0.35);
@@ -89,7 +104,8 @@ export function computeParityWeights(
 
   const normalized = {} as Record<StrategyId, number>;
   for (const sid of STRATEGY_IDS) {
-    normalized[sid] = Number((adjusted[sid] / Math.max(1e-8, sum)).toFixed(4));
+    normalized[sid] =
+      sum > 1e-8 ? Number((adjusted[sid] / sum).toFixed(4)) : 0;
   }
   return normalized;
 }
@@ -110,11 +126,16 @@ export function createInitialMetaAllocator(
   marketBySymbol: Record<SymbolId, Candle[]>,
   sleeves?: Record<StrategyId, PortfolioState> | null,
   activeSymbol: SymbolId = 'NVDA',
-  spectralSummaryOverride?: SpectralControlSummary | null
+  spectralSummaryOverride?: SpectralControlSummary | null,
+  strategyConfigs?: Partial<Record<StrategyId, StrategyConfig>> | null
 ): DeskMetaAllocatorState {
   const regimeWeights = cloneRegimeWeights();
   const activeRegime = detectDeskRegime(marketBySymbol);
-  const currentWeights = computeParityWeights(regimeWeights[activeRegime], sleeves);
+  const currentWeights = computeParityWeights(
+    regimeWeights[activeRegime],
+    sleeves,
+    strategyConfigs
+  );
   const spectralSummary =
     spectralSummaryOverride !== undefined
       ? spectralSummaryOverride
@@ -159,6 +180,7 @@ export function stepMetaAllocator(
   options?: {
     spectralSummary?: SpectralControlSummary | null;
     enableSpectralControl?: boolean;
+    strategyConfigs?: Partial<Record<StrategyId, StrategyConfig>> | null;
   }
 ): DeskMetaAllocatorState {
   const base =
@@ -168,10 +190,19 @@ export function stepMetaAllocator(
       marketBySymbol,
       postSleeves,
       activeSymbol,
-      options?.spectralSummary
+      options?.spectralSummary,
+      options?.strategyConfigs
     );
 
-  // Strictly causal: multiply pre-bar weights w_t by realized sleeve returns r_{t+1}
+  // Strictly causal: multiply pre-bar live weights w_t by realized sleeve returns r_{t+1}
+  const activeStrategyIds = STRATEGY_IDS.filter(
+    (sid) => !isShadowOnlySleeve(sid, options?.strategyConfigs)
+  );
+  const effectivePreWeights = computeParityWeights(
+    base.currentWeights,
+    null,
+    options?.strategyConfigs
+  );
   const realizedReturns = {} as Record<StrategyId, number>;
   let blendedReturn = 0;
   for (const sid of STRATEGY_IDS) {
@@ -179,7 +210,13 @@ export function stepMetaAllocator(
     const nextEq = postEquities[sid] ?? prevEq;
     const ret = (nextEq - prevEq) / prevEq;
     realizedReturns[sid] = ret;
-    blendedReturn += (base.currentWeights[sid] ?? 1 / 3) * ret;
+    if (!isShadowOnlySleeve(sid, options?.strategyConfigs)) {
+      const weight =
+        activeStrategyIds.length > 0 && (base.currentWeights[sid] ?? 0) > 0 && !options?.strategyConfigs
+          ? base.currentWeights[sid]
+          : (effectivePreWeights[sid] ?? 0);
+      blendedReturn += weight * ret;
+    }
   }
 
   const nextEquity = Number((base.equity * (1 + blendedReturn)).toFixed(2));
@@ -215,11 +252,15 @@ export function stepMetaAllocator(
     let rawSum = 0;
 
     for (const sid of STRATEGY_IDS) {
-      const retBpsPct = Math.max(-3, Math.min(3, realizedReturns[sid] * 100));
-      const hedgeUpdated = (prevBucketWeights[sid] ?? 1 / 3) * Math.exp(eta * retBpsPct);
-      const meanReverted =
-        hedgeUpdated * decay + DEFAULT_REGIME_PRIORS[regimeBucket][sid] * (1 - decay);
-      updatedBucketRaw[sid] = Math.max(0.08, meanReverted);
+      if (isShadowOnlySleeve(sid, options?.strategyConfigs)) {
+        updatedBucketRaw[sid] = Math.max(0.08, prevBucketWeights[sid] ?? DEFAULT_REGIME_PRIORS[regimeBucket][sid]);
+      } else {
+        const retBpsPct = Math.max(-3, Math.min(3, realizedReturns[sid] * 100));
+        const hedgeUpdated = (prevBucketWeights[sid] ?? 1 / 3) * Math.exp(eta * retBpsPct);
+        const meanReverted =
+          hedgeUpdated * decay + DEFAULT_REGIME_PRIORS[regimeBucket][sid] * (1 - decay);
+        updatedBucketRaw[sid] = Math.max(0.08, meanReverted);
+      }
       rawSum += updatedBucketRaw[sid];
     }
 
@@ -236,29 +277,42 @@ export function stepMetaAllocator(
     };
 
     nextRegime = detectDeskRegime(marketBySymbol);
-    nextCurrentWeights = computeParityWeights(nextRegimeWeights[nextRegime], postSleeves);
+    nextCurrentWeights = computeParityWeights(
+      nextRegimeWeights[nextRegime],
+      postSleeves,
+      options?.strategyConfigs
+    );
     if (options?.spectralSummary === undefined) {
       nextSpectralSummary = computeSpectralControlSummary(marketBySymbol, { lookbackBars: 120 });
     }
     if (
       options?.enableSpectralControl !== false &&
       nextSpectralSummary &&
-      nextSpectralSummary.diversificationScale < 0.92
+      nextSpectralSummary.diversificationScale < 0.92 &&
+      activeStrategyIds.length > 1
     ) {
-      // Under elevated correlation crowding, pull sleeve weights gently toward balanced parity
+      // Under elevated correlation crowding, pull active live sleeve weights gently toward balanced parity
       const blendAlpha = Math.min(0.25, (0.92 - nextSpectralSummary.diversificationScale) * 0.9);
       const smoothed = {} as Record<StrategyId, number>;
       let sSum = 0;
+      const targetParity = 1 / activeStrategyIds.length;
       for (const sid of STRATEGY_IDS) {
-        const val = nextCurrentWeights[sid] * (1 - blendAlpha) + (1 / STRATEGY_IDS.length) * blendAlpha;
+        if (isShadowOnlySleeve(sid, options?.strategyConfigs)) {
+          smoothed[sid] = 0;
+          continue;
+        }
+        const val = nextCurrentWeights[sid] * (1 - blendAlpha) + targetParity * blendAlpha;
         smoothed[sid] = val;
         sSum += val;
       }
       for (const sid of STRATEGY_IDS) {
-        nextCurrentWeights[sid] = Number((smoothed[sid] / Math.max(1e-8, sSum)).toFixed(4));
+        nextCurrentWeights[sid] =
+          sSum > 1e-8 ? Number((smoothed[sid] / sSum).toFixed(4)) : 0;
       }
     }
-    const hasNonZeroReturn = Object.values(realizedReturns).some((r) => Math.abs(r) > 1e-8);
+    const hasNonZeroReturn = activeStrategyIds.some(
+      (sid) => Math.abs(realizedReturns[sid]) > 1e-8
+    );
     if (hasNonZeroReturn) {
       nextUpdates = base.updates + 1;
     }

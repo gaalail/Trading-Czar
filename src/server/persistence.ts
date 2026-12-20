@@ -700,9 +700,21 @@ export function createSqlitePersistence(
       return createEmptyLiveState();
     }
 
-    const strategyConfigs =
-      getKvJson<LiveDeskServerState['strategyConfigs']>('strategyConfigs') ??
-      cloneDefaultStrategyConfigs();
+    const defaultStrategyConfigs = cloneDefaultStrategyConfigs();
+    const savedStrategyConfigs =
+      getKvJson<LiveDeskServerState['strategyConfigs']>('strategyConfigs');
+    const strategyConfigs = { ...defaultStrategyConfigs };
+    if (savedStrategyConfigs && typeof savedStrategyConfigs === 'object') {
+      for (const strat of STRATEGY_LIST) {
+        const savedCfg = savedStrategyConfigs[strat.id];
+        if (savedCfg && typeof savedCfg === 'object') {
+          strategyConfigs[strat.id] = {
+            ...defaultStrategyConfigs[strat.id],
+            ...savedCfg,
+          };
+        }
+      }
+    }
     const riskLimits =
       getKvJson<RiskLimits>('riskLimits') ?? { ...DEFAULT_RISK_LIMITS };
     const metaAllocator =

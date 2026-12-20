@@ -77,7 +77,7 @@ export function aggregateDeskTargetPositions(
   for (const strat of STRATEGY_LIST) {
     const pf = sleeves[strat.id];
     const cfg = strategyConfigs[strat.id];
-    if (!pf || !cfg) continue;
+    if (!pf || !cfg || cfg.sleeveMode === 'shadow-only') continue;
 
     for (const [sym, pos] of Object.entries(pf.positions)) {
       if (!pos || pos.quantity <= 0 || pos.avgEntryPrice <= 0) continue;

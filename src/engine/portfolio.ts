@@ -2122,7 +2122,9 @@ export function stepAISignals(
     }
 
     // Phase 3: Rank BUY candidates cross-sectionally by highest conviction & score (eliminates NVDA-first bias)
-    if (entriesEnabled) {
+    // Shadow-only sleeves keep shadow labeling & attribution active above, but never open live BUY positions.
+    const isShadowOnlyLane = config.sleeveMode === 'shadow-only';
+    if (entriesEnabled && !isShadowOnlyLane) {
       const cooldownSkippedSymbols = new Set<SymbolId>();
       const riskRejectedSymbols = new Set<SymbolId>();
       const buyCandidates = evaluated
@@ -2304,6 +2306,7 @@ export function stepDeskSleeves(
       symbolStackRatio: {} as Record<SymbolId, number>,
     };
     for (const strat of STRATEGY_LIST) {
+      if (strategyConfigs[strat.id]?.sleeveMode === 'shadow-only') continue;
       const pf = currentSleeves[strat.id];
       const eq = Math.max(1, computeTotalEquity(pf, marketBySymbol));
       nextExp.totalInvestedRatio += Math.max(0, eq - pf.cash) / eq;
@@ -2349,13 +2352,19 @@ export function stepDeskSleeves(
 
   // Priority order determined causally by Regime-Conditioned Meta-Allocator weights under contention
   const priorityOrder = getRegimeSleevePriorityOrder(options?.metaAllocator);
+  const liveSleeveCount = Math.max(
+    1,
+    STRATEGY_LIST.filter((s) => strategyConfigs[s.id]?.sleeveMode !== 'shadow-only').length
+  );
   const postEquities = {} as Record<StrategyId, number>;
 
   for (const sid of priorityOrder) {
+    const isShadowOnly = strategyConfigs[sid]?.sleeveMode === 'shadow-only';
     const allocWeight = options?.metaAllocator?.currentWeights?.[sid];
-    const allocatorSizeScale =
-      typeof allocWeight === 'number'
-        ? Math.max(0.45, Math.min(1.25, allocWeight / (1 / 3)))
+    const allocatorSizeScale = isShadowOnly
+      ? 0
+      : typeof allocWeight === 'number'
+        ? Math.max(0.45, Math.min(1.25, allocWeight / (1 / liveSleeveCount)))
         : 1;
     const stepped = stepAISignals(
       sleeves[sid],
@@ -2365,7 +2374,7 @@ export function stepDeskSleeves(
       limits,
       {
         entriesEnabled: options?.entriesEnabled,
-        deskExposures,
+        deskExposures: isShadowOnly ? undefined : deskExposures,
         allocatorSizeScale,
         macroExposureScale: options?.macroExposureScale,
         spectralSummary: sharedSpectralSummary,
@@ -2377,8 +2386,10 @@ export function stepDeskSleeves(
     nextSleeves[sid] = markToMarketAndRecord(stepped.portfolio, marketBySymbol, activeSymbol);
     postEquities[sid] = computeTotalEquity(nextSleeves[sid], marketBySymbol);
     decisionsByStrategy[sid] = stepped.decisions;
-    // Update shared desk exposures before lower-priority sleeves evaluate on the same bar
-    deskExposures = recomputeDeskExposures(nextSleeves);
+    // Update shared desk exposures before lower-priority live sleeves evaluate on the same bar
+    if (!isShadowOnly) {
+      deskExposures = recomputeDeskExposures(nextSleeves);
+    }
   }
 
   const nextAllocator = stepMetaAllocator(
@@ -2391,6 +2402,7 @@ export function stepDeskSleeves(
     {
       spectralSummary: sharedSpectralSummary,
       enableSpectralControl: limits.enableSpectralControl !== false,
+      strategyConfigs,
     }
   );
 
@@ -3233,7 +3245,12 @@ function executePortfolioWalkForward(
       const recordAttrThisBar =
         collectDiagnostics && (diagnosticScope === 'ALL' || inOos);
       const quantAtBar = quantSnapshotsByBar.get(i);
-      const stepped = stepAISignals(portfolio, prefixMarket, effectiveConfig, true, replayLimits, {
+      // Offline research replay evaluates each sleeve independently even if parked in shadow-only on the Live Desk.
+      const replayConfig: StrategyConfig =
+        effectiveConfig.sleeveMode === 'shadow-only'
+          ? { ...effectiveConfig, sleeveMode: 'live' }
+          : effectiveConfig;
+      const stepped = stepAISignals(portfolio, prefixMarket, replayConfig, true, replayLimits, {
         recordAttributionLog: recordAttrThisBar,
         attributionResolvedSink: recordAttrThisBar ? allAttributionRecords : undefined,
         quantSignalsBySymbol: quantAtBar,
