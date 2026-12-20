@@ -61,36 +61,36 @@ export const DEFAULT_STRATEGY_WEIGHTS: Record<StrategyId, StrategyWeights> = {
 export const DEFAULT_STRATEGY_META_WEIGHTS: Record<StrategyId, MetaLabelWeights> = {
   'neural-perceptron': {
     primaryConviction: 0.38,
-    trendRegimeFit: 0.58,
-    vwapFairness: 0.32,
+    trendRegimeFit: 0.2,
+    vwapFairness: 0.0,
     breadthAlignment: 0.58,
     residualSpread: 0.2,
     volatilityPenalty: -0.55,
     overlayAlignment: 0.25,
     sessionCensoringPenalty: -1.45,
-    bias: -0.06,
+    bias: -0.41,
   },
   'mean-reversion': {
     primaryConviction: 0.38,
-    trendRegimeFit: 0.62,
+    trendRegimeFit: 0.32,
     vwapFairness: 0.35,
     breadthAlignment: 0.42,
     residualSpread: 0.45,
     volatilityPenalty: -0.5,
     overlayAlignment: 0.24,
     sessionCensoringPenalty: -1.45,
-    bias: -0.03,
+    bias: -0.14,
   },
   'regime-ensemble': {
     primaryConviction: 0.4,
-    trendRegimeFit: 0.55,
-    vwapFairness: 0.4,
+    trendRegimeFit: 0.19,
+    vwapFairness: 0.0,
     breadthAlignment: 0.52,
     residualSpread: 0.35,
     volatilityPenalty: -0.55,
     overlayAlignment: 0.26,
     sessionCensoringPenalty: -1.45,
-    bias: -0.07,
+    bias: -0.42,
   },
 };
 
@@ -129,7 +129,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     useCzarFactor: true,
     useLiveQuantSignals: true,
-    metaThreshold: 0.54,
+    metaThreshold: 0.45,
     maxHoldingBars: 16,
     czarIntegrationMode: 'active',
   },
@@ -155,7 +155,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     useCzarFactor: true,
     useLiveQuantSignals: true,
-    metaThreshold: 0.54,
+    metaThreshold: 0.45,
     maxHoldingBars: 14,
     czarIntegrationMode: 'active',
   },
@@ -181,7 +181,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useEvKellyGate: true,
     useCzarFactor: true,
     useLiveQuantSignals: true,
-    metaThreshold: 0.54,
+    metaThreshold: 0.45,
     maxHoldingBars: 18,
     czarIntegrationMode: 'active',
   },
@@ -2254,10 +2254,10 @@ export function adaptMetaWeights(
   entrySnapshotOrCandles: EntryFeatureSnapshot | Candle[],
   tripleBarrierLabel: 0 | 1,
   learningRate: number,
-  realizedPnl?: number,
+  _realizedPnl?: number,
   weightScale = 1,
   strategyId?: StrategyId,
-  entryNotional?: number
+  _entryNotional?: number
 ): MetaLabelWeights {
   let metaFeatures: MetaFeatureVector;
   if (Array.isArray(entrySnapshotOrCandles)) {
@@ -2429,13 +2429,7 @@ export function adaptMetaWeights(
 
   const priorMeta = getDefaultMetaWeightsForStrategy(strategyId);
   const pred = evaluateMetaProbability(metaWeights, metaFeatures);
-  const payoffWeight =
-    typeof realizedPnl === 'number'
-      ? typeof entryNotional === 'number' && entryNotional > 0
-        ? clampValue(Math.abs(realizedPnl / entryNotional) / 0.0075, 0.35, 1.5)
-        : clampValue(Math.abs(realizedPnl) / 150, 0.35, 1.5)
-      : 1;
-  const error = (tripleBarrierLabel - pred) * payoffWeight;
+  const error = tripleBarrierLabel - pred;
   const scale = clampValue(weightScale, 0.05, 1);
   const effLr = learningRate * 0.5 * scale;
   const shrink = 1 - 0.012 * scale;
