@@ -5633,7 +5633,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     const reDipQuant = evaluateModel(
       'NVDA',
       [...enriched.slice(0, -1), reDipBar],
-      { ...STRATEGIES['regime-ensemble'], useMetaLabeling: false, useEvKellyGate: false, useCzarFactor: false },
+      { ...STRATEGIES['regime-ensemble'], useMetaLabeling: false, useEvKellyGate: false, useCzarFactor: false, useLiveQuantSignals: true },
       DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
       false,
       0,
@@ -7178,6 +7178,8 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(STRATEGIES['mean-reversion'].sleeveMode).toBe('shadow-only');
     expect(STRATEGIES['neural-perceptron'].minEvFloorBps).toBe(12);
     expect(STRATEGIES['neural-perceptron'].evBufferMultiplier).toBe(0.85);
+    expect(STRATEGIES['regime-ensemble'].useLiveQuantSignals).toBe(false);
+    expect(STRATEGIES['neural-perceptron'].useLiveQuantSignals).toBe(true);
 
     // 2. Shadow-only sleeve records attribution telemetry, opens zero live BUYs, gets 0 allocator weight,
     //    is excluded from OMS targets even if holding legacy shares, and still exits safely on stop breach

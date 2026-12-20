@@ -170,7 +170,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     version: '1.9.1',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, live RLE/LAA/CIS/VTP cross-sectional leadership signals, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
+      'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating (RLE/LAA/CIS/VTP telemetry observational by default).',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -186,7 +186,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useMetaLabeling: true,
     useEvKellyGate: true,
     useCzarFactor: true,
-    useLiveQuantSignals: true,
+    useLiveQuantSignals: false,
     metaThreshold: 0.45,
     maxHoldingBars: 18,
     czarIntegrationMode: 'active',
