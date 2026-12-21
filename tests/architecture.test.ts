@@ -7396,4 +7396,104 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(aliasDs.rows[0].czarLiquidityRegime).toBe('absorption');
     expect(aliasDs.rows[1].czarLiquidityRegime).toBe('fragile-vacuum');
   });
+
+  it('isolates extended-hours Bollinger windows from bar 1 and keeps mean-reversion train/inference parity', () => {
+    // 1. RTH -> EXT seam: first 3 extended-hours bars must never blend trailing RTH closes (~410) into EXT (~375)
+    const raw: RawCandle[] = [];
+    for (let i = 0; i < 20; i++) {
+      const hour = 9 + Math.floor((30 + i * 15) / 60);
+      const min = (30 + i * 15) % 60;
+      raw.push({
+        index: i,
+        timestamp: `12-04 ${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
+        isRegularHours: true,
+        open: 410,
+        high: 411,
+        low: 409,
+        close: 410 + (i % 2 === 0 ? 0.5 : -0.5),
+        volume: 100_000,
+      });
+    }
+    const extPrices = [374.92, 373.86, 375.63, 373.08];
+    extPrices.forEach((px, k) => {
+      raw.push({
+        index: 20 + k,
+        timestamp: `12-07 08:${String(k * 15).padStart(2, '0')}`,
+        isRegularHours: false,
+        open: px,
+        high: px + 0.5,
+        low: px - 0.5,
+        close: px,
+        volume: 10_000,
+      });
+    });
+    const enriched = enrichMarketIntelligence(raw);
+    for (let k = 0; k < extPrices.length; k++) {
+      const bar = enriched[20 + k];
+      expect(bar.bbMiddle20).toBeLessThan(380);
+      expect(bar.bbMiddle20).toBeGreaterThan(370);
+      expect(bar.bbLower20).toBeLessThanOrEqual(bar.bbMiddle20);
+      expect(bar.bbMiddle20).toBeLessThanOrEqual(bar.bbUpper20);
+      expect(Math.abs(bar.zScore20)).toBeLessThan(2);
+    }
+
+    // 2. mean-reversion adaptMetaWeights respects vwapReclaim / liquiditySweepReclaim just like extractMetaFeatures
+    const baseSnap: EntryFeatureSnapshot = {
+      emaSpread: -0.1,
+      rsiCentered: 0.4,
+      macdNorm: 0.1,
+      zScore20: -1.2,
+      volAligned: 0.2,
+      vwapDistPct: -0.8,
+      adx14: 18,
+      isBearishTrend: false,
+      atrPct: 0.9,
+      atrPct20Norm: 0.95,
+      er5: 0.35,
+      er20: 0.35,
+      clv: -0.35,
+      rvol20: 1.2,
+      vwapReclaim: false,
+      liquiditySweepReclaim: false,
+      primaryConfidence: 0.62,
+      breadthSupport: 0,
+      residualZScore20: -0.5,
+      corrToSpy: 0.6,
+    };
+    const w0 = DEFAULT_STRATEGY_META_WEIGHTS['mean-reversion'];
+    const noReclaim = adaptMetaWeights(w0, baseSnap, 1, 0.05, 100, 1, 'mean-reversion');
+    const withReclaim = adaptMetaWeights(
+      w0,
+      { ...baseSnap, vwapReclaim: true },
+      1,
+      0.05,
+      100,
+      1,
+      'mean-reversion'
+    );
+    expect(withReclaim.trendRegimeFit).toBeGreaterThan(noReclaim.trendRegimeFit);
+    expect(withReclaim.vwapFairness).toBeGreaterThan(noReclaim.vwapFairness);
+
+    // 3. mean-reversion adaptPerceptronWeights scales negative emaSpread more strongly during fallingKnife than calm pullback
+    const pw0 = DEFAULT_STRATEGY_WEIGHTS['mean-reversion'];
+    const calmPullback = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, emaSpread: -0.15, adx14: 14, er5: 0.25 },
+      250,
+      0.05,
+      1,
+      'mean-reversion',
+      10_000
+    );
+    const fallingKnife = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, emaSpread: -0.6, adx14: 28, er5: 0.55, isBearishTrend: true },
+      250,
+      0.05,
+      1,
+      'mean-reversion',
+      10_000
+    );
+    expect(fallingKnife.emaCross).toBeLessThan(calmPullback.emaCross);
+  });
 });

@@ -846,6 +846,8 @@ export interface EntryFeatureSnapshot {
   clv?: number;
   rvol20?: number;
   obsRangeImpactZ?: number;
+  vwapReclaim?: boolean;
+  liquiditySweepReclaim?: boolean;
   primaryConfidence?: number;
   metaPassProb?: number;
   sessionCensoring?: number;

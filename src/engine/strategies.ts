@@ -331,6 +331,8 @@ export function extractModelFeatures(
     clv,
     rvol20,
     obsRangeImpactZ: current.obsRangeImpactZ,
+    vwapReclaim: Boolean(current.vwapReclaim),
+    liquiditySweepReclaim: Boolean(current.liquiditySweepReclaim),
     primaryConfidence,
     metaPassProb,
     sessionCensoring: computeSessionCensoring(current.timestamp, current.isRegularHours),
@@ -2261,7 +2263,12 @@ export function adaptPerceptronWeights(
 
   if (strategyId === 'mean-reversion') {
     const zAbsSign = weights.zScore < 0 ? -1 : 1;
-    dEma = features.emaSpread < 0 ? emaClamped * 0.6 : 0;
+    const fallingKnife =
+      features.emaSpread < -0.25 &&
+      ((features.adx14 ?? 20) >= 20 ||
+        Boolean(features.isBearishTrend) ||
+        (features.er5 ?? 0.5) >= 0.42);
+    dEma = features.emaSpread < 0 ? emaClamped * (fallingKnife ? 1.45 : 0.26) : 0;
     dRsi = rsiClamped * 0.38;
     dMacd = macdClamped * 0.35;
     dZ = -zClamped * 0.62 * zAbsSign;
@@ -2367,7 +2374,8 @@ export function adaptMetaWeights(
       const vwapDist = s.vwapDistPct ?? 0;
 
       if (strategyId === 'mean-reversion') {
-        const confirmedBounceSnap = clv >= 0.15;
+        const confirmedBounceSnap =
+          clv >= 0.15 || Boolean(s.vwapReclaim) || Boolean(s.liquiditySweepReclaim);
         const rangeVolChopSnap = clampValue(
           Math.max(0, atrNorm - 1.0) * (1 - erBlendSnap) * 1.5 +
             Math.max(0, 0.22 - erBlendSnap) * 0.4,
@@ -2386,13 +2394,16 @@ export function adaptMetaWeights(
           0,
           2.4
         );
-        const trendRegimeFit = isBearish
+        let trendRegimeFit = isBearish
           ? -clampValue(0.35 + Math.max(0, adx - 16) / 14, 0.35, 1.35)
           : adx >= 26
             ? -clampValue((adx - 24) / 14, 0, 0.9) + calmVolBonus * 0.45
             : clampValue((26 - adx) / 14, 0, 0.85) +
-              (clv >= 0.15 ? 0.25 : clv < -0.25 ? -0.45 : 0) +
+              (confirmedBounceSnap ? 0.25 : 0) +
               calmVolBonus * 0.75;
+        if (clv < -0.25 && !s.vwapReclaim && !s.liquiditySweepReclaim) {
+          trendRegimeFit -= 0.45;
+        }
         const vwapFairness =
           vwapDist < 0
             ? confirmedBounceSnap

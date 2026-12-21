@@ -252,9 +252,8 @@ export function enrichMarketIntelligence(rawCandles: RawCandle[]): Candle[] {
     const sessionPoolRef = c.isRegularHours ? rthCandlesWindow : extCandlesWindow;
     sessionPoolRef.push(c);
 
-    const winStart = Math.max(0, i - 19);
-    const windowSlice =
-      sessionPoolRef.length >= 4 ? sessionPoolRef.slice(-20) : rawCandles.slice(winStart, i + 1);
+    // Strictly isolate RTH and extended-hours rolling windows from bar 1 to prevent cross-session seam jumps
+    const windowSlice = sessionPoolRef.slice(-20);
     const meanClose = windowSlice.reduce((s, x) => s + x.close, 0) / windowSlice.length;
     const variance =
       windowSlice.reduce((s, x) => s + (x.close - meanClose) ** 2, 0) / windowSlice.length;

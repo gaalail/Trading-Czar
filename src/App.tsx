@@ -177,6 +177,7 @@ function hydrateClientSession(): {
                 ...(upgradingVersion
                   ? {
                       confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
+                      metaThreshold: STRATEGIES[strat.id].metaThreshold,
                       takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
                       useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
                       useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,
