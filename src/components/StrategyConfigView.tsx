@@ -78,6 +78,8 @@ export const StrategyConfigView: React.FC<StrategyConfigViewProps> = ({
     { label: 'Breadth Alignment', value: metaWeights.breadthAlignment },
     { label: 'SPY Residual Spread', value: metaWeights.residualSpread },
     { label: 'ER×ATR Chop Penalty', value: metaWeights.volatilityPenalty },
+    { label: 'Overlay Alignment', value: metaWeights.overlayAlignment ?? 0 },
+    { label: 'Session Censoring', value: metaWeights.sessionCensoringPenalty ?? -1.45 },
   ];
 
   const metaPrecisionPct =

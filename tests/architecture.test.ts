@@ -7496,4 +7496,116 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     );
     expect(fallingKnife.emaCross).toBeLessThan(calmPullback.emaCross);
   });
+
+  it('keeps regime-ensemble online perceptron and meta-label updaters aligned with inference branches', () => {
+    const baseSnap: EntryFeatureSnapshot = {
+      emaSpread: 0.5,
+      rsiCentered: 0.4,
+      macdNorm: 0.8,
+      zScore20: 0.1,
+      volAligned: 0.2,
+      vwapDistPct: 0.2,
+      adx14: 25,
+      plusDi14: 28,
+      minusDi14: 14,
+      regime: 'Trend Up',
+      macdHist: 0.15,
+      breadthRollingTop: false,
+      isBearishTrend: false,
+      atrPct: 0.9,
+      atrPct20Norm: 0.95,
+      er5: 0.45,
+      er20: 0.45,
+      clv: 0.25,
+      rvol20: 1.1,
+      primaryConfidence: 0.64,
+      breadthSupport: 0.6,
+      residualZScore20: -0.9,
+      intradayRelStrengthVsSpy: 0.4,
+      corrToSpy: 0.7,
+    };
+
+    // 1. extDamp attenuates EMA/MACD gradients at parabolic Z > 1.65 in uptrend
+    const pw0 = DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'];
+    const normalTrend = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, zScore20: 0.5 },
+      250,
+      0.05,
+      1,
+      'regime-ensemble',
+      10_000
+    );
+    const blowoffTrend = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, zScore20: 2.3 },
+      250,
+      0.05,
+      1,
+      'regime-ensemble',
+      10_000
+    );
+    expect(blowoffTrend.emaCross).toBeLessThan(normalTrend.emaCross);
+    expect(blowoffTrend.macd).toBeLessThan(normalTrend.macd);
+
+    // 2. DI gate prevents uptrend EMA updates when minusDi14 > plusDi14 even if emaSpread > 0.1
+    const diRejected = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, plusDi14: 12, minusDi14: 26, regime: 'Consolidation', corrToSpy: 0.1 },
+      250,
+      0.05,
+      1,
+      'regime-ensemble',
+      10_000
+    );
+    expect(diRejected.emaCross).toBeCloseTo(pw0.emaCross, 3);
+    expect(diRejected.macd).toBeCloseTo(pw0.macd, 3);
+
+    // 3. lagCatchup branch zeros RSI & Z gradients in range mode when corrToSpy >= 0.35 && residualZ < -0.45
+    const lagCatchup = adaptPerceptronWeights(
+      pw0,
+      { ...baseSnap, emaSpread: -0.05, plusDi14: 15, minusDi14: 18, regime: 'Consolidation', corrToSpy: 0.7, residualZScore20: -1.1 },
+      250,
+      0.05,
+      1,
+      'regime-ensemble',
+      10_000
+    );
+    expect(lagCatchup.rsi).toBeCloseTo(pw0.rsi, 3);
+    expect(lagCatchup.zScore).toBeCloseTo(pw0.zScore, 3);
+
+    // 4. adaptMetaWeights mirrors breadthRollingTop (-0.22) and High Volatility negative trendRegimeFit
+    const mw0 = DEFAULT_STRATEGY_META_WEIGHTS['regime-ensemble'];
+    const healthyBreadth = adaptMetaWeights(mw0, baseSnap, 1, 0.05, 100, 1, 'regime-ensemble');
+    const rollingTop = adaptMetaWeights(
+      mw0,
+      { ...baseSnap, breadthRollingTop: true },
+      1,
+      0.05,
+      100,
+      1,
+      'regime-ensemble'
+    );
+    expect(rollingTop.breadthAlignment).toBeLessThan(healthyBreadth.breadthAlignment);
+
+    const calmRange = adaptMetaWeights(
+      mw0,
+      { ...baseSnap, emaSpread: 0.0, adx14: 16, regime: 'Consolidation', clv: 0.25 },
+      1,
+      0.05,
+      100,
+      1,
+      'regime-ensemble'
+    );
+    const highVolWeak = adaptMetaWeights(
+      mw0,
+      { ...baseSnap, emaSpread: 0.0, adx14: 16, regime: 'High Volatility', clv: -0.1 },
+      1,
+      0.05,
+      100,
+      1,
+      'regime-ensemble'
+    );
+    expect(highVolWeak.trendRegimeFit).toBeLessThan(calmRange.trendRegimeFit);
+  });
 });

@@ -833,6 +833,11 @@ export interface EntryFeatureSnapshot {
   volAligned: number;
   vwapDistPct?: number;
   adx14?: number;
+  plusDi14?: number;
+  minusDi14?: number;
+  regime?: MarketRegime;
+  macdHist?: number;
+  breadthRollingTop?: boolean;
   isBearishTrend?: boolean;
   atrPct?: number;
   atrPct20Norm?: number;
