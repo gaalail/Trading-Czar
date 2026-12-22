@@ -332,6 +332,8 @@ describe('Shadow Labs Analytics', () => {
     expect(all.dependenceLevels.uniqueBars).toBe(18);
     expect(report.provenance.datasetFingerprint).toMatch(/^cv-[0-9a-f]{8}$/);
     expect(report.provenance.tier).toBe('TIER_1_SCREENING');
+    expect(report.signalComparison.some((s) => s.signal === 'CF2')).toBe(true);
+    expect(report.signalComparison.some((s) => s.signal === 'MetaPassProb')).toBe(true);
     expect(all.effectiveSamples).toBeLessThan(all.sampleCount);
   });
 

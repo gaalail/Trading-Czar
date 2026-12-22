@@ -912,6 +912,17 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
       );
     }
   }
+  if (cpcv.signalComparison.length > 0) {
+    lines.push('');
+    lines.push(`Unconstrained Signal Audit (CF2 vs. Primary / Post-Czar / Meta):`);
+    lines.push(`| Sleeve | Signal | N (Splits) | Raw / Fit AUC | Slope (% Neg) | ΔBrier | > Base % |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- |`);
+    for (const r of cpcv.signalComparison) {
+      lines.push(
+        `| ${r.strategy} | ${r.signal} | ${r.sampleCount} (${r.splitCount}) | ${fmtOpt(r.rawOosAuc, 3)} / ${fmtOpt(r.fitOosAuc, 3)} | ${r.meanSlope >= 0 ? '+' : ''}${r.meanSlope.toFixed(2)} (${r.negSlopePct.toFixed(0)}%) | ${r.deltaBrierVsCausalBaseline >= 0 ? '+' : ''}${r.deltaBrierVsCausalBaseline.toFixed(4)} | ${r.underperformCausalBaselinePct.toFixed(1)}% |`
+      );
+    }
+  }
   if (nco) {
     lines.push('');
     lines.push(`NCO (${nco.symbolCount} syms, ${nco.barCount} bars, λ=${nco.shrinkageLambda.toFixed(2)}, ρ ${nco.avgRawPairCorr.toFixed(2)}→${nco.avgShrunkPairCorr.toFixed(2)}):`);

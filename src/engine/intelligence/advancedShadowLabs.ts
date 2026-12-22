@@ -228,6 +228,21 @@ export interface CpcvSleeveResult {
   underperformCausalBaselinePct: number;
 }
 
+export interface CpcvSignalComparisonRow {
+  strategy: string;
+  signal: 'CF2' | 'PreCzarProb' | 'PostCzarProb' | 'MetaPassProb';
+  sampleCount: number;
+  splitCount: number;
+  rawOosAuc: number | null;
+  fitOosAuc: number | null;
+  meanSlope: number;
+  negSlopePct: number;
+  causalBaseRateOosBrier: number;
+  purgedOosBrier: number;
+  deltaBrierVsCausalBaseline: number;
+  underperformCausalBaselinePct: number;
+}
+
 export interface CpcvShadowReport {
   usedTimestampAxis: boolean;
   totalBars: number;
@@ -236,6 +251,7 @@ export interface CpcvShadowReport {
   globalDependenceLevels: MultiLevelEffectiveSamples;
   provenance: ResearchValidationProvenance;
   byStrategy: CpcvSleeveResult[];
+  signalComparison: CpcvSignalComparisonRow[];
 }
 
 function combinations(n: number, k: number): number[][] {
@@ -503,6 +519,8 @@ export function computeCpcvShadowReport(
         ? 'TIER_2_VALIDATION'
         : 'TIER_1_SCREENING';
 
+  const signalComparison = computeCpcvSignalComparison(timeline.items, splits, numGroups, embargoBars);
+
   return {
     usedTimestampAxis: timeline.usedTimestampAxis,
     totalBars: timeline.totalBars,
@@ -519,7 +537,172 @@ export function computeCpcvShadowReport(
       tier,
     },
     byStrategy,
+    signalComparison,
   };
+}
+
+function fitPlattFreeSign(
+  xs: ReadonlyArray<number>,
+  ys: ReadonlyArray<0 | 1>,
+  regLambda = 0.1
+): { a: number; b: number } {
+  const n = xs.length;
+  if (n < 4) return { a: 0, b: 0 };
+  const oBar = ys.reduce<number>((s, y) => s + y, 0) / n;
+  let a = 0;
+  let b = safeLogit(Math.min(0.98, Math.max(0.02, oBar)));
+  for (let iter = 0; iter < 50; iter++) {
+    let gA = 0;
+    let gB = 0;
+    let hAA = regLambda;
+    let hAB = 0;
+    let hBB = 1e-3;
+    for (let i = 0; i < n; i++) {
+      const xi = xs[i];
+      const pi = sigmoid(a * xi + b);
+      const err = pi - ys[i];
+      const w = Math.max(1e-5, pi * (1 - pi));
+      gA += err * xi;
+      gB += err;
+      hAA += w * xi * xi;
+      hAB += w * xi;
+      hBB += w;
+    }
+    gA += regLambda * a;
+    const det = hAA * hBB - hAB * hAB;
+    if (Math.abs(det) < 1e-12) break;
+    const stepA = (hBB * gA - hAB * gB) / det;
+    const stepB = (-hAB * gA + hAA * gB) / det;
+    a = Math.min(3.0, Math.max(-3.0, a - Math.min(0.5, Math.max(-0.5, stepA))));
+    b = Math.min(4.0, Math.max(-4.0, b - Math.min(0.5, Math.max(-0.5, stepB))));
+    if (Math.abs(stepA) < 1e-4 && Math.abs(stepB) < 1e-4) break;
+  }
+  return { a, b };
+}
+
+function computeCpcvSignalComparison(
+  allItems: ReadonlyArray<TimelineRow>,
+  splits: ReadonlyArray<number[]>,
+  numGroups: number,
+  embargoBars: number
+): CpcvSignalComparisonRow[] {
+  const specs: Array<{
+    signal: CpcvSignalComparisonRow['signal'];
+    get: (r: WfoShadowRow) => number | null;
+    isProb: boolean;
+  }> = [
+    { signal: 'CF2', get: (r) => r.czarFactor, isProb: false },
+    { signal: 'PreCzarProb', get: (r) => r.preCzarProb, isProb: true },
+    { signal: 'PostCzarProb', get: (r) => r.postCzarProb, isProb: true },
+    { signal: 'MetaPassProb', get: (r) => r.metaPassProb, isProb: true },
+  ];
+
+  const strategies = Array.from(new Set(allItems.map((x) => x.row.strategy))).sort();
+  const out: CpcvSignalComparisonRow[] = [];
+
+  for (const strategy of strategies) {
+    const stratItems = allItems.filter((x) => x.row.strategy === strategy);
+    for (const spec of specs) {
+      const subset = stratItems.filter((it) => {
+        const v = spec.get(it.row);
+        return v !== null && Number.isFinite(v);
+      });
+      if (subset.length < 16) continue;
+      const uBars = Array.from(new Set(subset.map((x) => x.barSeq))).sort((a, b) => a - b);
+      if (uBars.length < numGroups) continue;
+
+      const b2g = new Map<number, number>();
+      uBars.forEach((b, i) => b2g.set(b, Math.min(numGroups - 1, Math.floor((i * numGroups) / uBars.length))));
+      const rawXs = subset.map((it) => (spec.isProb ? safeLogit(spec.get(it.row)!) : spec.get(it.row)!));
+      const ys: Array<0 | 1> = subset.map((it) => (isWin(it.row) ? 1 : 0));
+
+      let validSplits = 0;
+      let underBase = 0;
+      const pBriers: number[] = [];
+      const cBriers: number[] = [];
+      const rawAucs: number[] = [];
+      const fitAucs: number[] = [];
+      const slopes: number[] = [];
+      let negSlopes = 0;
+
+      for (const tg of splits) {
+        const tSet = new Set(tg);
+        const testIdx: number[] = [];
+        const rawTrainIdx: number[] = [];
+        for (let i = 0; i < subset.length; i++) {
+          if (tSet.has(b2g.get(subset[i].barSeq) ?? 0)) testIdx.push(i);
+          else rawTrainIdx.push(i);
+        }
+        if (testIdx.length < 2 || rawTrainIdx.length < 4) continue;
+
+        const testIntervals = testIdx.map((i) => ({ start: subset[i].barSeq, end: subset[i].endSeq }));
+        const testGroupEnds = tg.map((g) => {
+          const endBars = subset.filter((it) => (b2g.get(it.barSeq) ?? 0) === g).map((it) => it.barSeq);
+          return endBars.length > 0 ? Math.max(...endBars) : -1;
+        });
+
+        const cleanTrainIdx = rawTrainIdx.filter((j) => {
+          const cand = subset[j];
+          if (testIntervals.some((iv) => cand.barSeq <= iv.end && cand.endSeq >= iv.start)) return false;
+          if (embargoBars > 0 && testGroupEnds.some((ge) => ge >= 0 && cand.barSeq > ge && cand.barSeq <= ge + embargoBars)) {
+            return false;
+          }
+          return true;
+        });
+        if (cleanTrainIdx.length < 4) continue;
+        validSplits += 1;
+
+        const trRaw = cleanTrainIdx.map((i) => rawXs[i]);
+        const trY = cleanTrainIdx.map((i) => ys[i]);
+        // Standardize continuous non-probability signals strictly inside the training fold
+        const mu = mean(trRaw) ?? 0;
+        const sd = Math.max(1e-4, stdDev(trRaw) ?? 1);
+        const trX = spec.isProb ? trRaw : trRaw.map((v) => (v - mu) / sd);
+        const teX = spec.isProb ? testIdx.map((i) => rawXs[i]) : testIdx.map((i) => (rawXs[i] - mu) / sd);
+        const teY = testIdx.map((i) => ys[i]);
+
+        const fit = fitPlattFreeSign(trX, trY);
+        slopes.push(fit.a);
+        if (fit.a < 0) negSlopes += 1;
+
+        const preds = teX.map((x) => sigmoid(fit.a * x + fit.b));
+        const pBrier = preds.reduce((s, p, k) => s + (p - teY[k]) ** 2, 0) / teY.length;
+        const trBase = trY.reduce<number>((s, y) => s + y, 0) / trY.length;
+        const cBrier = teY.reduce<number>((s, y) => s + (trBase - y) ** 2, 0) / teY.length;
+        pBriers.push(pBrier);
+        cBriers.push(cBrier);
+        if (pBrier > cBrier) underBase += 1;
+
+        const rAuc = computeAuc(testIdx.map((i, k) => ({ x: rawXs[i], y: teY[k] })));
+        if (rAuc !== null) rawAucs.push(rAuc);
+        const fAuc = computeAuc(preds.map((p, k) => ({ x: p, y: teY[k] })));
+        if (fAuc !== null) fitAucs.push(fAuc);
+      }
+
+      if (validSplits === 0) continue;
+      const purgedOosBrier = mean(pBriers)!;
+      const causalBaseRateOosBrier = mean(cBriers)!;
+      const avgRawAuc = mean(rawAucs);
+      const avgFitAuc = mean(fitAucs);
+
+      out.push({
+        strategy,
+        signal: spec.signal,
+        sampleCount: subset.length,
+        splitCount: validSplits,
+        rawOosAuc: avgRawAuc !== null ? Number(avgRawAuc.toFixed(3)) : null,
+        fitOosAuc: avgFitAuc !== null ? Number(avgFitAuc.toFixed(3)) : null,
+        meanSlope: Number((mean(slopes) ?? 0).toFixed(2)),
+        negSlopePct: Number(((negSlopes / validSplits) * 100).toFixed(1)),
+        causalBaseRateOosBrier: Number(causalBaseRateOosBrier.toFixed(4)),
+        purgedOosBrier: Number(purgedOosBrier.toFixed(4)),
+        deltaBrierVsCausalBaseline: Number((purgedOosBrier - causalBaseRateOosBrier).toFixed(4)),
+        underperformCausalBaselinePct: Number(((underBase / validSplits) * 100).toFixed(1)),
+      });
+    }
+  }
+
+  return out;
 }
 
 // ---------------------------------------------------------------------------

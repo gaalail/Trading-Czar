@@ -623,6 +623,65 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
           )}
         </div>
 
+        {/* Unconstrained Multi-Signal Sign & Strength Audit */}
+        {cpcvLab.signalComparison.length > 0 && (
+          <div className="overflow-x-auto border-b border-slate-200/70 dark:border-slate-800/70">
+            <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+              Unconstrained Signal Sign &amp; Strength Audit (CF2 vs. Primary / Post-Czar / Meta — catches inverted slopes automatically)
+            </div>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-1.5 px-4">Sleeve</th>
+                  <th scope="col" className="py-1.5 px-3">Signal</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">N (Splits)</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">Raw / Fit AUC</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">Slope (% Neg)</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">ΔBrier</th>
+                  <th scope="col" className="py-1.5 px-4 text-right">&gt; Base %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                {cpcvLab.signalComparison.map((row) => (
+                  <tr key={`${row.strategy}-${row.signal}`}>
+                    <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">{row.strategy}</td>
+                    <td className="py-1.5 px-3 font-semibold text-slate-900 dark:text-slate-100">{row.signal}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                      {row.sampleCount} ({row.splitCount})
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">
+                      {fmtNum(row.rawOosAuc, 3)} / <span className="font-semibold">{fmtNum(row.fitOosAuc, 3)}</span>
+                    </td>
+                    <td
+                      className={`py-1.5 px-3 text-right font-semibold ${
+                        row.negSlopePct >= 75
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : row.negSlopePct <= 10
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {row.meanSlope >= 0 ? '+' : ''}{row.meanSlope.toFixed(2)} ({row.negSlopePct.toFixed(0)}%)
+                    </td>
+                    <td
+                      className={`py-1.5 px-3 text-right font-semibold ${
+                        row.deltaBrierVsCausalBaseline <= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {row.deltaBrierVsCausalBaseline >= 0 ? '+' : ''}{row.deltaBrierVsCausalBaseline.toFixed(4)}
+                    </td>
+                    <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                      {row.underperformCausalBaselinePct.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* NCO Comparison & Cluster Composition */}
         {!ncoLab ? (
           <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
