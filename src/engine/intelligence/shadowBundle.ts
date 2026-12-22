@@ -900,14 +900,15 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
 
   const cpcv = computeCpcvShadowReport(dataset.rows);
   const nco = computeNcoShadowReport(dataset.rows);
-  lines.push(`## 12. Shadow Lab — skfolio Blueprint (CPCV & NCO)`);
-  lines.push(`Axis: ${cpcv.usedTimestampAxis ? 'openedAt timestamps' : 'openedIndex'} · ${cpcv.totalBars} bars · Global U=${cpcv.globalMeanUniqueness.toFixed(3)} (N_eff=${cpcv.globalEffectiveSamples.toFixed(1)})`);
+  lines.push(`## 12. Research Validation Service — CPCV & NCO (Offline Only)`);
+  lines.push(`Tier: ${cpcv.provenance.tier} · Fingerprint: ${cpcv.provenance.datasetFingerprint} · Model: ${cpcv.provenance.modelVersion} (${cpcv.provenance.featureVersion}) · Config: ${cpcv.provenance.validationConfig}`);
+  lines.push(`Axis: ${cpcv.usedTimestampAxis ? 'openedAt timestamps' : 'openedIndex'} · Dependence: ${cpcv.globalDependenceLevels.uniqueTradingDays}d / ${cpcv.globalDependenceLevels.uniqueSymbols}sym / ${cpcv.globalDependenceLevels.uniqueBars}b · N_eff=${cpcv.globalEffectiveSamples.toFixed(1)} (U=${cpcv.globalMeanUniqueness.toFixed(3)})`);
   if (cpcv.byStrategy.length > 0) {
-    lines.push(`| Sleeve | Prob | N (N_eff) | Mean U | Splits | Purged/Emb | In / Naive / Purged Brier | UNC / Gap | AUC | PBO > UNC |`);
-    lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |`);
+    lines.push(`| Sleeve | Prob | N / N_eff (d·s·b) | Splits (Ret%) | In / Naive / Purged Brier | Causal Base / ΔBrier | AUC | Cal Bias | > Base % |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- |`);
     for (const c of cpcv.byStrategy) {
       lines.push(
-        `| ${c.strategy} | ${c.probSource} | ${c.sampleCount} (${c.effectiveSamples.toFixed(1)}) | ${c.meanUniqueness.toFixed(3)} | ${c.splitCount} | ${c.avgPurgedCount.toFixed(1)}/${c.avgEmbargoedCount.toFixed(1)} (${c.avgTrainRetentionPct.toFixed(0)}%) | ${c.rawInSampleBrier.toFixed(4)} / ${c.naiveOosBrier.toFixed(4)} / ${c.purgedOosBrier.toFixed(4)} | ${c.baseRateOosBrier.toFixed(4)} / ${c.overfittingGap >= 0 ? '+' : ''}${c.overfittingGap.toFixed(4)} | ${fmtOpt(c.purgedOosAuc, 3)} | ${c.pboDegradeRatePct.toFixed(1)}% |`
+        `| ${c.strategy} | ${c.probSource} | ${c.sampleCount} / ${c.effectiveSamples.toFixed(1)} (${c.dependenceLevels.uniqueTradingDays}·${c.dependenceLevels.uniqueSymbols}·${c.dependenceLevels.uniqueBars}) | ${c.splitCount} (${c.avgTrainRetentionPct.toFixed(0)}%) | ${c.rawInSampleBrier.toFixed(4)} / ${c.naiveOosBrier.toFixed(4)} / ${c.purgedOosBrier.toFixed(4)} | ${c.causalBaseRateOosBrier.toFixed(4)} / ${c.deltaBrierVsCausalBaseline >= 0 ? '+' : ''}${c.deltaBrierVsCausalBaseline.toFixed(4)} | ${fmtOpt(c.purgedOosAuc, 3)} | ${c.purgedCalibrationBiasPp >= 0 ? '+' : ''}${c.purgedCalibrationBiasPp.toFixed(1)}pp | ${c.underperformCausalBaselinePct.toFixed(1)}% |`
       );
     }
   }
@@ -935,8 +936,6 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
         `| ${f.process} | ${f.eventCount} (${f.streamCount}s) | ${f.muBaseRate.toFixed(3)} / ${f.alphaExcitation.toFixed(3)} / ${f.betaDecay.toFixed(2)} | ${f.branchingRatio.toFixed(3)} | ${f.halfLifeBars.toFixed(1)}b (${f.halfLifeMinutes}m) | +${f.llGainVsPoisson.toFixed(1)} | ${f.isSelfExciting ? 'YES' : 'no'} |`
       );
     }
-    const cf = ih.cooldownCounterfactual;
-    lines.push(`Cooldown counterfactual: Baseline n=${cf.baselineCount} (${fmtSignedOpt(cf.baselineAvgPct, 3, '%')}, ${cf.baselineSlHits} SL) → Kept n=${cf.filteredCount} (${fmtSignedOpt(cf.filteredAvgPct, 3, '%')}, ${cf.filteredSlHits} SL) · Suppressed n=${cf.suppressedCount} (${fmtSignedOpt(cf.suppressedAvgPct, 3, '%')}, ${cf.suppressedSlHits} SL)`);
     lines.push('');
   }
 

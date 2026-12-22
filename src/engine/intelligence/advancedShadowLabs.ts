@@ -1,4 +1,11 @@
 import type { WfoShadowRow } from './shadowCsvAnalyzer';
+import {
+  CODE_FINGERPRINT,
+  CZAR_FACTOR_VERSION,
+  CZAR_MODEL_ID,
+  YIELD_FRACTURE_VERSION,
+  computeDeterministicFingerprint,
+} from './modelProvenance';
 
 // ---------------------------------------------------------------------------
 // Shared numeric & chronological helpers (zero live gate side effects)
@@ -166,12 +173,36 @@ function computeCorr(xs: ReadonlyArray<number>, ys: ReadonlyArray<number>): numb
 // 1A. Combinatorial Purged Cross-Validation (skfolio / López de Prado)
 // ---------------------------------------------------------------------------
 
+export type ResearchValidationTier =
+  | 'TIER_1_SCREENING'
+  | 'TIER_2_VALIDATION'
+  | 'TIER_3_PROMOTION_REVIEW';
+
+export interface MultiLevelEffectiveSamples {
+  rawCount: number;
+  overlapEffectiveN: number;
+  uniqueBars: number;
+  uniqueSymbols: number;
+  uniqueTradingDays: number;
+}
+
+export interface ResearchValidationProvenance {
+  datasetFingerprint: string;
+  modelVersion: string;
+  featureVersion: string;
+  codeFingerprint: string;
+  costAssumptions: string;
+  validationConfig: string;
+  tier: ResearchValidationTier;
+}
+
 export interface CpcvSleeveResult {
   strategy: string;
   probSource: 'MetaPassProb' | 'CR_P_Win';
   sampleCount: number;
   meanUniqueness: number;
   effectiveSamples: number;
+  dependenceLevels: MultiLevelEffectiveSamples;
   numGroups: number;
   testGroups: number;
   splitCount: number;
@@ -182,10 +213,19 @@ export interface CpcvSleeveResult {
   rawInSampleBrier: number;
   naiveOosBrier: number;
   purgedOosBrier: number;
-  baseRateOosBrier: number;
+  /** Strictly causal baseline: predicting the training fold win rate on the test fold. */
+  causalBaseRateOosBrier: number;
+  /** ΔBrier = Brier_model - Brier_causalBaseline (negative is better). */
+  deltaBrierVsCausalBaseline: number;
+  /** Context only: oracle test-fold variance p*(1-p). */
+  oracleFoldUnc: number;
   overfittingGap: number;
+  /** Ranking metric (preserved separately from calibration). */
   purgedOosAuc: number | null;
-  pboDegradeRatePct: number;
+  /** Calibration gap across pooled purged OOS predictions: mean(pred) - actual WR (percentage points). */
+  purgedCalibrationBiasPp: number;
+  /** % of valid splits where purged OOS Brier > causal train-fold base-rate Brier. */
+  underperformCausalBaselinePct: number;
 }
 
 export interface CpcvShadowReport {
@@ -193,6 +233,8 @@ export interface CpcvShadowReport {
   totalBars: number;
   globalMeanUniqueness: number;
   globalEffectiveSamples: number;
+  globalDependenceLevels: MultiLevelEffectiveSamples;
+  provenance: ResearchValidationProvenance;
   byStrategy: CpcvSleeveResult[];
 }
 
@@ -234,6 +276,24 @@ function computeMeanUniqueness(items: ReadonlyArray<TimelineRow>): number {
   return sumU / items.length;
 }
 
+function computeDependenceLevels(
+  items: ReadonlyArray<TimelineRow>,
+  meanUniqueness: number
+): MultiLevelEffectiveSamples {
+  const uniqueBars = new Set(items.map((x) => x.barSeq)).size;
+  const uniqueSymbols = new Set(items.map((x) => x.row.symbol)).size;
+  const uniqueTradingDays = new Set(
+    items.map((x) => (x.row.openedDate || '').trim() || x.timeKey.split(/\s+/)[0] || '').filter(Boolean)
+  ).size;
+  return {
+    rawCount: items.length,
+    overlapEffectiveN: Number((items.length * meanUniqueness).toFixed(1)),
+    uniqueBars,
+    uniqueSymbols,
+    uniqueTradingDays,
+  };
+}
+
 export function computeCpcvShadowReport(
   rows: ReadonlyArray<WfoShadowRow>,
   options: { numGroups?: number; testGroups?: number; embargoBars?: number } = {}
@@ -244,7 +304,16 @@ export function computeCpcvShadowReport(
 
   const timeline = buildChronologicalTimeline(rows);
   const globalMeanU = computeMeanUniqueness(timeline.items);
-  const globalEffectiveSamples = timeline.items.length * globalMeanU;
+  const globalDependenceLevels = computeDependenceLevels(timeline.items, globalMeanU);
+  const globalEffectiveSamples = globalDependenceLevels.overlapEffectiveN;
+
+  const firstKey = timeline.items[0]?.timeKey ?? '';
+  const lastKey = timeline.items[timeline.items.length - 1]?.timeKey ?? '';
+  const symsSig = Array.from(new Set(timeline.items.map((x) => x.row.symbol))).sort().join(',');
+  const stratsSig = Array.from(new Set(timeline.items.map((x) => x.row.strategy))).sort().join(',');
+  const datasetFingerprint = `cv-${computeDeterministicFingerprint(
+    `${timeline.items.length}|${firstKey}|${lastKey}|${symsSig}|${stratsSig}`
+  )}`;
 
   const strategies = ['ALL', ...Array.from(new Set(timeline.items.map((x) => x.row.strategy))).sort()];
   const splits = combinations(numGroups, testGroups);
@@ -264,6 +333,7 @@ export function computeCpcvShadowReport(
 
     const probOf = (it: TimelineRow) => (useMeta ? it.row.metaPassProb! : it.row.crPWin!);
     const meanU = computeMeanUniqueness(subset);
+    const dependenceLevels = computeDependenceLevels(subset, meanU);
     const uniqueBarSeqs = Array.from(new Set(subset.map((x) => x.barSeq))).sort((a, b) => a - b);
     if (uniqueBarSeqs.length < numGroups) continue;
 
@@ -286,9 +356,12 @@ export function computeCpcvShadowReport(
     let sumRetainedFrac = 0;
     const naiveBriers: number[] = [];
     const purgedBriers: number[] = [];
-    const baseBriers: number[] = [];
+    const causalBaseBriers: number[] = [];
+    const oracleUncs: number[] = [];
     const aucs: number[] = [];
-    let degradedSplits = 0;
+    const pooledPreds: number[] = [];
+    const pooledYs: number[] = [];
+    let underperformSplits = 0;
     let validSplits = 0;
 
     for (const testGroupArr of splits) {
@@ -302,7 +375,7 @@ export function computeCpcvShadowReport(
       }
       if (testIdx.length < 2 || rawTrainIdx.length < 4) continue;
 
-      // Build test group min/max bar spans for purging & post-test embargoing
+      // Build test group bar spans for purging & post-test embargoing
       const testIntervals = testIdx.map((i) => ({
         start: subset[i].barSeq,
         end: subset[i].endSeq,
@@ -363,11 +436,21 @@ export function computeCpcvShadowReport(
       const pBrier =
         testIdx.reduce((s, i, k) => s + (pPreds[k] - fullYs[i]) ** 2, 0) / testIdx.length;
       purgedBriers.push(pBrier);
+      pPreds.forEach((p, k) => {
+        pooledPreds.push(p);
+        pooledYs.push(fullYs[testIdx[k]]);
+      });
+
+      // Strictly causal baseline: constant win rate estimated ONLY from purged training fold
+      const trainBaseRate =
+        cleanTrainIdx.reduce((s, i) => s + fullYs[i], 0) / cleanTrainIdx.length;
+      const causalBrier =
+        testIdx.reduce((s, i) => s + (trainBaseRate - fullYs[i]) ** 2, 0) / testIdx.length;
+      causalBaseBriers.push(causalBrier);
+      if (pBrier > causalBrier) underperformSplits += 1;
 
       const testBaseRate = testIdx.reduce((s, i) => s + fullYs[i], 0) / testIdx.length;
-      const bBrier = testBaseRate * (1 - testBaseRate);
-      baseBriers.push(bBrier);
-      if (pBrier > bBrier) degradedSplits += 1;
+      oracleUncs.push(testBaseRate * (1 - testBaseRate));
 
       const splitAuc = computeAuc(testIdx.map((i, k) => ({ x: pPreds[k], y: fullYs[i] })));
       if (splitAuc !== null) aucs.push(splitAuc);
@@ -377,15 +460,19 @@ export function computeCpcvShadowReport(
 
     const naiveOosBrier = mean(naiveBriers)!;
     const purgedOosBrier = mean(purgedBriers)!;
-    const baseRateOosBrier = mean(baseBriers)!;
+    const causalBaseRateOosBrier = mean(causalBaseBriers)!;
+    const oracleFoldUnc = mean(oracleUncs)!;
     const avgAuc = mean(aucs);
+    const pooledMeanPred = mean(pooledPreds) ?? 0;
+    const pooledActualWr = mean(pooledYs) ?? 0;
 
     byStrategy.push({
       strategy,
       probSource: useMeta ? 'MetaPassProb' : 'CR_P_Win',
       sampleCount: subset.length,
       meanUniqueness: Number(meanU.toFixed(3)),
-      effectiveSamples: Number((subset.length * meanU).toFixed(1)),
+      effectiveSamples: dependenceLevels.overlapEffectiveN,
+      dependenceLevels,
       numGroups,
       testGroups,
       splitCount: validSplits,
@@ -396,18 +483,41 @@ export function computeCpcvShadowReport(
       rawInSampleBrier: Number(rawInSampleBrier.toFixed(4)),
       naiveOosBrier: Number(naiveOosBrier.toFixed(4)),
       purgedOosBrier: Number(purgedOosBrier.toFixed(4)),
-      baseRateOosBrier: Number(baseRateOosBrier.toFixed(4)),
+      causalBaseRateOosBrier: Number(causalBaseRateOosBrier.toFixed(4)),
+      deltaBrierVsCausalBaseline: Number((purgedOosBrier - causalBaseRateOosBrier).toFixed(4)),
+      oracleFoldUnc: Number(oracleFoldUnc.toFixed(4)),
       overfittingGap: Number((purgedOosBrier - rawInSampleBrier).toFixed(4)),
       purgedOosAuc: avgAuc !== null ? Number(avgAuc.toFixed(3)) : null,
-      pboDegradeRatePct: Number(((degradedSplits / validSplits) * 100).toFixed(1)),
+      purgedCalibrationBiasPp: Number(((pooledMeanPred - pooledActualWr) * 100).toFixed(1)),
+      underperformCausalBaselinePct: Number(((underperformSplits / validSplits) * 100).toFixed(1)),
     });
   }
+
+  const allRow = byStrategy.find((s) => s.strategy === 'ALL');
+  const maxSplits = allRow?.splitCount ?? 0;
+  const days = globalDependenceLevels.uniqueTradingDays;
+  const tier: ResearchValidationTier =
+    days >= 20 && maxSplits >= 10
+      ? 'TIER_3_PROMOTION_REVIEW'
+      : days >= 5 && maxSplits >= 6
+        ? 'TIER_2_VALIDATION'
+        : 'TIER_1_SCREENING';
 
   return {
     usedTimestampAxis: timeline.usedTimestampAxis,
     totalBars: timeline.totalBars,
     globalMeanUniqueness: Number(globalMeanU.toFixed(3)),
     globalEffectiveSamples: Number(globalEffectiveSamples.toFixed(1)),
+    globalDependenceLevels,
+    provenance: {
+      datasetFingerprint,
+      modelVersion: CZAR_MODEL_ID,
+      featureVersion: `${CZAR_FACTOR_VERSION}/${YIELD_FRACTURE_VERSION}`,
+      codeFingerprint: CODE_FINGERPRINT,
+      costAssumptions: 'Source virtualNetPnlPct (paper/WFO net-of-cost model)',
+      validationConfig: `CPCV C(${numGroups},${testGroups}) embargo=${embargoBars}b`,
+      tier,
+    },
     byStrategy,
   };
 }
@@ -786,17 +896,6 @@ export interface ImpactHawkesShadowReport {
   hawkesLossFit: HawkesFitSummary;
   entryExcitationBuckets: HawkesBucketRow[];
   lossExcitationBuckets: HawkesBucketRow[];
-  cooldownCounterfactual: {
-    baselineCount: number;
-    baselineAvgPct: number | null;
-    baselineSlHits: number;
-    filteredCount: number;
-    filteredAvgPct: number | null;
-    filteredSlHits: number;
-    suppressedCount: number;
-    suppressedAvgPct: number | null;
-    suppressedSlHits: number;
-  };
 }
 
 function fitDiscreteHawkes(
@@ -1016,8 +1115,6 @@ export function computeImpactHawkesShadowReport(
   const entryBurst: WfoShadowRow[] = [];
   const lossIso: WfoShadowRow[] = [];
   const lossBurst: WfoShadowRow[] = [];
-  const keptCooldown: WfoShadowRow[] = [];
-  const suppressedCooldown: WfoShadowRow[] = [];
 
   const betaE = Math.max(0.15, hawkesEntryFit.betaDecay);
   const betaL = Math.max(0.15, hawkesLossFit.betaDecay);
@@ -1048,11 +1145,6 @@ export function computeImpactHawkesShadowReport(
       if (excLoss < 0.35) lossIso.push(it.row);
       else lossBurst.push(it.row);
 
-      // Shadow cooldown counterfactual: suppress bursts where same-symbol entry OR loss intensity spikes
-      const shouldCooldown = excEntry >= 1.1 || excLoss >= 0.35;
-      if (shouldCooldown) suppressedCooldown.push(it.row);
-      else keptCooldown.push(it.row);
-
       priorEntryTimes.push(t);
       if (!isWin(it.row) || it.row.exitReason === 'SL') {
         resolvedLosses.push({ exitSeq: it.endSeq, isSl: it.row.exitReason === 'SL' });
@@ -1060,7 +1152,6 @@ export function computeImpactHawkesShadowReport(
     }
   }
 
-  const allRows = items.map((x) => x.row);
   return {
     sampleCount: items.length,
     empiricalImpactExponent,
@@ -1078,23 +1169,5 @@ export function computeImpactHawkesShadowReport(
       summarizeHawkesBucket('loss-cool', 'No Recent Adverse Memory', lossIso),
       summarizeHawkesBucket('loss-hot', 'Active Loss/SL Excitation (≥ 0.35)', lossBurst),
     ],
-    cooldownCounterfactual: {
-      baselineCount: allRows.length,
-      baselineAvgPct:
-        allRows.length > 0 ? Number((mean(allRows.map((r) => r.virtualNetPnlPct!)) ?? 0).toFixed(3)) : null,
-      baselineSlHits: allRows.filter((r) => r.exitReason === 'SL').length,
-      filteredCount: keptCooldown.length,
-      filteredAvgPct:
-        keptCooldown.length > 0
-          ? Number((mean(keptCooldown.map((r) => r.virtualNetPnlPct!)) ?? 0).toFixed(3))
-          : null,
-      filteredSlHits: keptCooldown.filter((r) => r.exitReason === 'SL').length,
-      suppressedCount: suppressedCooldown.length,
-      suppressedAvgPct:
-        suppressedCooldown.length > 0
-          ? Number((mean(suppressedCooldown.map((r) => r.virtualNetPnlPct!)) ?? 0).toFixed(3))
-          : null,
-      suppressedSlHits: suppressedCooldown.filter((r) => r.exitReason === 'SL').length,
-    },
   };
 }

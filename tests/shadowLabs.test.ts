@@ -323,6 +323,15 @@ describe('Shadow Labs Analytics', () => {
     expect(all.avgEmbargoedCount).toBeGreaterThan(0);
     expect(all.purgedOosBrier).toBeGreaterThanOrEqual(0);
     expect(all.purgedOosBrier).toBeLessThanOrEqual(1);
+    expect(all.deltaBrierVsCausalBaseline).toBeCloseTo(
+      all.purgedOosBrier - all.causalBaseRateOosBrier,
+      3
+    );
+    expect(all.dependenceLevels.uniqueSymbols).toBe(2);
+    expect(all.dependenceLevels.uniqueTradingDays).toBe(1);
+    expect(all.dependenceLevels.uniqueBars).toBe(18);
+    expect(report.provenance.datasetFingerprint).toMatch(/^cv-[0-9a-f]{8}$/);
+    expect(report.provenance.tier).toBe('TIER_1_SCREENING');
     expect(all.effectiveSamples).toBeLessThan(all.sampleCount);
   });
 
@@ -353,7 +362,7 @@ describe('Shadow Labs Analytics', () => {
     expect(ncoScheme.barVolPct).toBeLessThan(eqScheme.barVolPct);
   });
 
-  it('fits causal discrete Hawkes without future-exit leakage and conserves cooldown counterfactual counts', () => {
+  it('fits causal discrete Hawkes without future-exit leakage and conserves excitation bucket counts', () => {
     const times = [
       '09:30', '09:45', '10:00', '10:15', '10:30',
       '11:45', '12:00', '12:15', '13:30', '14:45',
@@ -381,9 +390,8 @@ describe('Shadow Labs Analytics', () => {
     expect(report!.hawkesEntryFit.branchingRatio).toBeGreaterThanOrEqual(0);
     expect(report!.hawkesEntryFit.llGainVsPoisson).toBeGreaterThanOrEqual(0);
     expect(report!.hawkesLossFit.llGainVsPoisson).toBeGreaterThanOrEqual(0);
-    const cf = report!.cooldownCounterfactual;
-    expect(cf.filteredCount + cf.suppressedCount).toBe(cf.baselineCount);
-    expect(cf.filteredSlHits + cf.suppressedSlHits).toBe(cf.baselineSlHits);
+    expect(report!.entryExcitationBuckets.reduce((s, b) => s + b.count, 0)).toBe(report!.sampleCount);
+    expect(report!.lossExcitationBuckets.reduce((s, b) => s + b.count, 0)).toBe(report!.sampleCount);
 
     // Mutating the LAST trade into a huge SL cannot alter the first isolated trade's excitation bucket
     const mutatedRows = rows.map((r, i) =>
