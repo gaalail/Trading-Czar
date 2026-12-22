@@ -35,27 +35,27 @@ export const ATTACHED_SHADOW_CSV_NAME = 'trading-czar-wfo-shadow-all.csv';
 const BUNDLED_SHADOW_SAMPLES = [
   {
     id: 'live-12-21',
-    label: '12-21 Live Session',
+    label: 'LIVE_12_21',
     fileName: 'trading-czar-shadow-unified-live-2026-12-22.csv (Session Archive)',
     url: '/assets/aistudio/trading-czar-shadow-unified-live-2026-12-22_114352f2.csv',
+  },
+  {
+    id: 'wfo-oos',
+    label: 'WFO_OOS',
+    fileName: 'trading-czar-wfo-shadow-oos.csv (Historical Sample)',
+    url: '/assets/aistudio/trading-czar-wfo-shadow-oos_c8a36921.csv',
+  },
+  {
+    id: 'wfo-all',
+    label: 'WFO_ALL',
+    fileName: `${ATTACHED_SHADOW_CSV_NAME} (Sample)`,
+    url: ATTACHED_SHADOW_CSV_URL,
   },
   {
     id: 'gate-12-17',
     label: '12-17 Gate Attribution',
     fileName: 'trading-czar-gate-attribution-12-17.csv (Historical Archive)',
     url: '/assets/aistudio/trading-czar-gate-attribution_a24c4dd2.csv',
-  },
-  {
-    id: 'wfo-oos',
-    label: 'WFO Shadow OOS',
-    fileName: 'trading-czar-wfo-shadow-oos.csv (Historical Sample)',
-    url: '/assets/aistudio/trading-czar-wfo-shadow-oos_c8a36921.csv',
-  },
-  {
-    id: 'wfo-all',
-    label: 'WFO Shadow All',
-    fileName: `${ATTACHED_SHADOW_CSV_NAME} (Sample)`,
-    url: ATTACHED_SHADOW_CSV_URL,
   },
 ] as const;
 
@@ -221,7 +221,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     externalDataset ?? null
   );
   const [sampleDataset, setSampleDataset] = useState<WfoShadowDataset | null>(null);
-  const [activeSampleId, setActiveSampleId] = useState<BundledSampleId>('wfo-all');
+  const [activeSampleId, setActiveSampleId] = useState<BundledSampleId>('live-12-21');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
@@ -255,7 +255,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
     switchToSample = true
   ) => {
     const spec =
-      BUNDLED_SHADOW_SAMPLES.find((s) => s.id === sampleId) ?? BUNDLED_SHADOW_SAMPLES[2];
+      BUNDLED_SHADOW_SAMPLES.find((s) => s.id === sampleId) ?? BUNDLED_SHADOW_SAMPLES[0];
     setLoading(true);
     setError(null);
     try {
@@ -267,6 +267,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
       const parsed = parseWfoShadowCsv(text, spec.fileName);
       setActiveSampleId(spec.id);
       setSampleDataset(parsed);
+      setExplorerPage(0);
       if (switchToSample) setSourceMode('sample');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load sample Shadow CSV.');
@@ -277,7 +278,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   useEffect(() => {
     if (sourceMode === 'sample' && !sampleDataset && !externalDataset && !liveDataset) {
-      void loadBundledCsv('wfo-all', true);
+      void loadBundledCsv('live-12-21', true);
     }
     // Load bundled sample only when neither live records nor an uploaded CSV are active
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -291,7 +292,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
         : sampleDataset;
 
   const activeSampleSpec =
-    BUNDLED_SHADOW_SAMPLES.find((s) => s.id === activeSampleId) ?? BUNDLED_SHADOW_SAMPLES[2];
+    BUNDLED_SHADOW_SAMPLES.find((s) => s.id === activeSampleId) ?? BUNDLED_SHADOW_SAMPLES[0];
 
   const sourceLabel =
     sourceMode === 'live'
@@ -614,24 +615,22 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
             </div>
           </div>
 
-          {sourceMode === 'sample' && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
-                Historical snapshots:
-              </span>
-              {BUNDLED_SHADOW_SAMPLES.map((spec) => (
-                <Button
-                  key={spec.id}
-                  variant={activeSampleId === spec.id ? 'primary' : 'outline'}
-                  size="xs"
-                  disabled={loading}
-                  onClick={() => void loadBundledCsv(spec.id, true)}
-                >
-                  {spec.label}
-                </Button>
-              ))}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+              Quick load:
+            </span>
+            {BUNDLED_SHADOW_SAMPLES.map((spec) => (
+              <Button
+                key={spec.id}
+                variant={sourceMode === 'sample' && activeSampleId === spec.id ? 'primary' : 'outline'}
+                size="xs"
+                disabled={loading}
+                onClick={() => void loadBundledCsv(spec.id, true)}
+              >
+                {spec.label}
+              </Button>
+            ))}
+          </div>
         </SurfaceHeader>
 
         {error && (
@@ -671,24 +670,31 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                 <Button
                   variant={sourceMode === 'live' && onStepDesk ? 'outline' : 'primary'}
                   size="sm"
-                  onClick={() => void loadBundledCsv('gate-12-17', true)}
+                  onClick={() => void loadBundledCsv('live-12-21', true)}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Load 12-17 Gate Attribution
+                  Load LIVE_12_21
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => void loadBundledCsv('wfo-oos', true)}
                 >
-                  WFO Shadow OOS
+                  WFO_OOS
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => void loadBundledCsv('wfo-all', true)}
                 >
-                  WFO Shadow All
+                  WFO_ALL
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadBundledCsv('gate-12-17', true)}
+                >
+                  12-17 Gate Attribution
                 </Button>
                 {onOpenBacktest && (
                   <Button variant="outline" size="sm" onClick={onOpenBacktest}>
