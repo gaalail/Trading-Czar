@@ -13,6 +13,11 @@ import {
   computeLiquidityImpactShadowLab,
   computeMetaCalibrationShadowLab,
 } from './shadowLabs';
+import {
+  computeCpcvShadowReport,
+  computeImpactHawkesShadowReport,
+  computeNcoShadowReport,
+} from './advancedShadowLabs';
 
 export interface ShadowSleeveSnapshot {
   strategyId: StrategyId;
@@ -893,6 +898,48 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
   }
   lines.push('');
 
+  const cpcv = computeCpcvShadowReport(dataset.rows);
+  const nco = computeNcoShadowReport(dataset.rows);
+  lines.push(`## 12. Shadow Lab — skfolio Blueprint (CPCV & NCO)`);
+  lines.push(`Axis: ${cpcv.usedTimestampAxis ? 'openedAt timestamps' : 'openedIndex'} · ${cpcv.totalBars} bars · Global U=${cpcv.globalMeanUniqueness.toFixed(3)} (N_eff=${cpcv.globalEffectiveSamples.toFixed(1)})`);
+  if (cpcv.byStrategy.length > 0) {
+    lines.push(`| Sleeve | Prob | N (N_eff) | Mean U | Splits | Purged/Emb | In / Naive / Purged Brier | UNC / Gap | AUC | PBO > UNC |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |`);
+    for (const c of cpcv.byStrategy) {
+      lines.push(
+        `| ${c.strategy} | ${c.probSource} | ${c.sampleCount} (${c.effectiveSamples.toFixed(1)}) | ${c.meanUniqueness.toFixed(3)} | ${c.splitCount} | ${c.avgPurgedCount.toFixed(1)}/${c.avgEmbargoedCount.toFixed(1)} (${c.avgTrainRetentionPct.toFixed(0)}%) | ${c.rawInSampleBrier.toFixed(4)} / ${c.naiveOosBrier.toFixed(4)} / ${c.purgedOosBrier.toFixed(4)} | ${c.baseRateOosBrier.toFixed(4)} / ${c.overfittingGap >= 0 ? '+' : ''}${c.overfittingGap.toFixed(4)} | ${fmtOpt(c.purgedOosAuc, 3)} | ${c.pboDegradeRatePct.toFixed(1)}% |`
+      );
+    }
+  }
+  if (nco) {
+    lines.push('');
+    lines.push(`NCO (${nco.symbolCount} syms, ${nco.barCount} bars, λ=${nco.shrinkageLambda.toFixed(2)}, ρ ${nco.avgRawPairCorr.toFixed(2)}→${nco.avgShrunkPairCorr.toFixed(2)}):`);
+    lines.push(`| Scheme | Sum % | Bar Vol % | Bar Sharpe | Max DD % | N_eff Bets | Max Clust % |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- |`);
+    for (const s of nco.comparisons) {
+      lines.push(
+        `| ${s.scheme} | ${fmtSignedOpt(s.totalReturnPct, 3, '%')} | ${s.barVolPct.toFixed(3)}% | ${fmtSignedOpt(s.perBarSharpe, 3)} | ${fmtSignedOpt(s.maxDrawdownPct, 3, '%')} | ${s.effectiveBets.toFixed(1)} | ${s.worstClusterWeightPct.toFixed(1)}% |`
+      );
+    }
+  }
+  lines.push('');
+
+  const ih = computeImpactHawkesShadowReport(dataset.rows);
+  if (ih) {
+    lines.push(`## 13. Shadow Lab — Gatheral / Almgren-Chriss Proxy Impact & Causal Hawkes`);
+    lines.push(`Proxy δ̂=${fmtOpt(ih.empiricalImpactExponent, 3)} (Δ vs 0.50: ${fmtSignedOpt(ih.sqrtLawResidual, 3)}) · Mean est drag=${ih.avgEstImpactDragBps.toFixed(1)}bp`);
+    lines.push(`| Hawkes Process | Events | μ / α / β | n̂=α/β | τ½ | ΔLL vs Pois | Self-Exciting |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- |`);
+    for (const f of [ih.hawkesEntryFit, ih.hawkesLossFit]) {
+      lines.push(
+        `| ${f.process} | ${f.eventCount} (${f.streamCount}s) | ${f.muBaseRate.toFixed(3)} / ${f.alphaExcitation.toFixed(3)} / ${f.betaDecay.toFixed(2)} | ${f.branchingRatio.toFixed(3)} | ${f.halfLifeBars.toFixed(1)}b (${f.halfLifeMinutes}m) | +${f.llGainVsPoisson.toFixed(1)} | ${f.isSelfExciting ? 'YES' : 'no'} |`
+      );
+    }
+    const cf = ih.cooldownCounterfactual;
+    lines.push(`Cooldown counterfactual: Baseline n=${cf.baselineCount} (${fmtSignedOpt(cf.baselineAvgPct, 3, '%')}, ${cf.baselineSlHits} SL) → Kept n=${cf.filteredCount} (${fmtSignedOpt(cf.filteredAvgPct, 3, '%')}, ${cf.filteredSlHits} SL) · Suppressed n=${cf.suppressedCount} (${fmtSignedOpt(cf.suppressedAvgPct, 3, '%')}, ${cf.suppressedSlHits} SL)`);
+    lines.push('');
+  }
+
   return lines.join('\n');
 }
 
@@ -916,6 +963,9 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
   const czarVetoOnlyShadow = computeCzarVetoOnlyShadow(ctx.dataset.rows);
   const liquidityImpactLab = computeLiquidityImpactShadowLab(ctx.dataset.rows);
   const competingRisksSessionSplit = computeCompetingRisksSessionSplit(ctx.dataset.rows);
+  const cpcvShadow = computeCpcvShadowReport(ctx.dataset.rows);
+  const ncoShadow = computeNcoShadowReport(ctx.dataset.rows);
+  const impactHawkesShadow = computeImpactHawkesShadowReport(ctx.dataset.rows);
 
   const payload = {
     schemaVersion: 'trading-czar-shadow-bundle-v1',
@@ -962,6 +1012,9 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
       competingRisks,
       competingRisksSessionSplit,
       viscousElastic,
+      cpcvShadow,
+      ncoShadow,
+      impactHawkesShadow,
       analysis: ctx.analysis,
     },
     candidates: ctx.dataset.rows,

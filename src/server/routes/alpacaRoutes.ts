@@ -561,4 +561,37 @@ export function registerAlpacaRoutes(
       });
     }
   });
+
+  app.post('/api/alpaca/adopt-orphans', async (req, res) => {
+    const cfg = getAlpacaPaperConfig();
+    if (!cfg.isPaperUrl) {
+      return res.status(403).json({
+        error: 'Fail-closed guard: non-paper Alpaca endpoints are prohibited.',
+      });
+    }
+    if (!cfg.configured) {
+      return res.status(503).json({
+        error: 'Alpaca paper API keys are not configured in server environment.',
+      });
+    }
+    const body = (req.body ?? {}) as {
+      placeGtcStops?: boolean;
+      catastropheStopPct?: number;
+    };
+    const rawPct = Number(body.catastropheStopPct ?? 0.015);
+    const catastropheStopPct = Number.isFinite(rawPct)
+      ? Math.min(0.08, Math.max(0.005, rawPct))
+      : 0.015;
+    try {
+      const result = await engine.adoptOrphanPositions({
+        placeGtcStops: body.placeGtcStops !== false,
+        catastropheStopPct,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to adopt orphan broker positions.',
+      });
+    }
+  });
 }

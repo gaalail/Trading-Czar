@@ -1,6 +1,7 @@
 import { normalizeUsTicker } from '../engine/data/marketData';
 import { computeAtrScaledRiskGuards, STRATEGY_LIST } from '../engine/strategies';
 import type {
+  AdoptedBrokerPosition,
   Candle,
   OmsPositionDiff,
   OmsReconciliationSnapshot,
@@ -69,6 +70,15 @@ function roundStopTick(price: number): number {
   return Number(price.toFixed(4));
 }
 
+export function parseOriginStrategyFromClientOrderId(
+  clientOrderId: string | null | undefined
+): StrategyId | null {
+  if (!clientOrderId) return null;
+  const match = clientOrderId.match(/^paper-(neural-perceptron|mean-reversion|regime-ensemble)-/);
+  if (!match) return null;
+  return match[1] as StrategyId;
+}
+
 export function aggregateDeskTargetPositions(
   sleeves: Record<StrategyId, PortfolioState> | null | undefined,
   marketBySymbol: Record<SymbolId, Candle[]> | null | undefined,
@@ -129,6 +139,7 @@ export function aggregateDeskTargetPositions(
 
 export function reconcileBrokerHoldings(params: {
   deskTargets: Record<SymbolId, DeskSymbolTarget>;
+  adoptedBrokerPositions?: ReadonlyArray<AdoptedBrokerPosition>;
   brokerConnected: boolean;
   paperOnlyLocked: boolean;
   brokerAccount?: AlpacaAccountPayload | null;
@@ -140,6 +151,7 @@ export function reconcileBrokerHoldings(params: {
 }): OmsReconciliationSnapshot {
   const {
     deskTargets,
+    adoptedBrokerPositions = [],
     brokerConnected,
     paperOnlyLocked,
     brokerAccount,
@@ -149,6 +161,12 @@ export function reconcileBrokerHoldings(params: {
     routedOrdersCount = 0,
     lastSyncError = null,
   } = params;
+
+  const adoptedBySym = new Map<SymbolId, AdoptedBrokerPosition>();
+  for (const ap of adoptedBrokerPositions) {
+    const clean = normalizeUsTicker(ap.symbol);
+    if (clean && ap.qty > 0) adoptedBySym.set(clean, ap);
+  }
 
   const brokerBySym = new Map<SymbolId, number>();
   const brokerPosBySym = new Map<SymbolId, AlpacaPositionPayload>();
@@ -185,11 +203,14 @@ export function reconcileBrokerHoldings(params: {
 
   const positionDiffs: OmsPositionDiff[] = [];
   let discrepancyCount = 0;
+  let adoptedCount = 0;
 
   for (const sym of allSymbols) {
     const deskQty = deskTargets[sym]?.deskQty ?? 0;
     const brokerQty = brokerBySym.get(sym) ?? 0;
-    const deltaQty = Number((deskQty - brokerQty).toFixed(4));
+    const adopted = adoptedBySym.get(sym);
+    const homedQty = deskQty > 0 ? deskQty : adopted ? adopted.qty : 0;
+    const deltaQty = Number((homedQty - brokerQty).toFixed(4));
     if (deskQty === 0 && brokerQty === 0) continue;
 
     let status: OmsPositionDiff['status'] = 'MATCHED';
@@ -197,8 +218,13 @@ export function reconcileBrokerHoldings(params: {
       status = 'DESK_ONLY';
       discrepancyCount += 1;
     } else if (deskQty === 0 && brokerQty !== 0) {
-      status = 'BROKER_ONLY';
-      discrepancyCount += 1;
+      if (adopted && Math.abs(adopted.qty - brokerQty) < 1) {
+        status = 'ADOPTED';
+        adoptedCount += 1;
+      } else {
+        status = 'BROKER_ONLY';
+        discrepancyCount += 1;
+      }
     } else if (Math.abs(deltaQty) >= 1) {
       status = 'QTY_MISMATCH';
       discrepancyCount += 1;
@@ -211,19 +237,28 @@ export function reconcileBrokerHoldings(params: {
       const n = Number(v);
       return Number.isFinite(n) ? n : null;
     };
+    const curPx = parseOptNum(bPos?.current_price);
     positionDiffs.push({
       symbol: sym,
       deskQty,
       brokerQty,
       deltaQty,
       protectiveStopPrice:
-        activeStop?.stopPrice ?? deskTargets[sym]?.protectiveStopPrice ?? null,
+        activeStop?.stopPrice ??
+        deskTargets[sym]?.protectiveStopPrice ??
+        adopted?.protectiveStopPrice ??
+        null,
       protectiveStopOrderId: activeStop?.id ?? null,
       avgEntryPrice: parseOptNum(bPos?.avg_entry_price),
-      currentPrice: parseOptNum(bPos?.current_price),
+      currentPrice: curPx,
       marketValue: parseOptNum(bPos?.market_value),
       unrealizedPl: parseOptNum(bPos?.unrealized_pl),
       unrealizedIntradayPl: parseOptNum(bPos?.unrealized_intraday_pl),
+      originStrategyId: adopted?.originStrategyId ?? null,
+      adopted: status === 'ADOPTED',
+      belowPriorStop:
+        adopted?.belowPriorStop ??
+        Boolean(adopted?.priorStopPrice && curPx !== null && curPx < adopted.priorStopPrice),
       status,
     });
   }
@@ -270,6 +305,7 @@ export function reconcileBrokerHoldings(params: {
     openOrderCount: openBrokerOrders.length,
     openStopCount,
     discrepancyCount,
+    adoptedCount,
     routedOrdersCount,
     latestBrokerOrderDate,
     positionDiffs,
@@ -305,7 +341,7 @@ export async function fetchBrokerSnapshot(cfg: AlpacaPaperConfig): Promise<{
       headers,
       signal: AbortSignal.timeout(10000),
     }),
-    fetch(`${PAPER_BASE_URL}/v2/orders?status=all&limit=100`, {
+    fetch(`${PAPER_BASE_URL}/v2/orders?status=all&limit=200`, {
       headers,
       signal: AbortSignal.timeout(10000),
     }),
@@ -493,6 +529,7 @@ export async function syncSleeveDeltasWithAlpaca(params: {
   cfg: AlpacaPaperConfig;
   persistence: SqlitePersistence;
   sleeves: Record<StrategyId, PortfolioState> | null;
+  adoptedBrokerPositions?: ReadonlyArray<AdoptedBrokerPosition>;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
@@ -504,6 +541,7 @@ export async function syncSleeveDeltasWithAlpaca(params: {
     cfg,
     persistence,
     sleeves,
+    adoptedBrokerPositions = [],
     candlesBySymbol,
     strategyConfigs,
     riskLimits,
@@ -513,10 +551,16 @@ export async function syncSleeveDeltasWithAlpaca(params: {
   } = params;
 
   const deskTargets = aggregateDeskTargetPositions(sleeves, candlesBySymbol, strategyConfigs);
+  const adoptedBySym = new Map<SymbolId, AdoptedBrokerPosition>();
+  for (const ap of adoptedBrokerPositions) {
+    const clean = normalizeUsTicker(ap.symbol);
+    if (clean && ap.qty > 0) adoptedBySym.set(clean, ap);
+  }
 
   if (!cfg.isPaperUrl || !cfg.configured) {
     return reconcileBrokerHoldings({
       deskTargets,
+      adoptedBrokerPositions,
       brokerConnected: false,
       paperOnlyLocked: cfg.isPaperUrl,
       lastSyncError: cfg.isPaperUrl
@@ -528,8 +572,24 @@ export async function syncSleeveDeltasWithAlpaca(params: {
   try {
     let routedOrdersCount = 0;
 
-    // 1. Route newly generated live AI fills (strictly idempotent via client_order_id)
+    // 1. Route newly generated live AI fills (strictly idempotent via client_order_id).
+    // Guard SELL orders against actual broker held quantity to prevent accidental margin shorts.
     if (autoRouteNewFills && !riskLimits.halted && newlyGeneratedFills.length > 0) {
+      const hasSellFills = newlyGeneratedFills.some((f) => f.side === 'SELL' && f.quantity > 0);
+      const brokerHeldLongQty = new Map<SymbolId, number>();
+      if (hasSellFills) {
+        const preSnap = await fetchBrokerSnapshot(cfg).catch(() => null);
+        if (preSnap) {
+          for (const bp of preSnap.positions) {
+            const sym = normalizeUsTicker(bp.symbol);
+            const q = Math.floor(Number(bp.qty ?? 0));
+            if (sym && q > 0 && bp.side !== 'short') {
+              brokerHeldLongQty.set(sym, q);
+            }
+          }
+        }
+      }
+
       for (const fill of newlyGeneratedFills) {
         if (fill.quantity <= 0) continue;
         const cleanSym = normalizeUsTicker(fill.symbol);
@@ -540,13 +600,21 @@ export async function syncSleeveDeltasWithAlpaca(params: {
         const alreadyStored = persistence.getOmsOrder(fill.clientOrderId);
         if (alreadyStored) continue;
 
+        let routeQty = Math.min(5000, Math.floor(fill.quantity));
+        if (side === 'sell') {
+          const held = brokerHeldLongQty.get(cleanSym) ?? 0;
+          if (held <= 0) continue;
+          routeQty = Math.min(routeQty, held);
+          brokerHeldLongQty.set(cleanSym, Math.max(0, held - routeQty));
+        }
+
         try {
           await submitAlpacaPaperOrder({
             cfg,
             persistence,
             symbol: cleanSym,
             side,
-            qty: Math.min(5000, Math.floor(fill.quantity)),
+            qty: routeQty,
             orderType: 'market',
             timeInForce: 'day',
             clientOrderId: fill.clientOrderId,
@@ -631,10 +699,11 @@ export async function syncSleeveDeltasWithAlpaca(params: {
         }
       }
 
-      // Ensure protective stop exists for each open broker long with matching desk target
+      // Ensure GTC protective stop exists for each open broker long with desk or adopted target
       for (const [sym, brokerQty] of brokerLongQtyBySym.entries()) {
         const target = deskTargets[sym];
-        const targetStop = target?.protectiveStopPrice;
+        const adopted = adoptedBySym.get(sym);
+        const targetStop = target?.protectiveStopPrice ?? adopted?.protectiveStopPrice;
         if (!targetStop || targetStop <= 0) continue;
 
         const existingStops = openStopsBySym.get(sym) ?? [];
@@ -659,8 +728,9 @@ export async function syncSleeveDeltasWithAlpaca(params: {
               qty: brokerQty,
               orderType: 'stop',
               stopPrice: targetStop,
-              timeInForce: 'day',
+              timeInForce: 'gtc',
               clientOrderId: `czar-stop-${sym}-${brokerQty}-${Math.round(targetStop * 100)}-${Date.now().toString(36)}`,
+              strategyId: adopted?.originStrategyId ?? null,
             });
             stopsChanged = true;
           } catch {
@@ -679,6 +749,7 @@ export async function syncSleeveDeltasWithAlpaca(params: {
 
     return reconcileBrokerHoldings({
       deskTargets,
+      adoptedBrokerPositions,
       brokerConnected: true,
       paperOnlyLocked: cfg.isPaperUrl,
       brokerAccount: snapshot.account,
@@ -691,10 +762,225 @@ export async function syncSleeveDeltasWithAlpaca(params: {
   } catch (err) {
     return reconcileBrokerHoldings({
       deskTargets,
+      adoptedBrokerPositions,
       brokerConnected: false,
       paperOnlyLocked: cfg.isPaperUrl,
       lastSyncError:
         err instanceof Error ? err.message : 'Alpaca two-way OMS reconciliation failed.',
     });
   }
+}
+
+export async function adoptOrphanBrokerPositions(params: {
+  cfg: AlpacaPaperConfig;
+  persistence: SqlitePersistence;
+  sleeves: Record<StrategyId, PortfolioState> | null;
+  existingAdopted?: ReadonlyArray<AdoptedBrokerPosition>;
+  candlesBySymbol: Record<SymbolId, Candle[]> | null;
+  strategyConfigs: Record<StrategyId, StrategyConfig>;
+  riskLimits: RiskLimits;
+  placeGtcStops?: boolean;
+  catastropheStopPct?: number;
+}): Promise<{
+  adoptedPositions: AdoptedBrokerPosition[];
+  omsStatus: OmsReconciliationSnapshot;
+  stopsPlacedCount: number;
+  belowPriorStopSymbols: SymbolId[];
+  stopErrors: Array<{ symbol: SymbolId; error: string }>;
+}> {
+  const {
+    cfg,
+    persistence,
+    sleeves,
+    existingAdopted = [],
+    candlesBySymbol,
+    strategyConfigs,
+    riskLimits,
+    placeGtcStops = true,
+    catastropheStopPct = 0.015,
+  } = params;
+
+  if (!cfg.isPaperUrl || !cfg.configured) {
+    throw new Error('Alpaca paper API must be configured and locked to paper-api.alpaca.markets.');
+  }
+
+  const deskTargets = aggregateDeskTargetPositions(sleeves, candlesBySymbol, strategyConfigs);
+  const snapshot = await fetchBrokerSnapshot(cfg);
+  const nowIso = new Date().toISOString();
+
+  // Build maps from broker recent orders: latest originating BUY sleeve + latest expired/open stop
+  const sortedOrders = [...snapshot.allRecentOrders].sort((a, b) =>
+    String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))
+  );
+  const originBySym = new Map<SymbolId, { strategyId: StrategyId; clientOrderId: string }>();
+  const priorStopBySym = new Map<SymbolId, number>();
+
+  for (const ord of sortedOrders) {
+    const sym = normalizeUsTicker(ord.symbol);
+    if (!sym) continue;
+    if (
+      ord.side === 'buy' &&
+      ord.status === 'filled' &&
+      !originBySym.has(sym)
+    ) {
+      const sid = parseOriginStrategyFromClientOrderId(ord.client_order_id);
+      if (sid && ord.client_order_id) {
+        originBySym.set(sym, { strategyId: sid, clientOrderId: ord.client_order_id });
+      }
+    }
+    if (
+      ord.side === 'sell' &&
+      ord.type === 'stop' &&
+      !priorStopBySym.has(sym)
+    ) {
+      const px = Number(ord.stop_price ?? 0);
+      if (Number.isFinite(px) && px > 0) {
+        priorStopBySym.set(sym, px);
+      }
+    }
+  }
+
+  const existingBySym = new Map<SymbolId, AdoptedBrokerPosition>();
+  for (const ap of existingAdopted) {
+    const sym = normalizeUsTicker(ap.symbol);
+    if (sym) existingBySym.set(sym, ap);
+  }
+
+  const openStopsBySym = new Map<SymbolId, AlpacaOrderPayload[]>();
+  for (const ord of snapshot.openOrders) {
+    if (ord.type === 'stop' && ord.side === 'sell') {
+      const sym = normalizeUsTicker(ord.symbol);
+      if (!sym) continue;
+      const arr = openStopsBySym.get(sym) ?? [];
+      arr.push(ord);
+      openStopsBySym.set(sym, arr);
+    }
+  }
+
+  const adoptedPositions: AdoptedBrokerPosition[] = [];
+  const belowPriorStopSymbols: SymbolId[] = [];
+  const stopErrors: Array<{ symbol: SymbolId; error: string }> = [];
+  let stopsPlacedCount = 0;
+
+  for (const bp of snapshot.positions) {
+    const sym = normalizeUsTicker(bp.symbol);
+    const qty = Math.floor(Number(bp.qty ?? 0));
+    if (!sym || qty <= 0 || bp.side === 'short') continue;
+    // Skip positions already actively managed by live desk targets
+    if ((deskTargets[sym]?.deskQty ?? 0) > 0) continue;
+
+    const avgEntryPrice = Number(bp.avg_entry_price ?? 0);
+    const curPrice = Number(bp.current_price ?? avgEntryPrice);
+    const prev = existingBySym.get(sym);
+    const origin = originBySym.get(sym);
+    const priorStopPrice = priorStopBySym.get(sym) ?? prev?.priorStopPrice ?? null;
+
+    // Never place a sell-stop above current market price (would trigger immediately at open).
+    // If current price already breached the expired stop, flag it and set a safe catastrophe GTC stop below market.
+    const belowPriorStop = Boolean(priorStopPrice && curPrice > 0 && curPrice <= priorStopPrice * 1.006);
+    if (belowPriorStop) belowPriorStopSymbols.push(sym);
+
+    const safeCatastropheStop =
+      curPrice > 0 ? roundStopTick(Math.max(0.01, curPrice * (1 - catastropheStopPct))) : null;
+    const protectiveStopPrice = belowPriorStop
+      ? safeCatastropheStop
+      : priorStopPrice
+        ? roundStopTick(priorStopPrice)
+        : safeCatastropheStop;
+
+    const record: AdoptedBrokerPosition = {
+      symbol: sym,
+      qty,
+      avgEntryPrice: Number(avgEntryPrice.toFixed(4)),
+      originStrategyId: origin?.strategyId ?? prev?.originStrategyId ?? null,
+      originClientOrderId: origin?.clientOrderId ?? prev?.originClientOrderId ?? null,
+      priorStopPrice: priorStopPrice ? roundStopTick(priorStopPrice) : null,
+      protectiveStopPrice,
+      belowPriorStop,
+      adoptedAtIso: prev?.adoptedAtIso ?? nowIso,
+    };
+    adoptedPositions.push(record);
+
+    if (placeGtcStops && !riskLimits.halted && protectiveStopPrice && protectiveStopPrice > 0) {
+      const existingStops = openStopsBySym.get(sym) ?? [];
+      const hasValidGtcStop = existingStops.some((st) => {
+        const stQty = Math.floor(Number(st.qty ?? 0));
+        const stPx = Number(st.stop_price ?? 0);
+        return stQty === qty && Math.abs(stPx - protectiveStopPrice) / protectiveStopPrice <= 0.0025;
+      });
+      if (!hasValidGtcStop) {
+        for (const st of existingStops) {
+          if (st.id) await cancelAlpacaOrder(cfg, st.id);
+        }
+        try {
+          await submitAlpacaPaperOrder({
+            cfg,
+            persistence,
+            symbol: sym,
+            side: 'sell',
+            qty,
+            orderType: 'stop',
+            stopPrice: protectiveStopPrice,
+            timeInForce: 'gtc',
+            clientOrderId: `czar-gtc-${sym}-${qty}-${Math.round(protectiveStopPrice * 100)}-${Date.now().toString(36)}`,
+            strategyId: record.originStrategyId,
+          });
+          stopsPlacedCount += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to place GTC protective stop.';
+          if (/stop price must be less than/i.test(msg) && safeCatastropheStop && safeCatastropheStop < protectiveStopPrice) {
+            const fallbackStop = roundStopTick(Math.max(0.01, Math.min(safeCatastropheStop, protectiveStopPrice * 0.985)));
+            try {
+              await submitAlpacaPaperOrder({
+                cfg,
+                persistence,
+                symbol: sym,
+                side: 'sell',
+                qty,
+                orderType: 'stop',
+                stopPrice: fallbackStop,
+                timeInForce: 'gtc',
+                clientOrderId: `czar-gtc-${sym}-${qty}-${Math.round(fallbackStop * 100)}-${Date.now().toString(36)}`,
+                strategyId: record.originStrategyId,
+              });
+              record.protectiveStopPrice = fallbackStop;
+              record.belowPriorStop = true;
+              if (!belowPriorStopSymbols.includes(sym)) belowPriorStopSymbols.push(sym);
+              stopsPlacedCount += 1;
+            } catch (retryErr) {
+              stopErrors.push({
+                symbol: sym,
+                error: retryErr instanceof Error ? retryErr.message : msg,
+              });
+            }
+          } else {
+            stopErrors.push({ symbol: sym, error: msg });
+          }
+        }
+      }
+    }
+  }
+
+  adoptedPositions.sort((a, b) => a.symbol.localeCompare(b.symbol));
+  const refreshed = await fetchBrokerSnapshot(cfg).catch(() => snapshot);
+  const omsStatus = reconcileBrokerHoldings({
+    deskTargets,
+    adoptedBrokerPositions: adoptedPositions,
+    brokerConnected: true,
+    paperOnlyLocked: cfg.isPaperUrl,
+    brokerAccount: refreshed.account,
+    brokerPositions: refreshed.positions,
+    openBrokerOrders: refreshed.openOrders,
+    allRecentOrders: refreshed.allRecentOrders,
+    routedOrdersCount: stopsPlacedCount,
+    lastSyncError: null,
+  });
+
+  return {
+    adoptedPositions,
+    omsStatus,
+    stopsPlacedCount,
+    belowPriorStopSymbols,
+    stopErrors,
+  };
 }

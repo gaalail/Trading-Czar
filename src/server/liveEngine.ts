@@ -66,7 +66,7 @@ import type {
   TradeFill,
   UniverseEligibilitySummary,
 } from '../engine/types';
-import { syncSleeveDeltasWithAlpaca } from './alpacaOms';
+import { adoptOrphanBrokerPositions, syncSleeveDeltasWithAlpaca } from './alpacaOms';
 import {
   type AlpacaPaperConfig,
   DATA_BASE_URL,
@@ -136,6 +136,10 @@ export interface LiveDeskEngine {
   }) => LiveDeskServerState;
   setMacroContext: (macro: MacroRegimeContext) => void;
   reconcileBrokerOms: (syncProtectiveStops?: boolean) => Promise<OmsReconciliationSnapshot>;
+  adoptOrphanPositions: (options?: {
+    placeGtcStops?: boolean;
+    catastropheStopPct?: number;
+  }) => ReturnType<typeof adoptOrphanBrokerPositions>;
   formatLiveStateResponse: () => LiveDeskServerState;
   formatUnchangedResponse: () => Record<string, unknown>;
   startScheduler: () => void;
@@ -165,6 +169,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
   let liveStateVersion = 1;
   let liveSyncInFlight: Promise<LiveDeskServerState> | null = null;
   let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  let lastStopWatchdogAtMs = 0;
+  let stopWatchdogInFlight = false;
 
   // Isolated read-only sector benchmark ETFs for passive Week 2 residual telemetry.
   const readOnlyBenchmarkBars: Record<SymbolId, RawCandle[]> = {};
@@ -801,6 +807,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             cfg,
             persistence,
             sleeves,
+            adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
             candlesBySymbol: nextCandles,
             strategyConfigs: liveState.strategyConfigs,
             riskLimits: liveState.riskLimits,
@@ -1249,6 +1256,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           cfg,
           persistence,
           sleeves: nextSleeves,
+          adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
           candlesBySymbol: nextCandles,
           strategyConfigs: liveState.strategyConfigs,
           riskLimits: liveState.riskLimits,
@@ -1429,6 +1437,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         cfg,
         persistence,
         sleeves: flattened,
+        adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
         candlesBySymbol: liveState.candlesBySymbol,
         strategyConfigs: liveState.strategyConfigs,
         riskLimits: liveState.riskLimits,
@@ -1945,6 +1954,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       cfg,
       persistence,
       sleeves: liveState.sleeves,
+      adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
       candlesBySymbol: liveState.candlesBySymbol,
       strategyConfigs: liveState.strategyConfigs,
       riskLimits: liveState.riskLimits,
@@ -1959,6 +1969,32 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     liveStateVersion += 1;
     persistIfReady(liveState);
     return snapshot;
+  }
+
+  async function adoptOrphanPositions(options?: {
+    placeGtcStops?: boolean;
+    catastropheStopPct?: number;
+  }) {
+    const cfg = getAlpacaPaperConfig();
+    const result = await adoptOrphanBrokerPositions({
+      cfg,
+      persistence,
+      sleeves: liveState.sleeves,
+      existingAdopted: liveState.adoptedBrokerPositions ?? [],
+      candlesBySymbol: liveState.candlesBySymbol,
+      strategyConfigs: liveState.strategyConfigs,
+      riskLimits: liveState.riskLimits,
+      placeGtcStops: options?.placeGtcStops !== false,
+      catastropheStopPct: options?.catastropheStopPct ?? 0.015,
+    });
+    liveState = {
+      ...liveState,
+      adoptedBrokerPositions: result.adoptedPositions,
+      omsStatus: result.omsStatus,
+    };
+    liveStateVersion += 1;
+    persistIfReady(liveState);
+    return result;
   }
 
   function formatLiveStateResponse(): LiveDeskServerState {
@@ -2022,6 +2058,31 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       void syncAndStepLiveServer({ forceStep: false }).catch((err) => {
         console.error('Background live sync error:', err);
       });
+      return;
+    }
+
+    // Paused-safe market-hours GTC stop watchdog: never opens new trades,
+    // only verifies & repairs missing protective stops (e.g., MCD after open) every 5m.
+    const inRegularMarketHours =
+      etClock.isWeekday && etClock.mins >= 9 * 60 + 30 && etClock.mins < 16 * 60;
+    const adoptedCount = liveState.adoptedBrokerPositions?.length ?? 0;
+    const hasTrackedPositions = adoptedCount > 0 || hasAnyOpenPositions(liveState.sleeves);
+    const nowMs = Date.now();
+    if (
+      inRegularMarketHours &&
+      hasTrackedPositions &&
+      !stopWatchdogInFlight &&
+      nowMs - lastStopWatchdogAtMs >= 300_000
+    ) {
+      lastStopWatchdogAtMs = nowMs;
+      stopWatchdogInFlight = true;
+      void reconcileBrokerOms(true)
+        .catch((err) => {
+          console.error('Background stop watchdog error:', err);
+        })
+        .finally(() => {
+          stopWatchdogInFlight = false;
+        });
     }
   }
 
@@ -2066,6 +2127,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       liveState.macroContext = macro;
     },
     reconcileBrokerOms,
+    adoptOrphanPositions,
     formatLiveStateResponse,
     formatUnchangedResponse,
     startScheduler,

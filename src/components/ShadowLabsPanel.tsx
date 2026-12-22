@@ -6,6 +6,11 @@ import {
   computeLiquidityImpactShadowLab,
   computeMetaCalibrationShadowLab,
 } from '../engine/intelligence/shadowLabs';
+import {
+  computeCpcvShadowReport,
+  computeImpactHawkesShadowReport,
+  computeNcoShadowReport,
+} from '../engine/intelligence/advancedShadowLabs';
 
 function fmtSigned(val: number | null, digits = 3, suffix = '%'): string {
   if (val === null || !Number.isFinite(val)) return '—';
@@ -39,6 +44,9 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
   const czarLab = useMemo(() => computeCzarVetoOnlyShadow(rows), [rows]);
   const liqLab = useMemo(() => computeLiquidityImpactShadowLab(rows), [rows]);
   const crSplit = useMemo(() => computeCompetingRisksSessionSplit(rows), [rows]);
+  const cpcvLab = useMemo(() => computeCpcvShadowReport(rows), [rows]);
+  const ncoLab = useMemo(() => computeNcoShadowReport(rows), [rows]);
+  const impactHawkesLab = useMemo(() => computeImpactHawkesShadowReport(rows), [rows]);
 
   const activeMetaSlice = useMemo(() => {
     if (metaLab.length === 0) return null;
@@ -99,7 +107,8 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                     <th scope="col" className="py-2 px-3 text-right">Brier (UNC)</th>
                     <th scope="col" className="py-2 px-3 text-right">REL / RES</th>
                     <th scope="col" className="py-2 px-3 text-right">AUC</th>
-                    <th scope="col" className="py-2 px-3 text-right">Recentered Brier</th>
+                    <th scope="col" className="py-2 px-3 text-right">Recentered / Platt</th>
+                    <th scope="col" className="py-2 px-3 text-right">r(PnL) Meta / Pre / Post</th>
                     <th scope="col" className="py-2 px-4 text-right">Uncensored (P / Brier / AUC)</th>
                   </tr>
                 </thead>
@@ -137,8 +146,15 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                       <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
                         {m.recenteredBrier.toFixed(4)}{' '}
                         <span className="text-[11px] text-slate-500">
-                          ({m.logitShiftNeeded >= 0 ? '+' : ''}{m.logitShiftNeeded.toFixed(2)}L)
+                          / {m.plattBrier.toFixed(4)} (a={m.plattSlope.toFixed(2)}, b={m.plattIntercept >= 0 ? '+' : ''}{m.plattIntercept.toFixed(2)})
                         </span>
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                        <span className={`font-semibold ${pnlTone(m.metaCorrPnl)}`}>{fmtSigned(m.metaCorrPnl, 2, '')}</span>
+                        {' / '}
+                        <span className={pnlTone(m.preCzarCorrPnl)}>{fmtSigned(m.preCzarCorrPnl, 2, '')}</span>
+                        {' / '}
+                        <span className={pnlTone(m.postCzarCorrPnl)}>{fmtSigned(m.postCzarCorrPnl, 2, '')}</span>
                       </td>
                       <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
                         {fmtPct(m.uncensoredAvgPredPct)} / {fmtNum(m.uncensoredBrier, 4)} / {fmtNum(m.uncensoredAuc, 3)}
@@ -502,6 +518,378 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Experiment 5: skfolio Blueprint — CPCV & Nested Clustered Optimization */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              10. Shadow Lab — skfolio Blueprint: CPCV &amp; Nested Clustered Optimization (NCO)
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Combinatorial Purged Cross-Validation C(6,2)=15 strips overlapping label leakage (PBO = % splits where purged Brier &gt; fold UNC); NCO clusters correlated sleeves/symbols with shrunk min-variance allocation.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Axis: {cpcvLab.usedTimestampAxis ? 'openedAt timestamps' : 'openedIndex'} · {cpcvLab.totalBars} bars · Global U={cpcvLab.globalMeanUniqueness.toFixed(3)} (N_eff={cpcvLab.globalEffectiveSamples.toFixed(1)})
+          </span>
+        </div>
+
+        {/* CPCV Table */}
+        <div className="overflow-x-auto border-b border-slate-200/70 dark:border-slate-800/70">
+          <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+            Combinatorial Purged CV — Purged + Embargoed Out-of-Sample Platt Calibration
+          </div>
+          {cpcvLab.byStrategy.length === 0 ? (
+            <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
+              Need at least 16 resolved rows spanning 6 distinct bars to run CPCV splits.
+            </div>
+          ) : (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-2 px-4">Sleeve (Prob)</th>
+                  <th scope="col" className="py-2 px-3 text-right">N (N_eff)</th>
+                  <th scope="col" className="py-2 px-3 text-right">Mean U</th>
+                  <th scope="col" className="py-2 px-3 text-right">Splits</th>
+                  <th scope="col" className="py-2 px-3 text-right">Purged / Emb (Retained)</th>
+                  <th scope="col" className="py-2 px-3 text-right">In-Sample / Naive / Purged Brier</th>
+                  <th scope="col" className="py-2 px-3 text-right">UNC / Gap</th>
+                  <th scope="col" className="py-2 px-3 text-right">Purged AUC</th>
+                  <th scope="col" className="py-2 px-4 text-right">PBO &gt; UNC</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                {cpcvLab.byStrategy.map((c) => (
+                  <tr key={c.strategy}>
+                    <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                      {c.strategy}{' '}
+                      <span className="font-mono text-[10px] font-normal text-slate-500">({c.probSource})</span>
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                      {c.sampleCount} ({c.effectiveSamples.toFixed(1)})
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                      {c.meanUniqueness.toFixed(3)}
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                      {c.splitCount}
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                      {c.avgPurgedCount.toFixed(1)} / {c.avgEmbargoedCount.toFixed(1)} ({c.avgTrainRetentionPct.toFixed(0)}%)
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                      {c.rawInSampleBrier.toFixed(4)} / {c.naiveOosBrier.toFixed(4)} /{' '}
+                      <span
+                        className={`font-semibold ${
+                          c.purgedOosBrier <= c.baseRateOosBrier
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {c.purgedOosBrier.toFixed(4)}
+                      </span>
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                      {c.baseRateOosBrier.toFixed(4)} /{' '}
+                      <span className={c.overfittingGap > 0.01 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-300'}>
+                        {c.overfittingGap >= 0 ? '+' : ''}{c.overfittingGap.toFixed(4)}
+                      </span>
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-semibold text-slate-900 dark:text-slate-100">
+                      {fmtNum(c.purgedOosAuc, 3)}
+                    </td>
+                    <td
+                      className={`py-1.5 px-4 text-right font-semibold ${
+                        c.pboDegradeRatePct >= 50
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {c.pboDegradeRatePct.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* NCO Comparison & Cluster Composition */}
+        {!ncoLab ? (
+          <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
+            Need at least 4 symbols with ≥ 3 active bars each to compute NCO clustering.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+            <div className="overflow-x-auto">
+              <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                NCO Allocation Benchmark — {ncoLab.symbolCount} syms · {ncoLab.barCount} bars · Shrinkage λ={ncoLab.shrinkageLambda.toFixed(2)} · Mean ρ {ncoLab.avgRawPairCorr.toFixed(2)} → {ncoLab.avgShrunkPairCorr.toFixed(2)}
+              </div>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <th scope="col" className="py-1.5 px-4">Scheme</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Sum %</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Bar Vol</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Bar Sharpe</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Max DD</th>
+                    <th scope="col" className="py-1.5 px-4 text-right">N_eff Bets / Max Clust</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                  {ncoLab.comparisons.map((s) => (
+                    <tr key={s.scheme} className={s.scheme === 'NCO' ? 'bg-slate-50/90 dark:bg-slate-800/40' : ''}>
+                      <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                        {s.scheme}
+                      </td>
+                      <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(s.totalReturnPct)}`}>
+                        {fmtSigned(s.totalReturnPct, 3)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                        {s.barVolPct.toFixed(3)}%
+                      </td>
+                      <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(s.perBarSharpe)}`}>
+                        {s.perBarSharpe !== null ? `${s.perBarSharpe >= 0 ? '+' : ''}${s.perBarSharpe.toFixed(3)}` : '—'}
+                      </td>
+                      <td className={`py-1.5 px-3 text-right ${pnlTone(s.maxDrawdownPct)}`}>
+                        {fmtSigned(s.maxDrawdownPct, 3)}
+                      </td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                        {s.effectiveBets.toFixed(1)} / {s.worstClusterWeightPct.toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="overflow-x-auto">
+              <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                Correlation Clusters (Outer NCO Weight vs. Equal-Weight Share)
+              </div>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <th scope="col" className="py-1.5 px-4">Cluster</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">NCO / EQ Wt</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Avg %</th>
+                    <th scope="col" className="py-1.5 px-3 text-right">Vol %</th>
+                    <th scope="col" className="py-1.5 px-4 text-right">SL</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                  {ncoLab.clusters.map((cl) => (
+                    <tr key={cl.clusterId}>
+                      <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200" title={cl.symbols.join(', ')}>
+                        <span className="font-semibold">C{cl.clusterId}</span> {cl.label}
+                        <span className="ml-1.5 text-[10px] text-slate-500">
+                          [{cl.symbols.slice(0, 4).join(',')}{cl.symbols.length > 4 ? `+${cl.symbols.length - 4}` : ''}]
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{cl.symbolCount}</td>
+                      <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">
+                        <span className="font-semibold">{cl.outerWeightPct.toFixed(1)}%</span> / {cl.equalWeightPct.toFixed(1)}%
+                      </td>
+                      <td className={`py-1.5 px-3 text-right ${pnlTone(cl.avgReturnPct)}`}>{fmtSigned(cl.avgReturnPct, 3)}</td>
+                      <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">{cl.barVolPct.toFixed(3)}%</td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{cl.slHits}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Experiment 6: FranklinMa810 / Gatheral Blueprint — Impact & Causal Hawkes */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              11. Shadow Lab — Gatheral / Almgren-Chriss Proxy Impact &amp; Causal Hawkes Process
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Square-root impact proxy elasticity (δ̂ vs. 0.50 law using bar volume/impact proxies, not live L2 fills) and discrete causal exponential Hawkes MLE on unique Entry-Arrival &amp; Adverse-Loss bars (dt ≥ 1, exitSeq &lt; t).
+            </p>
+          </div>
+          {impactHawkesLab && (
+            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              Proxy δ̂={fmtNum(impactHawkesLab.empiricalImpactExponent, 3)} (Δ vs 0.50: {fmtSigned(impactHawkesLab.sqrtLawResidual, 3, '')}) · Mean est drag {impactHawkesLab.avgEstImpactDragBps.toFixed(1)}bp
+            </span>
+          )}
+        </div>
+
+        {!impactHawkesLab ? (
+          <div className="p-4 text-xs text-slate-500 dark:text-slate-400">
+            Need at least 6 resolved rows to fit Almgren-Chriss proxy impact and Hawkes intensity models.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+            {/* Top row: Impact Urgency Tertiles & Hawkes MLE Fits */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+              <div className="overflow-x-auto">
+                <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                  Almgren-Chriss Proxy Urgency Tertiles (Raw vs. Impact-Adjusted)
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <th scope="col" className="py-1.5 px-4">Urgency Bucket</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">WR</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Raw Avg</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Est Drag</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Adj Avg</th>
+                      <th scope="col" className="py-1.5 px-4 text-right">SL</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                    {impactHawkesLab.urgencyBuckets.map((b) => (
+                      <tr key={b.key}>
+                        <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">{b.label}</td>
+                        <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{b.count}</td>
+                        <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">{fmtPct(b.winRatePct)}</td>
+                        <td className={`py-1.5 px-3 text-right ${pnlTone(b.rawAvgPct)}`}>{fmtSigned(b.rawAvgPct)}</td>
+                        <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                          {b.estImpactDragBps !== null ? `-${b.estImpactDragBps.toFixed(1)}bp` : '—'}
+                        </td>
+                        <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(b.impactAdjAvgPct)}`}>
+                          {fmtSigned(b.impactAdjAvgPct)}
+                        </td>
+                        <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{b.slHits}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                  Discrete Exponential Hawkes MLE Fits (λ(t) = μ + Σ α·e^(−β·Δt))
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <th scope="col" className="py-1.5 px-4">Process</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Events</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">μ / α / β</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">n̂ = α/β</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">τ½</th>
+                      <th scope="col" className="py-1.5 px-4 text-right">ΔLL vs Pois</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                    {[impactHawkesLab.hawkesEntryFit, impactHawkesLab.hawkesLossFit].map((fit) => (
+                      <tr key={fit.process}>
+                        <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                          {fit.process}
+                        </td>
+                        <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                          {fit.eventCount} ({fit.streamCount}s)
+                        </td>
+                        <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                          {fit.muBaseRate.toFixed(3)} / {fit.alphaExcitation.toFixed(3)} / {fit.betaDecay.toFixed(2)}
+                        </td>
+                        <td
+                          className={`py-1.5 px-3 text-right font-semibold ${
+                            fit.isSelfExciting
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {fit.branchingRatio.toFixed(3)}
+                        </td>
+                        <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                          {fit.halfLifeBars.toFixed(1)}b ({fit.halfLifeMinutes}m)
+                        </td>
+                        <td
+                          className={`py-1.5 px-4 text-right font-semibold ${
+                            fit.isSelfExciting
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          +{fit.llGainVsPoisson.toFixed(1)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Bottom row: Excitation Buckets & Read-Only Cooldown Counterfactual */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+              <div className="overflow-x-auto">
+                <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                  Causal Entry &amp; Adverse-Loss Excitation Buckets
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <th scope="col" className="py-1.5 px-4">Excitation State</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">WR</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Avg Net %</th>
+                      <th scope="col" className="py-1.5 px-4 text-right">SL</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                    {[...impactHawkesLab.entryExcitationBuckets, ...impactHawkesLab.lossExcitationBuckets].map((b) => (
+                      <tr key={b.key}>
+                        <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">{b.label}</td>
+                        <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{b.count}</td>
+                        <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">{fmtPct(b.winRatePct)}</td>
+                        <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(b.avgNetPnlPct)}`}>{fmtSigned(b.avgNetPnlPct)}</td>
+                        <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{b.slHits}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="overflow-x-auto">
+                <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                  Read-Only Hawkes Cooldown Counterfactual (Suppress Entry ≥ 1.10 or Loss ≥ 0.35)
+                </div>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <th scope="col" className="py-1.5 px-4">Counterfactual Cohort</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                      <th scope="col" className="py-1.5 px-3 text-right">Avg Net %</th>
+                      <th scope="col" className="py-1.5 px-4 text-right">SL Hits</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                    <tr>
+                      <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">Baseline (All Resolved)</td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.baselineCount}</td>
+                      <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(impactHawkesLab.cooldownCounterfactual.baselineAvgPct)}`}>{fmtSigned(impactHawkesLab.cooldownCounterfactual.baselineAvgPct)}</td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.baselineSlHits}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">Kept (Non-Burst)</td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.filteredCount}</td>
+                      <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(impactHawkesLab.cooldownCounterfactual.filteredAvgPct)}`}>{fmtSigned(impactHawkesLab.cooldownCounterfactual.filteredAvgPct)}</td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.filteredSlHits}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 px-4 font-sans text-slate-700 dark:text-slate-300">Suppressed (Cooldown Fired)</td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.suppressedCount}</td>
+                      <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(impactHawkesLab.cooldownCounterfactual.suppressedAvgPct)}`}>{fmtSigned(impactHawkesLab.cooldownCounterfactual.suppressedAvgPct)}</td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">{impactHawkesLab.cooldownCounterfactual.suppressedSlHits}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
       </div>

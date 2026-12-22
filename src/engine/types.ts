@@ -1130,6 +1130,18 @@ export interface OmsOrderRecord {
   updatedAt: string;
 }
 
+export interface AdoptedBrokerPosition {
+  symbol: SymbolId;
+  qty: number;
+  avgEntryPrice: number;
+  originStrategyId: StrategyId | null;
+  originClientOrderId: string | null;
+  priorStopPrice: number | null;
+  protectiveStopPrice: number | null;
+  belowPriorStop: boolean;
+  adoptedAtIso: string;
+}
+
 export interface OmsPositionDiff {
   symbol: SymbolId;
   deskQty: number;
@@ -1142,7 +1154,10 @@ export interface OmsPositionDiff {
   marketValue?: number | null;
   unrealizedPl?: number | null;
   unrealizedIntradayPl?: number | null;
-  status: 'MATCHED' | 'DESK_ONLY' | 'BROKER_ONLY' | 'QTY_MISMATCH';
+  originStrategyId?: StrategyId | null;
+  adopted?: boolean;
+  belowPriorStop?: boolean;
+  status: 'MATCHED' | 'ADOPTED' | 'DESK_ONLY' | 'BROKER_ONLY' | 'QTY_MISMATCH';
 }
 
 export interface OmsReconciliationSnapshot {
@@ -1160,6 +1175,7 @@ export interface OmsReconciliationSnapshot {
   openOrderCount: number;
   openStopCount: number;
   discrepancyCount: number;
+  adoptedCount?: number;
   routedOrdersCount: number;
   latestBrokerOrderDate?: string | null;
   positionDiffs: OmsPositionDiff[];
@@ -1177,6 +1193,7 @@ export interface LiveDeskServerState {
   informationTheory?: InformationTheoryDiagnostics | null;
   liveQuant?: LiveQuantControlSummary | null;
   omsStatus?: OmsReconciliationSnapshot | null;
+  adoptedBrokerPositions?: AdoptedBrokerPosition[];
   strategyConfigs: Record<StrategyId, StrategyConfig>;
   riskLimits: RiskLimits;
   candlesBySymbol: Record<SymbolId, Candle[]> | null;

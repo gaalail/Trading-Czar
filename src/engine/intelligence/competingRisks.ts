@@ -153,11 +153,12 @@ export function evaluateCompetingRisksShadow(params: {
   const netTpDistance = Math.max(0.0025, guards.takeProfitPct + costPct * 0.5);
   const netSlDistance = Math.max(0.0025, guards.stopLossPct);
 
-  // Dimensionless directional drift per bar from causal entry score & trend persistence
+  // Tightly shrunk symmetric drift prior so upstream entry score cannot override barrier asymmetry
   const erBlend = clamp(0.6 * (candle.er5 ?? 0.5) + 0.4 * (candle.er20 ?? 0.5), 0.1, 0.95);
-  const driftZ =
-    clamp((postCzarBuyProb - 0.52) * 0.95, -0.35, 0.45) * (0.7 + 0.5 * erBlend) +
-    clamp((candle.czarTrendDelta ?? 0) * 0.45, -0.15, 0.15);
+  const rawDriftZ =
+    clamp((postCzarBuyProb - 0.55) * 0.18, -0.06, 0.06) * (0.65 + 0.35 * erBlend) +
+    clamp((candle.czarTrendDelta ?? 0) * 0.06, -0.02, 0.02);
+  const driftZ = clamp(rawDriftZ, -0.08, 0.08);
 
   const x = buildFeatureVector({
     candle,
@@ -172,30 +173,46 @@ export function evaluateCompetingRisksShadow(params: {
   const betaTpAdj = dot(state.betaTp, x);
   const betaSlAdj = dot(state.betaSl, x);
 
-  // Integrate discrete conditional competing hazards k = 1..H
+  // Reflection-principle cumulative first-passage probability by step k (symmetric shrunk drift)
+  const cumulativeFirstPassage = (distPct: number, stepK: number, signedDrift: number): number => {
+    if (stepK <= 0) return 0;
+    const sigmaRootK = effStepSigma * Math.sqrt(stepK);
+    const sqrtK = Math.sqrt(stepK);
+    // Exact inverse-Gaussian drifted barrier CDF capped in log space for numerical stability
+    const driftExponent = clamp((2 * signedDrift * distPct) / effStepSigma, -8, 8);
+    const term1 = normalCdf(-(distPct / sigmaRootK) + signedDrift * sqrtK);
+    const term2 = Math.exp(driftExponent) * normalCdf(-(distPct / sigmaRootK) - signedDrift * sqrtK);
+    return clamp(term1 + term2, 0, 0.9999);
+  };
+
+  // Integrate marginal discrete conditional competing hazards k = 1..H
   let survival = 1.0;
   let probTp = 0.0;
   let probSl = 0.0;
+  let prevFTp = 0.0;
+  let prevFSl = 0.0;
 
   for (let k = 1; k <= horizonBars; k++) {
-    // Remaining cumulative time decay & bar-to-bar hazard scaling
-    const sqrtK = Math.sqrt(k);
-    const invSqrtK = 1 / sqrtK;
-    // Diffusion first-passage marginal step hazard baseline
-    const zTp = -(netTpDistance / (effStepSigma * sqrtK)) + driftZ * sqrtK;
-    const zSl = -(netSlDistance / (effStepSigma * sqrtK)) - driftZ * sqrtK * 0.85;
-    const priorTpStep = clamp(2 * normalCdf(zTp) * invSqrtK * 0.45, 0.002, 0.35);
-    const priorSlStep = clamp(2 * normalCdf(zSl) * invSqrtK * 0.45, 0.002, 0.35);
+    const fTp = cumulativeFirstPassage(netTpDistance, k, driftZ);
+    const fSl = cumulativeFirstPassage(netSlDistance, k, -driftZ);
+    const deltaTp = Math.max(0, fTp - prevFTp);
+    const deltaSl = Math.max(0, fSl - prevFSl);
+    prevFTp = Math.max(prevFTp, fTp);
+    prevFSl = Math.max(prevFSl, fSl);
+
+    // Marginal discrete conditional hazard given survival to start of step k
+    const baseRemTp = Math.max(1e-4, 1 - prevFTp + deltaTp);
+    const baseRemSl = Math.max(1e-4, 1 - prevFSl + deltaSl);
+    const priorTpStep = clamp(deltaTp / baseRemTp, 0.0002, 0.35);
+    const priorSlStep = clamp(deltaSl / baseRemSl, 0.0002, 0.35);
 
     const baseLogitTp = Math.log(priorTpStep / Math.max(1e-4, 1 - priorTpStep));
     const baseLogitSl = Math.log(priorSlStep / Math.max(1e-4, 1 - priorSlStep));
 
-    // Step-k deterministic schedule decay (earlier steps weighted cleanly without future leakage)
-    const stepFrac = (k - 1) / Math.max(1, horizonBars);
-    const stepScheduleAdjust = -0.15 * stepFrac;
-
-    const etaT = clamp(baseLogitTp + 0.55 * betaTpAdj + stepScheduleAdjust, -7, 1.5);
-    const etaS = clamp(baseLogitSl + 0.55 * betaSlAdj + stepScheduleAdjust, -7, 1.5);
+    // Only apply learned hazard adjustment once online updates exist
+    const learnScale = state.updates > 0 ? 0.55 : 0;
+    const etaT = clamp(baseLogitTp + learnScale * betaTpAdj, -9, 1.5);
+    const etaS = clamp(baseLogitSl + learnScale * betaSlAdj, -9, 1.5);
 
     const expT = Math.exp(etaT);
     const expS = Math.exp(etaS);

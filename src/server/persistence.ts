@@ -532,6 +532,11 @@ export function createSqlitePersistence(
       stmtSetKv.run('macroContext', JSON.stringify(state.macroContext ?? null), nowIso);
       stmtSetKv.run('omsStatus', JSON.stringify(state.omsStatus ?? null), nowIso);
       stmtSetKv.run(
+        'adoptedBrokerPositions',
+        JSON.stringify(state.adoptedBrokerPositions ?? []),
+        nowIso
+      );
+      stmtSetKv.run(
         'analytics',
         JSON.stringify({
           researchEligibility: state.researchEligibility ?? null,
@@ -727,6 +732,10 @@ export function createSqlitePersistence(
       getKvJson<LiveDeskServerState['macroContext']>('macroContext') ?? null;
     const omsStatus =
       getKvJson<LiveDeskServerState['omsStatus']>('omsStatus') ?? null;
+    const adoptedBrokerPositions =
+      getKvJson<NonNullable<LiveDeskServerState['adoptedBrokerPositions']>>(
+        'adoptedBrokerPositions'
+      ) ?? [];
     const analytics = getKvJson<{
       researchEligibility?: LiveDeskServerState['researchEligibility'];
       spectralControl?: LiveDeskServerState['spectralControl'];
@@ -798,6 +807,7 @@ export function createSqlitePersistence(
       decisionsByStrategy,
       macroContext,
       omsStatus,
+      adoptedBrokerPositions,
       researchEligibility: analytics?.researchEligibility ?? null,
       spectralControl: analytics?.spectralControl ?? null,
       informationTheory: analytics?.informationTheory ?? null,

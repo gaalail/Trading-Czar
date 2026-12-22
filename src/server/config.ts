@@ -185,6 +185,7 @@ export function createEmptyLiveState(): LiveDeskServerState {
     informationTheory: null,
     liveQuant: null,
     omsStatus: null,
+    adoptedBrokerPositions: [],
     strategyConfigs: cloneDefaultStrategyConfigs(),
     riskLimits: { ...DEFAULT_RISK_LIMITS },
     candlesBySymbol: null,

@@ -32,6 +32,12 @@ export interface MetaCalibrationLabSlice {
   auc: number | null;
   logitShiftNeeded: number;
   recenteredBrier: number;
+  plattSlope: number;
+  plattIntercept: number;
+  plattBrier: number;
+  metaCorrPnl: number | null;
+  preCzarCorrPnl: number | null;
+  postCzarCorrPnl: number | null;
   uncensoredAvgPredPct: number | null;
   uncensoredBrier: number | null;
   uncensoredAuc: number | null;
@@ -245,6 +251,8 @@ function computeMetaSlice(
         censoring,
         y,
         pnl,
+        preCzarProb: r.preCzarProb,
+        postCzarProb: r.postCzarProb,
         symbol: r.symbol,
         ts: r.openedAt,
       };
@@ -299,6 +307,54 @@ function computeMetaSlice(
   const logitShiftNeeded = (lo + hi) / 2;
   const recenteredBrier =
     pts.reduce((s, x, i) => s + (sigmoid(logits[i] + logitShiftNeeded) - x.y) ** 2, 0) / n;
+
+  // Shadow-only L2-regularized Platt recalibration: sigmoid(a * logit(p) + b)
+  let plattA = 1.0;
+  let plattB = logitShiftNeeded;
+  const regLambda = 0.05;
+  for (let iter = 0; iter < 60; iter++) {
+    let gA = 0;
+    let gB = 0;
+    let hAA = regLambda;
+    let hAB = 0;
+    let hBB = 1e-4;
+    for (let i = 0; i < n; i++) {
+      const li = logits[i];
+      const pi = sigmoid(plattA * li + plattB);
+      const err = pi - pts[i].y;
+      const w = Math.max(1e-5, pi * (1 - pi));
+      gA += err * li;
+      gB += err;
+      hAA += w * li * li;
+      hAB += w * li;
+      hBB += w;
+    }
+    gA += regLambda * (plattA - 1.0);
+    const det = hAA * hBB - hAB * hAB;
+    if (Math.abs(det) < 1e-12) break;
+    const stepA = (hBB * gA - hAB * gB) / det;
+    const stepB = (-hAB * gA + hAA * gB) / det;
+    plattA = Math.min(3.5, Math.max(0.05, plattA - Math.min(0.5, Math.max(-0.5, stepA))));
+    plattB = Math.min(5.0, Math.max(-5.0, plattB - Math.min(0.5, Math.max(-0.5, stepB))));
+    if (Math.abs(stepA) < 1e-4 && Math.abs(stepB) < 1e-4) break;
+  }
+  const plattBrier =
+    pts.reduce((s, x, i) => s + (sigmoid(plattA * logits[i] + plattB) - x.y) ** 2, 0) / n;
+
+  const metaCorrPnl = computeCorr(
+    pts.map((x) => x.p),
+    pts.map((x) => x.pnl)
+  );
+  const prePairs = pts.filter((x) => typeof x.preCzarProb === 'number' && Number.isFinite(x.preCzarProb));
+  const preCzarCorrPnl = computeCorr(
+    prePairs.map((x) => x.preCzarProb!),
+    prePairs.map((x) => x.pnl)
+  );
+  const postPairs = pts.filter((x) => typeof x.postCzarProb === 'number' && Number.isFinite(x.postCzarProb));
+  const postCzarCorrPnl = computeCorr(
+    postPairs.map((x) => x.postCzarProb!),
+    postPairs.map((x) => x.pnl)
+  );
 
   const uncensoredAvgP = pts.reduce((s, x) => s + x.pUncensored, 0) / n;
   const uncensoredBrier = pts.reduce((s, x) => s + (x.pUncensored - x.y) ** 2, 0) / n;
@@ -367,6 +423,12 @@ function computeMetaSlice(
     auc: auc !== null ? Number(auc.toFixed(3)) : null,
     logitShiftNeeded: Number(logitShiftNeeded.toFixed(3)),
     recenteredBrier: Number(recenteredBrier.toFixed(4)),
+    plattSlope: Number(plattA.toFixed(3)),
+    plattIntercept: Number(plattB.toFixed(3)),
+    plattBrier: Number(plattBrier.toFixed(4)),
+    metaCorrPnl: metaCorrPnl !== null ? Number(metaCorrPnl.toFixed(3)) : null,
+    preCzarCorrPnl: preCzarCorrPnl !== null ? Number(preCzarCorrPnl.toFixed(3)) : null,
+    postCzarCorrPnl: postCzarCorrPnl !== null ? Number(postCzarCorrPnl.toFixed(3)) : null,
     uncensoredAvgPredPct: Number((uncensoredAvgP * 100).toFixed(1)),
     uncensoredBrier: Number(uncensoredBrier.toFixed(4)),
     uncensoredAuc: uncensoredAuc !== null ? Number(uncensoredAuc.toFixed(3)) : null,
