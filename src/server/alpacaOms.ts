@@ -22,6 +22,9 @@ import type { SqlitePersistence } from './persistence';
 export interface AlpacaAccountPayload {
   status?: string;
   equity?: string;
+  last_equity?: string;
+  long_market_value?: string;
+  short_market_value?: string;
   cash?: string;
   buying_power?: string;
 }
@@ -31,7 +34,10 @@ export interface AlpacaPositionPayload {
   qty: string;
   side?: string;
   avg_entry_price?: string;
+  current_price?: string;
   market_value?: string;
+  unrealized_pl?: string;
+  unrealized_intraday_pl?: string;
 }
 
 export interface AlpacaOrderPayload {
@@ -128,6 +134,7 @@ export function reconcileBrokerHoldings(params: {
   brokerAccount?: AlpacaAccountPayload | null;
   brokerPositions?: ReadonlyArray<AlpacaPositionPayload>;
   openBrokerOrders?: ReadonlyArray<AlpacaOrderPayload>;
+  allRecentOrders?: ReadonlyArray<AlpacaOrderPayload>;
   routedOrdersCount?: number;
   lastSyncError?: string | null;
 }): OmsReconciliationSnapshot {
@@ -138,17 +145,20 @@ export function reconcileBrokerHoldings(params: {
     brokerAccount,
     brokerPositions = [],
     openBrokerOrders = [],
+    allRecentOrders = [],
     routedOrdersCount = 0,
     lastSyncError = null,
   } = params;
 
   const brokerBySym = new Map<SymbolId, number>();
+  const brokerPosBySym = new Map<SymbolId, AlpacaPositionPayload>();
   for (const pos of brokerPositions) {
     const clean = normalizeUsTicker(pos.symbol);
     if (!clean) continue;
     const rawQty = Number(pos.qty ?? 0);
     const signedQty = pos.side === 'short' ? -Math.abs(rawQty) : rawQty;
     brokerBySym.set(clean, signedQty);
+    brokerPosBySym.set(clean, pos);
   }
 
   const openStopBySym = new Map<SymbolId, { id: string | null; stopPrice: number | null }>();
@@ -195,6 +205,12 @@ export function reconcileBrokerHoldings(params: {
     }
 
     const activeStop = openStopBySym.get(sym);
+    const bPos = brokerPosBySym.get(sym);
+    const parseOptNum = (v: string | undefined): number | null => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
     positionDiffs.push({
       symbol: sym,
       deskQty,
@@ -203,16 +219,50 @@ export function reconcileBrokerHoldings(params: {
       protectiveStopPrice:
         activeStop?.stopPrice ?? deskTargets[sym]?.protectiveStopPrice ?? null,
       protectiveStopOrderId: activeStop?.id ?? null,
+      avgEntryPrice: parseOptNum(bPos?.avg_entry_price),
+      currentPrice: parseOptNum(bPos?.current_price),
+      marketValue: parseOptNum(bPos?.market_value),
+      unrealizedPl: parseOptNum(bPos?.unrealized_pl),
+      unrealizedIntradayPl: parseOptNum(bPos?.unrealized_intraday_pl),
       status,
     });
   }
+
+  const brokerEquity =
+    brokerAccount?.equity !== undefined ? Number(brokerAccount.equity) : null;
+  const brokerLastEquity =
+    brokerAccount?.last_equity !== undefined ? Number(brokerAccount.last_equity) : null;
+  const brokerDayPnl =
+    brokerEquity !== null && brokerLastEquity !== null && Number.isFinite(brokerEquity) && Number.isFinite(brokerLastEquity)
+      ? Number((brokerEquity - brokerLastEquity).toFixed(2))
+      : null;
+  const brokerDayPnlPct =
+    brokerDayPnl !== null && brokerLastEquity !== null && brokerLastEquity > 0
+      ? Number(((brokerDayPnl / brokerLastEquity) * 100).toFixed(3))
+      : null;
+  const orderDates = allRecentOrders
+    .map((o) => (o.created_at ?? '').slice(0, 10))
+    .filter((d) => d.length === 10)
+    .sort();
+  const latestBrokerOrderDate = orderDates.length > 0 ? orderDates[orderDates.length - 1] : null;
 
   return {
     syncedAtIso: new Date().toISOString(),
     brokerConnected,
     paperOnlyLocked,
-    brokerEquity:
-      brokerAccount?.equity !== undefined ? Number(brokerAccount.equity) : null,
+    brokerEquity: brokerEquity !== null && Number.isFinite(brokerEquity) ? brokerEquity : null,
+    brokerLastEquity:
+      brokerLastEquity !== null && Number.isFinite(brokerLastEquity) ? brokerLastEquity : null,
+    brokerDayPnl,
+    brokerDayPnlPct,
+    brokerLongMarketValue:
+      brokerAccount?.long_market_value !== undefined
+        ? Number(brokerAccount.long_market_value)
+        : null,
+    brokerShortMarketValue:
+      brokerAccount?.short_market_value !== undefined
+        ? Number(brokerAccount.short_market_value)
+        : null,
     brokerCash:
       brokerAccount?.cash !== undefined ? Number(brokerAccount.cash) : null,
     brokerBuyingPower:
@@ -221,6 +271,7 @@ export function reconcileBrokerHoldings(params: {
     openStopCount,
     discrepancyCount,
     routedOrdersCount,
+    latestBrokerOrderDate,
     positionDiffs,
     lastSyncError,
   };
@@ -633,6 +684,7 @@ export async function syncSleeveDeltasWithAlpaca(params: {
       brokerAccount: snapshot.account,
       brokerPositions: snapshot.positions,
       openBrokerOrders: finalOpenOrders,
+      allRecentOrders: snapshot.allRecentOrders,
       routedOrdersCount,
       lastSyncError: null,
     });

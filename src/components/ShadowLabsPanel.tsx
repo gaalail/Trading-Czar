@@ -1,0 +1,510 @@
+import React, { useMemo, useState } from 'react';
+import type { WfoShadowRow } from '../engine/intelligence/shadowCsvAnalyzer';
+import {
+  computeCompetingRisksSessionSplit,
+  computeCzarVetoOnlyShadow,
+  computeLiquidityImpactShadowLab,
+  computeMetaCalibrationShadowLab,
+} from '../engine/intelligence/shadowLabs';
+
+function fmtSigned(val: number | null, digits = 3, suffix = '%'): string {
+  if (val === null || !Number.isFinite(val)) return '—';
+  return `${val >= 0 ? '+' : ''}${val.toFixed(digits)}${suffix}`;
+}
+
+function fmtPct(val: number | null, digits = 1): string {
+  if (val === null || !Number.isFinite(val)) return '—';
+  return `${val.toFixed(digits)}%`;
+}
+
+function fmtNum(val: number | null, digits = 3): string {
+  if (val === null || !Number.isFinite(val)) return '—';
+  return val.toFixed(digits);
+}
+
+function pnlTone(val: number | null): string {
+  if (val === null || !Number.isFinite(val) || Math.abs(val) < 1e-6) {
+    return 'text-slate-600 dark:text-slate-400';
+  }
+  return val > 0
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : 'text-rose-600 dark:text-rose-400';
+}
+
+export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = ({ rows }) => {
+  const [selectedMetaSleeve, setSelectedMetaSleeve] = useState<string>('ALL');
+  const [selectedCrSleeve, setSelectedCrSleeve] = useState<string>('ALL');
+
+  const metaLab = useMemo(() => computeMetaCalibrationShadowLab(rows), [rows]);
+  const czarLab = useMemo(() => computeCzarVetoOnlyShadow(rows), [rows]);
+  const liqLab = useMemo(() => computeLiquidityImpactShadowLab(rows), [rows]);
+  const crSplit = useMemo(() => computeCompetingRisksSessionSplit(rows), [rows]);
+
+  const activeMetaSlice = useMemo(() => {
+    if (metaLab.length === 0) return null;
+    return metaLab.find((m) => m.strategy === selectedMetaSleeve) ?? metaLab[0];
+  }, [metaLab, selectedMetaSleeve]);
+
+  const crStrategies = useMemo(
+    () => Array.from(new Set(crSplit.map((r) => r.strategy))),
+    [crSplit]
+  );
+  const filteredCrSplit = useMemo(() => {
+    const target = crStrategies.includes(selectedCrSleeve) ? selectedCrSleeve : (crStrategies[0] ?? 'ALL');
+    return crSplit.filter((r) => r.strategy === target);
+  }, [crSplit, crStrategies, selectedCrSleeve]);
+
+  return (
+    <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+      {/* Experiment 1: Meta Calibration Lab (Murphy + Uncensored + Magnitude Targets) */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              6. Shadow Lab — Meta Calibration (Murphy, Uncensored Counterfactual &amp; Win Targets)
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Separates global level shift (REL / MeanBias²) from ranking skill (AUC / RES) and compares live censored vs. uncensored probability without touching gates.
+            </p>
+          </div>
+          {metaLab.length > 0 && (
+            <select
+              aria-label="Select strategy for Meta Calibration Lab"
+              value={activeMetaSlice?.strategy ?? 'ALL'}
+              onChange={(e) => setSelectedMetaSleeve(e.target.value)}
+              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-800 dark:text-slate-200"
+            >
+              {metaLab.map((m) => (
+                <option key={m.strategy} value={m.strategy}>
+                  {m.strategy} (n={m.count})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {metaLab.length === 0 ? (
+          <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+            Need at least 4 resolved rows with MetaPassProb to compute Murphy decomposition.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <th scope="col" className="py-2 px-4">Sleeve</th>
+                    <th scope="col" className="py-2 px-3 text-right">N (N_eff)</th>
+                    <th scope="col" className="py-2 px-3 text-right">Avg P / WR</th>
+                    <th scope="col" className="py-2 px-3 text-right">Brier (UNC)</th>
+                    <th scope="col" className="py-2 px-3 text-right">REL / RES</th>
+                    <th scope="col" className="py-2 px-3 text-right">AUC</th>
+                    <th scope="col" className="py-2 px-3 text-right">Recentered Brier</th>
+                    <th scope="col" className="py-2 px-4 text-right">Uncensored (P / Brier / AUC)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                  {metaLab.map((m) => (
+                    <tr
+                      key={m.strategy}
+                      className={m.strategy === activeMetaSlice?.strategy ? 'bg-slate-50/90 dark:bg-slate-800/40' : ''}
+                    >
+                      <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                        {m.strategy}
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                        {m.count} ({m.effectiveN.toFixed(0)})
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                        {m.avgPredPct.toFixed(1)}% / {m.winRatePct.toFixed(1)}%{' '}
+                        <span className={pnlTone(m.gapPp)}>({m.gapPp >= 0 ? '+' : ''}{m.gapPp.toFixed(1)}pp)</span>
+                      </td>
+                      <td
+                        className={`py-1.5 px-3 text-right font-semibold ${
+                          m.brier <= m.uncertainty
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {m.brier.toFixed(4)} ({m.uncertainty.toFixed(4)})
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                        {m.reliability.toFixed(4)} / {m.resolution.toFixed(4)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right font-semibold text-slate-900 dark:text-slate-100">
+                        {fmtNum(m.auc, 3)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                        {m.recenteredBrier.toFixed(4)}{' '}
+                        <span className="text-[11px] text-slate-500">
+                          ({m.logitShiftNeeded >= 0 ? '+' : ''}{m.logitShiftNeeded.toFixed(2)}L)
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-4 text-right text-slate-700 dark:text-slate-300">
+                        {fmtPct(m.uncensoredAvgPredPct)} / {fmtNum(m.uncensoredBrier, 4)} / {fmtNum(m.uncensoredAuc, 3)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {activeMetaSlice && (
+              <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/70 dark:divide-slate-800/70">
+                <div className="overflow-x-auto">
+                  <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                    Parallel Win-Magnitude Targets — {activeMetaSlice.strategy}
+                  </div>
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-1.5 px-4">Target</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Base Rate</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Meta Brier</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Const Brier</th>
+                        <th scope="col" className="py-1.5 px-4 text-right">AUC</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                      {activeMetaSlice.targets.map((t) => (
+                        <tr key={t.label}>
+                          <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                            {t.label}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {t.ratePct.toFixed(1)}%
+                          </td>
+                          <td
+                            className={`py-1.5 px-3 text-right font-semibold ${
+                              t.brier <= t.constBrier
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {t.brier.toFixed(4)}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-500 dark:text-slate-400">
+                            {t.constBrier.toFixed(4)}
+                          </td>
+                          <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                            {fmtNum(t.auc, 3)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+                    Reliability Bins — {activeMetaSlice.strategy} · {activeMetaSlice.uniqueSymbols} sym / {activeMetaSlice.uniqueBars} bars · ICC {activeMetaSlice.icc.toFixed(3)} · DEFF {activeMetaSlice.deff.toFixed(2)}
+                  </div>
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <th scope="col" className="py-1.5 px-4">Bin</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Avg Pred</th>
+                        <th scope="col" className="py-1.5 px-4 text-right">Actual WR</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                      {activeMetaSlice.bins.map((b) => (
+                        <tr key={b.label}>
+                          <td className="py-1.5 px-4 text-slate-800 dark:text-slate-200">
+                            {b.label}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">
+                            {b.count}
+                          </td>
+                          <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                            {b.avgPredPct.toFixed(1)}%
+                          </td>
+                          <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
+                            {b.actualWrPct.toFixed(1)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Experiment 2: Czar Veto-Only A/B & Isolated Cross-Tab */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              7. Shadow Lab — Czar Veto-Only A/B &amp; Czar × Quant Isolation
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Separates hard fracture/stall vetoes from continuous score shifts and removes overlap between admitted-by-czar and admitted-by-quant.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-2 px-4">Veto-Only Decision</th>
+                  <th scope="col" className="py-2 px-3 text-right">N</th>
+                  <th scope="col" className="py-2 px-3 text-right">WR</th>
+                  <th scope="col" className="py-2 px-3 text-right">Avg Net %</th>
+                  <th scope="col" className="py-2 px-4 text-right">Sum %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                {czarLab.vetoOnlySummary.map((r) => (
+                  <tr key={r.key}>
+                    <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                      {r.label}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {r.count}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                      {fmtPct(r.winRatePct)}
+                    </td>
+                    <td className={`py-1.5 px-3 text-right font-mono font-semibold tabular-nums ${pnlTone(r.avgNetPnlPct)}`}>
+                      {fmtSigned(r.avgNetPnlPct)}
+                    </td>
+                    <td className={`py-1.5 px-4 text-right font-mono tabular-nums ${pnlTone(r.sumNetPnlPct)}`}>
+                      {fmtSigned(r.sumNetPnlPct, 2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-2 px-4">Isolated Czar × Quant Bucket</th>
+                  <th scope="col" className="py-2 px-3 text-right">N</th>
+                  <th scope="col" className="py-2 px-3 text-right">WR</th>
+                  <th scope="col" className="py-2 px-4 text-right">Avg Net %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                {czarLab.isolatedCrossTab.map((r) => (
+                  <tr key={r.key}>
+                    <td className="py-1.5 px-4 font-medium text-slate-800 dark:text-slate-200">
+                      {r.label}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {r.count}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                      {fmtPct(r.winRatePct)}
+                    </td>
+                    <td className={`py-1.5 px-4 text-right font-mono font-semibold tabular-nums ${pnlTone(r.avgNetPnlPct)}`}>
+                      {fmtSigned(r.avgNetPnlPct)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Experiment 3: Confound-Adjusted Liquidity + Impact Lab */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              8. Shadow Lab — Confound-Adjusted Liquidity &amp; Impact ({liqLab.impactFieldUsed})
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Sleeve- and bar-demeaned returns check for Simpson&apos;s paradox while isolating fragile-vacuum and high price-impact bars.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {liqLab.dedupSpreadTests
+              .filter((t) => t.diffBps !== null)
+              .map((t) => `${t.label}: ${t.diffBps! >= 0 ? '+' : ''}${t.diffBps}bp (t=${t.tStat?.toFixed(2) ?? '—'})`)
+              .join(' · ')}
+          </span>
+        </div>
+        <div className="overflow-x-auto border-b border-slate-200/70 dark:border-slate-800/70">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <th scope="col" className="py-2 px-4">Liquidity Regime</th>
+                <th scope="col" className="py-2 px-3 text-right">N</th>
+                <th scope="col" className="py-2 px-3 text-right">WR</th>
+                <th scope="col" className="py-2 px-3 text-right">Raw Avg</th>
+                <th scope="col" className="py-2 px-3 text-right">Median</th>
+                <th scope="col" className="py-2 px-3 text-right">SD</th>
+                <th scope="col" className="py-2 px-3 text-right">SL</th>
+                <th scope="col" className="py-2 px-3 text-right">Sleeve-Dem</th>
+                <th scope="col" className="py-2 px-3 text-right">Bar-Dem</th>
+                <th scope="col" className="py-2 px-4 text-right">Dedup (N / Avg)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+              {liqLab.byRegime.map((r) => (
+                <tr key={r.regime}>
+                  <td className="py-1.5 px-4 font-sans font-semibold text-slate-900 dark:text-slate-100">
+                    {r.regime}
+                  </td>
+                  <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{r.count}</td>
+                  <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">{fmtPct(r.winRatePct)}</td>
+                  <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(r.rawAvgPct)}`}>{fmtSigned(r.rawAvgPct)}</td>
+                  <td className={`py-1.5 px-3 text-right ${pnlTone(r.medianPct)}`}>{fmtSigned(r.medianPct)}</td>
+                  <td className="py-1.5 px-3 text-right text-slate-600 dark:text-slate-400">{fmtPct(r.sdPct, 3)}</td>
+                  <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{r.slHits}</td>
+                  <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(r.sleeveDemeanedPct)}`}>{fmtSigned(r.sleeveDemeanedPct)}</td>
+                  <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(r.barDemeanedPct)}`}>{fmtSigned(r.barDemeanedPct)}</td>
+                  <td className={`py-1.5 px-4 text-right ${pnlTone(r.dedupAvgPct)}`}>
+                    {r.dedupCount} / {fmtSigned(r.dedupAvgPct)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200/80 dark:divide-slate-800/80">
+          <div className="overflow-x-auto">
+            <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+              Participation Regime Split (Early Breakout vs. Midday Continuation)
+            </div>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-1.5 px-4">Window</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">WR</th>
+                  <th scope="col" className="py-1.5 px-4 text-right">Avg Net %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                {liqLab.participationByWindow.map((w) => (
+                  <tr key={w.key}>
+                    <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">{w.label}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{w.count}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">{fmtPct(w.winRatePct)}</td>
+                    <td className={`py-1.5 px-4 text-right font-semibold ${pnlTone(w.avgNetPnlPct)}`}>{fmtSigned(w.avgNetPnlPct)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="overflow-x-auto">
+            <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/70">
+              Combined Shadow Guard Tag (Fragile-Vacuum × High Impact)
+            </div>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-1.5 px-4">Group</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">N</th>
+                  <th scope="col" className="py-1.5 px-3 text-right">WR</th>
+                  <th scope="col" className="py-1.5 px-4 text-right">Avg Net %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                {liqLab.fragileImpactCombos.map((c) => (
+                  <tr key={c.key}>
+                    <td className="py-1.5 px-4 font-sans text-slate-800 dark:text-slate-200">{c.label}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">{c.count}</td>
+                    <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">{fmtPct(c.winRatePct)}</td>
+                    <td className={`py-1.5 px-4 text-right font-semibold ${pnlTone(c.avgNetPnlPct)}`}>{fmtSigned(c.avgNetPnlPct)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Experiment 4: Competing-Risks Morning vs Midday Split */}
+      <div>
+        <div className="px-5 py-2.5 desk-surface-muted border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              9. Shadow Lab — Competing-Risks Morning vs. Midday Split
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Diagnoses whether Competing-Risks EV inversions concentrate in morning breakout chases or persist across the entire session.
+            </p>
+          </div>
+          {crStrategies.length > 0 && (
+            <select
+              aria-label="Select strategy for Competing-Risks Session Split"
+              value={crStrategies.includes(selectedCrSleeve) ? selectedCrSleeve : crStrategies[0]}
+              onChange={(e) => setSelectedCrSleeve(e.target.value)}
+              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-800 dark:text-slate-200"
+            >
+              {crStrategies.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        {filteredCrSplit.length === 0 ? (
+          <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+            No resolved competing-risks predictions in this dataset yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <th scope="col" className="py-2 px-4">Window</th>
+                  <th scope="col" className="py-2 px-3 text-right">N</th>
+                  <th scope="col" className="py-2 px-3 text-right">CR Brier (Const)</th>
+                  <th scope="col" className="py-2 px-3 text-right">AUC(P_Win)</th>
+                  <th scope="col" className="py-2 px-3 text-right">r(EV, PnL)</th>
+                  <th scope="col" className="py-2 px-3 text-right">EV &gt; 0 (N / WR / Avg)</th>
+                  <th scope="col" className="py-2 px-4 text-right">EV ≤ 0 (N / WR / Avg)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
+                {filteredCrSplit.map((r) => (
+                  <tr key={`${r.strategy}-${r.windowKey}`}>
+                    <td className="py-1.5 px-4 font-sans font-medium text-slate-800 dark:text-slate-200">
+                      {r.windowLabel}
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                      {r.count}
+                    </td>
+                    <td
+                      className={`py-1.5 px-3 text-right font-semibold ${
+                        r.brier !== null && r.constBrier !== null && r.brier <= r.constBrier
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {fmtNum(r.brier, 4)} ({fmtNum(r.constBrier, 4)})
+                    </td>
+                    <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">
+                      {fmtNum(r.aucPWin, 3)}
+                    </td>
+                    <td className={`py-1.5 px-3 text-right font-semibold ${pnlTone(r.corrEvPnl)}`}>
+                      {r.corrEvPnl !== null ? `${r.corrEvPnl >= 0 ? '+' : ''}${r.corrEvPnl.toFixed(3)}` : '—'}
+                    </td>
+                    <td className={`py-1.5 px-3 text-right ${pnlTone(r.evPosAvgPct)}`}>
+                      {r.evPosCount} / {fmtPct(r.evPosWrPct, 0)} / {fmtSigned(r.evPosAvgPct)}
+                    </td>
+                    <td className={`py-1.5 px-4 text-right ${pnlTone(r.evNegAvgPct)}`}>
+                      {r.evNegCount} / {fmtPct(r.evNegWrPct, 0)} / {fmtSigned(r.evNegAvgPct)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -706,6 +706,11 @@ export interface CzarAttributionRecord {
   czarScoreDelta: number;
   czarSizeScale: number;
   metaPassProb?: number;
+  /** Strictly read-only shadow Meta probability evaluated with sessionCensoring = 0. */
+  metaUncensoredProb?: number;
+  metaSessionCensoring?: number;
+  /** Strictly read-only shadow decision isolating Czar hard fracture/stall veto from score-shifts. */
+  czarVetoOnlyAction?: 'HOLD' | 'PASS';
   netEvBps?: number;
   kellyScale?: number;
   czarFactor?: number;
@@ -805,6 +810,9 @@ export interface ModelDecision {
   /** Actual shifted BUY probability gate after time-of-day, ADX, breadth, and Czar shifts. */
   effectiveEntryThreshold?: number;
   metaPassProb?: number;
+  /** Strictly read-only shadow Meta probability with EOD sessionCensoring set to 0. */
+  metaUncensoredProb?: number;
+  metaSessionCensoring?: number;
   metaVetoed?: boolean;
   kellyScale?: number;
   czarSizeScale?: number;
@@ -1129,6 +1137,11 @@ export interface OmsPositionDiff {
   deltaQty: number;
   protectiveStopPrice?: number | null;
   protectiveStopOrderId?: string | null;
+  avgEntryPrice?: number | null;
+  currentPrice?: number | null;
+  marketValue?: number | null;
+  unrealizedPl?: number | null;
+  unrealizedIntradayPl?: number | null;
   status: 'MATCHED' | 'DESK_ONLY' | 'BROKER_ONLY' | 'QTY_MISMATCH';
 }
 
@@ -1137,12 +1150,18 @@ export interface OmsReconciliationSnapshot {
   brokerConnected: boolean;
   paperOnlyLocked: boolean;
   brokerEquity: number | null;
+  brokerLastEquity?: number | null;
+  brokerDayPnl?: number | null;
+  brokerDayPnlPct?: number | null;
+  brokerLongMarketValue?: number | null;
+  brokerShortMarketValue?: number | null;
   brokerCash: number | null;
   brokerBuyingPower: number | null;
   openOrderCount: number;
   openStopCount: number;
   discrepancyCount: number;
   routedOrdersCount: number;
+  latestBrokerOrderDate?: string | null;
   positionDiffs: OmsPositionDiff[];
   lastSyncError?: string | null;
 }

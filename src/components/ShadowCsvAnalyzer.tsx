@@ -23,6 +23,7 @@ import {
   type WfoShadowRow,
 } from '../engine/intelligence/shadowCsvAnalyzer';
 import { downloadTextFile } from '../lib/download';
+import { ShadowLabsPanel } from './ShadowLabsPanel';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
@@ -32,6 +33,12 @@ export const ATTACHED_SHADOW_CSV_URL =
 export const ATTACHED_SHADOW_CSV_NAME = 'trading-czar-wfo-shadow-all.csv';
 
 const BUNDLED_SHADOW_SAMPLES = [
+  {
+    id: 'live-12-21',
+    label: '12-21 Live Session',
+    fileName: 'trading-czar-shadow-unified-live-2026-12-22.csv (Session Archive)',
+    url: '/assets/aistudio/trading-czar-shadow-unified-live-2026-12-22_114352f2.csv',
+  },
   {
     id: 'gate-12-17',
     label: '12-17 Gate Attribution',
@@ -1230,6 +1237,8 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
                     </div>
                   </div>
                 )}
+
+                <ShadowLabsPanel rows={dataset.rows} />
               </div>
             )}
 

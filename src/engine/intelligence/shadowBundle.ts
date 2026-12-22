@@ -7,6 +7,12 @@ import type {
 } from '../types';
 import { buildModelProvenance } from './modelProvenance';
 import type { WfoShadowAnalysis, WfoShadowDataset, WfoShadowRow } from './shadowCsvAnalyzer';
+import {
+  computeCompetingRisksSessionSplit,
+  computeCzarVetoOnlyShadow,
+  computeLiquidityImpactShadowLab,
+  computeMetaCalibrationShadowLab,
+} from './shadowLabs';
 
 export interface ShadowSleeveSnapshot {
   strategyId: StrategyId;
@@ -620,6 +626,9 @@ export function buildNormalizedShadowCsv(rows: ReadonlyArray<WfoShadowRow>): str
     'CR_P_Loss',
     'CR_NetEvBps',
     'CR_Brier',
+    'MetaUncensoredProb',
+    'CzarVetoOnlyAction',
+    'ObsReturnImpactZ',
     'ExitReason',
     'BarsHeld',
     'VirtualNetPnlPct',
@@ -684,6 +693,9 @@ export function buildNormalizedShadowCsv(rows: ReadonlyArray<WfoShadowRow>): str
       r.crPLoss,
       r.crNetEvBps,
       r.crBrier,
+      r.metaUncensoredProb ?? null,
+      r.czarVetoOnlyAction ?? '',
+      r.obsReturnImpactZ ?? null,
       r.exitReason,
       r.barsHeld,
       r.virtualNetPnlPct,
@@ -845,7 +857,41 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
     for (const f of analysis.findings) {
       lines.push(`- **[${f.severity.toUpperCase()}] ${f.title}** (${f.metricSummary}): ${f.detail}`);
     }
+    lines.push('');
   }
+
+  const metaLab = computeMetaCalibrationShadowLab(dataset.rows);
+  if (metaLab.length > 0) {
+    lines.push(`## 9. Shadow Lab — Meta Calibration (Murphy & Uncensored)`);
+    lines.push(`| Sleeve | N | Avg P | WR | Brier | UNC | REL | RES | AUC | Uncensored P / Brier / AUC | N_eff |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |`);
+    for (const m of metaLab) {
+      lines.push(
+        `| ${m.strategy} | ${m.count} | ${m.avgPredPct.toFixed(1)}% | ${m.winRatePct.toFixed(1)}% | ${m.brier.toFixed(4)} | ${m.uncertainty.toFixed(4)} | ${m.reliability.toFixed(4)} | ${m.resolution.toFixed(4)} | ${fmtOpt(m.auc, 3)} | ${fmtOpt(m.uncensoredAvgPredPct, 1, '%')} / ${fmtOpt(m.uncensoredBrier, 4)} / ${fmtOpt(m.uncensoredAuc, 3)} | ${m.effectiveN.toFixed(1)} |`
+      );
+    }
+    lines.push('');
+  }
+
+  const czarLab = computeCzarVetoOnlyShadow(dataset.rows);
+  if (czarLab.isolatedCrossTab.length > 0) {
+    lines.push(`## 10. Shadow Lab — Czar Veto-Only & Czar × Quant Isolation`);
+    lines.push(`| Bucket | N | WR | Avg Net % | Sum % |`);
+    lines.push(`| --- | --- | --- | --- | --- |`);
+    for (const c of czarLab.isolatedCrossTab) {
+      lines.push(`| ${c.label} | ${c.count} | ${fmtOpt(c.winRatePct, 1, '%')} | ${fmtSignedOpt(c.avgNetPnlPct, 3, '%')} | ${fmtSignedOpt(c.sumNetPnlPct, 2, '%')} |`);
+    }
+    lines.push('');
+  }
+
+  const liqLab = computeLiquidityImpactShadowLab(dataset.rows);
+  lines.push(`## 11. Shadow Lab — Confound-Adjusted Liquidity & Impact (${liqLab.impactFieldUsed})`);
+  lines.push(`| Regime | N | Raw Avg | Sleeve-Dem | Bar-Dem | sd | SL | Dedup (N / Avg) |`);
+  lines.push(`| --- | --- | --- | --- | --- | --- | --- | --- |`);
+  for (const r of liqLab.byRegime) {
+    lines.push(`| ${r.regime} | ${r.count} | ${fmtSignedOpt(r.rawAvgPct, 3, '%')} | ${fmtSignedOpt(r.sleeveDemeanedPct, 3, '%')} | ${fmtSignedOpt(r.barDemeanedPct, 3, '%')} | ${fmtOpt(r.sdPct, 3, '%')} | ${r.slHits} | ${r.dedupCount} / ${fmtSignedOpt(r.dedupAvgPct, 3, '%')} |`);
+  }
+  lines.push('');
 
   return lines.join('\n');
 }
@@ -865,6 +911,11 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
     ctx.analysis,
     ctx.sleeveSnapshots
   );
+
+  const metaCalibrationLab = computeMetaCalibrationShadowLab(ctx.dataset.rows);
+  const czarVetoOnlyShadow = computeCzarVetoOnlyShadow(ctx.dataset.rows);
+  const liquidityImpactLab = computeLiquidityImpactShadowLab(ctx.dataset.rows);
+  const competingRisksSessionSplit = computeCompetingRisksSessionSplit(ctx.dataset.rows);
 
   const payload = {
     schemaVersion: 'trading-czar-shadow-bundle-v1',
@@ -905,7 +956,11 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
     })),
     forensics: {
       metaCalibrationSplit,
+      metaCalibrationLab,
+      czarVetoOnlyShadow,
+      liquidityImpactLab,
       competingRisks,
+      competingRisksSessionSplit,
       viscousElastic,
       analysis: ctx.analysis,
     },

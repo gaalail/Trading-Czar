@@ -1917,6 +1917,8 @@ export function evaluateModel(
     ? `Holding open ${symbol} position (buy prob ${(buyProb * 100).toFixed(0)}%).`
     : `Buy probability ${(buyProb * 100).toFixed(0)}% is below the ${effGatePct}% effective gate${gateShiftNote}; holding flat.`;
   let metaPassProb: number | undefined;
+  let metaUncensoredProb: number | undefined;
+  let metaSessionCensoring: number | undefined;
   let metaVetoed: boolean | undefined;
   let czarVetoed: boolean | undefined;
   let kellyScale: number | undefined;
@@ -2035,6 +2037,11 @@ export function evaluateModel(
           isTrendingEnsemble,
         });
         metaPassProb = evaluateMetaProbability(metaWeights, metaFeatures);
+        metaSessionCensoring = metaFeatures.sessionCensoring ?? 0;
+        metaUncensoredProb = evaluateMetaProbability(metaWeights, {
+          ...metaFeatures,
+          sessionCensoring: 0,
+        });
         const er5 = current.er5 ?? 0.5;
         const er20 = current.er20 ?? 0.5;
         const atrNorm = current.atrPct20Norm ?? 1;
@@ -2210,6 +2217,8 @@ export function evaluateModel(
     buyProb,
     effectiveEntryThreshold: Number(effectiveEntryThreshold.toFixed(4)),
     metaPassProb,
+    metaUncensoredProb,
+    metaSessionCensoring,
     metaVetoed,
     czarVetoed,
     kellyScale,

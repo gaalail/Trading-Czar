@@ -18,6 +18,9 @@ export interface WfoShadowRow {
   czarScoreDelta: number | null;
   czarSizeScale: number | null;
   metaPassProb: number | null;
+  metaUncensoredProb?: number | null;
+  metaSessionCensoring?: number | null;
+  czarVetoOnlyAction?: string;
   netEvBps: number | null;
   czarFactor: number | null;
   czarYield: number | null;
@@ -34,6 +37,7 @@ export interface WfoShadowRow {
   breadthSupport: number | null;
   volumeSource: string;
   obsRangeImpactZ: number | null;
+  obsReturnImpactZ?: number | null;
   obsSectorBench: string;
   obsSectorRes4Bps: number | null;
   rle: number | null;
@@ -373,6 +377,16 @@ export function buildShadowDatasetFromAttributionRecords(
         typeof rec.metaPassProb === 'number' && Number.isFinite(rec.metaPassProb)
           ? rec.metaPassProb
           : null,
+      metaUncensoredProb:
+        typeof rec.metaUncensoredProb === 'number' && Number.isFinite(rec.metaUncensoredProb)
+          ? rec.metaUncensoredProb
+          : null,
+      metaSessionCensoring:
+        typeof rec.metaSessionCensoring === 'number' && Number.isFinite(rec.metaSessionCensoring)
+          ? rec.metaSessionCensoring
+          : null,
+      czarVetoOnlyAction:
+        rec.czarVetoOnlyAction ?? (blockedStage === 'CZAR_HARD_VETO' ? 'HOLD' : 'PASS'),
       netEvBps:
         typeof rec.netEvBps === 'number' && Number.isFinite(rec.netEvBps) ? rec.netEvBps : null,
       czarFactor:
@@ -418,6 +432,10 @@ export function buildShadowDatasetFromAttributionRecords(
       obsRangeImpactZ:
         typeof rec.obsRangeImpactZ === 'number' && Number.isFinite(rec.obsRangeImpactZ)
           ? rec.obsRangeImpactZ
+          : null,
+      obsReturnImpactZ:
+        typeof rec.obsReturnImpactZ === 'number' && Number.isFinite(rec.obsReturnImpactZ)
+          ? rec.obsReturnImpactZ
           : null,
       obsSectorBench: rec.obsSectorBench || '',
       obsSectorRes4Bps:
@@ -604,6 +622,11 @@ export function parseWfoShadowCsv(
       czarScoreDelta: toOptNumber(getAny(cols, ['CzarScoreDelta'])),
       czarSizeScale: toOptNumber(getAny(cols, ['CzarSizeScale'])),
       metaPassProb: toOptProb(getAny(cols, ['MetaPassProb'])),
+      metaUncensoredProb: toOptProb(getAny(cols, ['MetaUncensoredProb'])),
+      metaSessionCensoring: toOptNumber(getAny(cols, ['MetaSessionCensoring'])),
+      czarVetoOnlyAction:
+        getAny(cols, ['CzarVetoOnlyAction']) ||
+        (blockedStage === 'CZAR_HARD_VETO' ? 'HOLD' : 'PASS'),
       netEvBps: toOptNumber(getAny(cols, ['NetEvBps'])),
       czarFactor: toOptNumber(getAny(cols, ['CzarFactor'])),
       czarYield: toOptNumber(getAny(cols, ['CzarYield', 'CzarYield_Y'])),
@@ -627,6 +650,7 @@ export function parseWfoShadowCsv(
       breadthSupport: toOptProb(getAny(cols, ['BreadthSupport'])),
       volumeSource: getAny(cols, ['VolumeSource']) || 'sim',
       obsRangeImpactZ: toOptNumber(getAny(cols, ['ObsRangeImpactZ', 'Obs_RangeImpactZ'])),
+      obsReturnImpactZ: toOptNumber(getAny(cols, ['ObsReturnImpactZ', 'Obs_ReturnImpactZ'])),
       obsSectorBench: getAny(cols, ['ObsSectorBench', 'Obs_SectorBench']),
       obsSectorRes4Bps: toOptNumber(getAny(cols, ['ObsSectorRes4Bps', 'Obs_SectorRes4_bps'])),
       rle: toOptNumber(getAny(cols, ['RLE'])),

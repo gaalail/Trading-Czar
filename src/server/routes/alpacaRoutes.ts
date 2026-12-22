@@ -67,14 +67,39 @@ export function registerAlpacaRoutes(
       const account = await readUpstreamJson<{
         status?: string;
         equity?: string;
+        last_equity?: string;
+        long_market_value?: string;
+        short_market_value?: string;
         buying_power?: string;
         cash?: string;
       }>(response, 'Alpaca account API');
+      const equity = Number(account.equity ?? 0);
+      const lastEquity =
+        account.last_equity !== undefined ? Number(account.last_equity) : null;
+      const dayPnl =
+        lastEquity !== null && Number.isFinite(lastEquity)
+          ? Number((equity - lastEquity).toFixed(2))
+          : null;
+      const dayPnlPct =
+        dayPnl !== null && lastEquity !== null && lastEquity > 0
+          ? Number(((dayPnl / lastEquity) * 100).toFixed(3))
+          : null;
       return res.json({
         connected: true,
         paperOnlyLocked: true,
         status: account.status ?? 'UNKNOWN',
-        equity: Number(account.equity ?? 0),
+        equity,
+        lastEquity,
+        dayPnl,
+        dayPnlPct,
+        longMarketValue:
+          account.long_market_value !== undefined
+            ? Number(account.long_market_value)
+            : null,
+        shortMarketValue:
+          account.short_market_value !== undefined
+            ? Number(account.short_market_value)
+            : null,
         buyingPower: Number(account.buying_power ?? 0),
         cash: Number(account.cash ?? 0),
       });
