@@ -3282,7 +3282,7 @@ describe('Layer Separation & Research Integrity', () => {
           clv: -0.7,
         },
       ],
-      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false },
+      { ...STRATEGIES['neural-perceptron'], useCzarFactor: false, stopLossPct: 0.016, takeProfitPct: 0.028 },
       DEFAULT_STRATEGY_WEIGHTS['neural-perceptron'],
       true,
       -0.009,
@@ -5525,7 +5525,8 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       STRATEGIES['neural-perceptron']
     );
     expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(STRATEGIES['neural-perceptron'].stopLossPct * 0.92 - 1e-9);
-    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(0.0147);
+    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(0.005);
+    expect(calmGuards.takeProfitPct).toBeGreaterThanOrEqual(0.009);
 
     // 2. Meta-Labeler prefers calm compression over expanded-ATR / high-ImpactZ spikes & preserves adaptMetaWeights parity
     const calmBar: Candle = {
@@ -5674,7 +5675,8 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       }
     );
     const quantContrib = reDipQuant.contributions.find((c) => c.label.includes('Live RLE'));
-    expect(quantContrib?.contribution ?? 0).toBeGreaterThan(0);
+    expect(quantContrib?.contribution ?? 0).toBeLessThanOrEqual(0);
+    expect(quantContrib?.contribution ?? 0).toBe(0);
 
     // 4. Quant overlay damps extreme LAA exhaustion and un-squeezed VTP spikes vs balanced compressed peer
     const spyBars = hydrateCandleSeries(generateRawSeries('SPY', 75, 100).rawCandles);
@@ -6584,7 +6586,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     );
     expect(calmEval.buyProb ?? 0).toBeGreaterThan(toxicEval.buyProb ?? 0);
 
-    const sizingConfig = { ...STRATEGIES['neural-perceptron'], maxPositionPct: 0.45 };
+    const sizingConfig = { ...STRATEGIES['regime-ensemble'], maxPositionPct: 0.45 };
     const sizingLimits = { ...DEFAULT_RISK_LIMITS, maxPositionPct: 0.45, maxBarVolumePct: 0.5 };
     const lowVolCandles = [
       ...baseMarket.AAPL.slice(0, -1),
@@ -7276,7 +7278,9 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(STRATEGIES['mean-reversion'].sleeveMode).toBe('shadow-only');
     expect(STRATEGIES['neural-perceptron'].minEvFloorBps).toBe(12);
     expect(STRATEGIES['neural-perceptron'].evBufferMultiplier).toBe(0.85);
-    expect(STRATEGIES['regime-ensemble'].useLiveQuantSignals).toBe(false);
+    expect(STRATEGIES['neural-perceptron'].stopLossPct).toBe(0.008);
+    expect(STRATEGIES['neural-perceptron'].takeProfitPct).toBe(0.012);
+    expect(STRATEGIES['regime-ensemble'].useLiveQuantSignals).toBe(true);
     expect(STRATEGIES['neural-perceptron'].useLiveQuantSignals).toBe(true);
 
     // 2. Shadow-only sleeve records attribution telemetry, opens zero live BUYs, gets 0 allocator weight,

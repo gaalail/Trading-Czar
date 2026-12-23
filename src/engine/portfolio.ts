@@ -174,6 +174,28 @@ function createEmptyPositions(marketBySymbol: Record<SymbolId, Candle[]>): Recor
   return positions;
 }
 
+/**
+ * Strictly causal per-symbol Hawkes entry-arrival excitation intensity at bar index `currentIndex`.
+ * Uses beta = 0.35 (~2-bar / 30m half-life, matching fitted WFO entry-arrival decay) on prior BUY fills.
+ */
+function computeHawkesEntryExcitation(
+  trades: TradeFill[],
+  symbol: SymbolId,
+  currentIndex: number,
+  beta = 0.35
+): number {
+  let exc = 0;
+  for (let i = trades.length - 1; i >= 0; i--) {
+    const t = trades[i];
+    if (t.side !== 'BUY' || t.symbol !== symbol) continue;
+    const dt = currentIndex - t.candleIndex;
+    if (dt <= 0) continue;
+    if (dt > 24) break;
+    exc += Math.exp(-beta * dt);
+  }
+  return exc;
+}
+
 export function createInitialPortfolio(
   strategyId: StrategyId,
   initialCapital: number,
@@ -549,11 +571,18 @@ export function executeOrder(
       typeof extraContext?.quantSizeScale === 'number'
         ? Math.max(0.8, Math.min(1.15, extraContext.quantSizeScale))
         : 1;
+    const hawkesMult =
+      origin === 'AI' && config.id === 'neural-perceptron'
+        ? (() => {
+            const exc = computeHawkesEntryExcitation(portfolio.trades, symbol, latest.index);
+            return exc >= 1.1 ? Math.max(0.65, Math.min(0.85, 1 - 0.14 * (exc - 0.75))) : 1;
+          })()
+        : 1;
     const combinedNonAtrMult = Math.max(
       0.35,
       Math.min(
         1.08,
-        metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult * quantMult
+        metaSizeScale * kellyMult * czarMult * allocMult * overlapMult * macroMult * spectralMult * quantMult * hawkesMult
       )
     );
     // Single-power 1/ATR risk-parity weight normalizes equity-at-stop (~38 bps); tail damp only activates beyond 1.28x stop cap
@@ -566,7 +595,7 @@ export function executeOrder(
       origin === 'AI'
         ? Math.min(
             config.maxPositionPct,
-            Math.max(config.maxPositionPct * 0.45, 0.0038 / Math.max(0.006, guards.stopLossPct))
+            Math.max(config.maxPositionPct * 0.45, 0.0038 / Math.max(0.005, guards.stopLossPct))
           )
         : config.maxPositionPct;
     const budget = Math.min(
@@ -2168,12 +2197,24 @@ export function stepAISignals(
           return passedCooldown;
         })
         .sort((a, b) => {
+          const rankProb = (item: (typeof evaluated)[number]) =>
+            config.id === 'regime-ensemble'
+              ? item.decision.confidence
+              : computeSoftConvictionRank(item.decision.confidence);
+          const hawkesPenalty = (item: (typeof evaluated)[number]) => {
+            if (config.id !== 'neural-perceptron') return 0;
+            const latestBar = item.candles[item.candles.length - 1];
+            const exc = computeHawkesEntryExcitation(nextPortfolio.trades, item.symbol, latestBar.index);
+            return exc >= 1.1 ? -0.05 : 0;
+          };
           const scoreA =
-            computeSoftConvictionRank(a.decision.confidence) +
-            (config.useLiveQuantSignals !== false ? (a.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
+            rankProb(a) +
+            (config.useLiveQuantSignals !== false ? (a.decision.quantSignal?.quantConvictionNudge ?? 0) : 0) +
+            hawkesPenalty(a);
           const scoreB =
-            computeSoftConvictionRank(b.decision.confidence) +
-            (config.useLiveQuantSignals !== false ? (b.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
+            rankProb(b) +
+            (config.useLiveQuantSignals !== false ? (b.decision.quantSignal?.quantConvictionNudge ?? 0) : 0) +
+            hawkesPenalty(b);
           const confDiff = scoreB - scoreA;
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
         });
@@ -2732,7 +2773,7 @@ function simulateSingleSymbolWalkForward(params: {
           : 1;
       const riskParityPct = Math.min(
         strategy.maxPositionPct,
-        Math.max(strategy.maxPositionPct * 0.45, 0.0038 / Math.max(0.006, guards.stopLossPct))
+        Math.max(strategy.maxPositionPct * 0.45, 0.0038 / Math.max(0.005, guards.stopLossPct))
       );
       const budget =
         cash * riskParityPct * 2.2 * excessAtrDamp * combinedNonAtrMult;

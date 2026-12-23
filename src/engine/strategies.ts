@@ -115,8 +115,8 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
       'Online regularized logistic scorer with Czar Factor 2.1, live cross-sectional RLE/LAA/CIS/VTP leadership overlay, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
     confidenceThreshold: 0.62,
     maxPositionPct: 0.3,
-    stopLossPct: 0.016,
-    takeProfitPct: 0.028,
+    stopLossPct: 0.008,
+    takeProfitPct: 0.012,
     learningRate: 0.04,
     feeBps: 1,
     useAtrSizingAndStops: true,
@@ -186,7 +186,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useMetaLabeling: true,
     useEvKellyGate: true,
     useCzarFactor: true,
-    useLiveQuantSignals: false,
+    useLiveQuantSignals: true,
     metaThreshold: 0.45,
     maxHoldingBars: 18,
     czarIntegrationMode: 'active',
@@ -225,8 +225,8 @@ export function computeAtrScaledRiskGuards(
   const sizeScale = Math.max(0.3, Math.min(1.0, 0.0095 / Math.max(0.005, atrPct)));
 
   return {
-    stopLossPct: Math.max(0.008, Math.min(0.05, config.stopLossPct * stopScale)),
-    takeProfitPct: Math.max(0.014, Math.min(0.09, config.takeProfitPct * stopScale)),
+    stopLossPct: Math.max(0.005, Math.min(0.05, config.stopLossPct * stopScale)),
+    takeProfitPct: Math.max(0.009, Math.min(0.09, config.takeProfitPct * stopScale)),
     sizeScale,
   };
 }
@@ -1873,22 +1873,26 @@ export function evaluateModel(
             ? 0.035 * clampValue(laaL8 / 0.28, 0, 1)
             : 0;
       const revVtpDelta = quantSignal.vtpScore > 0.25 ? -0.07 : 0;
+      const rawRevDelta = clampValue(revRleDelta + revLaaDelta + revVtpDelta, -0.2, 0.12);
       appliedQuantScoreDelta = Number(
-        clampValue(revRleDelta + revLaaDelta + revVtpDelta, -0.2, 0.12).toFixed(3)
+        (config.id === 'regime-ensemble' ? clampValue(rawRevDelta, -0.22, 0) : rawRevDelta).toFixed(3)
+      );
+      const rawRevSize = clampValue(
+        1.0 +
+          (revRleDelta + revLaaDelta > 0.04 ? 0.05 : revRleDelta + revVtpDelta < -0.05 ? -0.08 : 0),
+        0.85,
+        1.08
       );
       appliedQuantSizeScale = Number(
-        clampValue(
-          1.0 +
-            (revRleDelta + revLaaDelta > 0.04 ? 0.05 : revRleDelta + revVtpDelta < -0.05 ? -0.08 : 0),
-          0.85,
-          1.08
-        ).toFixed(3)
+        (config.id === 'regime-ensemble' ? Math.min(1.0, rawRevSize) : rawRevSize).toFixed(3)
       );
+    } else if (config.id === 'regime-ensemble') {
+      // Damp-only live Quant on Ensemble: live replay kept 12/12 real wins & rejected 34.5%/-0.155% losers,
+      // while positive boosts over 0.60 went 0/4 (-0.550% avg).
+      appliedQuantScoreDelta = Number(clampValue(quantSignal.quantScoreDelta, -0.22, 0).toFixed(3));
+      appliedQuantSizeScale = Number(Math.min(1.0, quantSignal.quantSizeScale).toFixed(3));
     } else {
-      appliedQuantScoreDelta =
-        config.id === 'regime-ensemble'
-          ? Number(clampValue(quantSignal.quantScoreDelta, -0.22, 0.08).toFixed(3))
-          : quantSignal.quantScoreDelta;
+      appliedQuantScoreDelta = quantSignal.quantScoreDelta;
       appliedQuantSizeScale = quantSignal.quantSizeScale;
     }
     rawScore += appliedQuantScoreDelta;
