@@ -73,13 +73,13 @@ function buildFeatureVector(params: {
   quantSignal?: QuantSignalSnapshot;
 }): [number, number, number, number, number] {
   const { candle, metaPassProb, postCzarBuyProb, stopLossPct, takeProfitPct, horizonBars, quantSignal } = params;
-  // Compact 5-element orthogonalized causal state vector (1.0 bias + 4 bounded signals)
-  const dirEdge = clamp((postCzarBuyProb - 0.58) * 4.0, -1.5, 1.5);
-  const metaDev = clamp((metaPassProb - 0.62) * 4.0, -1.5, 1.5);
+  // Compact 5-element orthogonalized causal state vector centered at neutral 0.50 (not inflated 0.58/0.62)
+  const dirEdge = clamp((postCzarBuyProb - 0.5) * 3.0, -1.5, 1.5);
+  const metaDev = clamp((metaPassProb - 0.5) * 3.0, -1.5, 1.5);
   const vtp = typeof quantSignal?.vtpScore === 'number' ? clamp(quantSignal.vtpScore, -2, 2) : 0;
-  const atrNorm = clamp((candle.atrPct20Norm ?? 1) - 1, -0.6, 1.2);
+  const atrNorm = clamp((candle.atrPct20Norm ?? 1) - 1, -0.5, 0.8);
   const rewardRiskSkew = clamp((takeProfitPct - stopLossPct) / Math.max(0.004, stopLossPct), -1, 2);
-  const volTrendComposite = clamp(0.45 * vtp + 0.35 * atrNorm + 0.2 * (candle.czarTrendDelta ?? 0) * 3, -2, 2);
+  const volTrendComposite = clamp(0.4 * vtp + 0.15 * atrNorm + 0.2 * (candle.czarTrendDelta ?? 0) * 3, -2, 2);
   const horizonPressure = clamp((horizonBars - 6) / 6 - 0.25 * rewardRiskSkew, -1.5, 1.5);
   return [1, dirEdge, metaDev, volTrendComposite, horizonPressure];
 }
@@ -143,22 +143,25 @@ export function evaluateCompetingRisksShadow(params: {
   const truncationMode: 'EOD' | 'VERTICAL' =
     remainingSessionBars <= verticalCapBars ? 'EOD' : 'VERTICAL';
 
-  // Causal per-bar step volatility estimate blended with TOD baseline
-  const rawStepSigma =
+  // Causal close-to-close step sigma derived from Wilder ATR using Brownian range-to-sigma ratio
+  // E[High - Low] / sigma = sqrt(8 / pi) ≈ 1.5958, preventing range inflation on high-ATR bars.
+  const RANGE_TO_SIGMA_BROWNIAN = Math.sqrt(8 / Math.PI);
+  const rawAtrPct =
     candle.close > 0 && candle.atr14 > 0 ? candle.atr14 / candle.close : 0.0045;
-  const todVolScale = clamp(candle.atrPct20Norm ?? 1, 0.65, 1.45);
-  const effStepSigma = clamp(rawStepSigma * (0.75 + 0.25 * todVolScale), 0.0018, 0.025);
+  const rawStepSigma = rawAtrPct / RANGE_TO_SIGMA_BROWNIAN;
+  const todVolScale = clamp(candle.atrPct20Norm ?? 1, 0.75, 1.2);
+  const effStepSigma = clamp(rawStepSigma * (0.85 + 0.15 * todVolScale), 0.0012, 0.016);
 
   const costPct = roundTripCostBps / 10000;
   const netTpDistance = Math.max(0.0025, guards.takeProfitPct + costPct * 0.5);
   const netSlDistance = Math.max(0.0025, guards.stopLossPct);
 
-  // Tightly shrunk symmetric drift prior so upstream entry score cannot override barrier asymmetry
+  // Tightly shrunk symmetric drift prior centered at 0.50 (prevents entry score bias from inflating TP odds)
   const erBlend = clamp(0.6 * (candle.er5 ?? 0.5) + 0.4 * (candle.er20 ?? 0.5), 0.1, 0.95);
   const rawDriftZ =
-    clamp((postCzarBuyProb - 0.55) * 0.18, -0.06, 0.06) * (0.65 + 0.35 * erBlend) +
-    clamp((candle.czarTrendDelta ?? 0) * 0.06, -0.02, 0.02);
-  const driftZ = clamp(rawDriftZ, -0.08, 0.08);
+    clamp((postCzarBuyProb - 0.5) * 0.12, -0.045, 0.045) * (0.65 + 0.35 * erBlend) +
+    clamp((candle.czarTrendDelta ?? 0) * 0.05, -0.015, 0.015);
+  const driftZ = clamp(rawDriftZ, -0.06, 0.06);
 
   const x = buildFeatureVector({
     candle,
@@ -178,14 +181,14 @@ export function evaluateCompetingRisksShadow(params: {
     if (stepK <= 0) return 0;
     const sigmaRootK = effStepSigma * Math.sqrt(stepK);
     const sqrtK = Math.sqrt(stepK);
-    // Exact inverse-Gaussian drifted barrier CDF capped in log space for numerical stability
     const driftExponent = clamp((2 * signedDrift * distPct) / effStepSigma, -8, 8);
     const term1 = normalCdf(-(distPct / sigmaRootK) + signedDrift * sqrtK);
     const term2 = Math.exp(driftExponent) * normalCdf(-(distPct / sigmaRootK) - signedDrift * sqrtK);
     return clamp(term1 + term2, 0, 0.9999);
   };
 
-  // Integrate marginal discrete conditional competing hazards k = 1..H
+  // Integrate marginal discrete competing hazards k = 1..H with mutual absorbing attenuation
+  // (accounts for paths that would already have hit the opposite barrier before reaching step k).
   let survival = 1.0;
   let probTp = 0.0;
   let probSl = 0.0;
@@ -195,21 +198,21 @@ export function evaluateCompetingRisksShadow(params: {
   for (let k = 1; k <= horizonBars; k++) {
     const fTp = cumulativeFirstPassage(netTpDistance, k, driftZ);
     const fSl = cumulativeFirstPassage(netSlDistance, k, -driftZ);
-    const deltaTp = Math.max(0, fTp - prevFTp);
-    const deltaSl = Math.max(0, fSl - prevFSl);
+    const rawDeltaTp = Math.max(0, fTp - prevFTp);
+    const rawDeltaSl = Math.max(0, fSl - prevFSl);
+    const deltaTp = rawDeltaTp * Math.max(0.15, 1 - prevFSl);
+    const deltaSl = rawDeltaSl * Math.max(0.15, 1 - prevFTp);
     prevFTp = Math.max(prevFTp, fTp);
     prevFSl = Math.max(prevFSl, fSl);
 
-    // Marginal discrete conditional hazard given survival to start of step k
-    const baseRemTp = Math.max(1e-4, 1 - prevFTp + deltaTp);
-    const baseRemSl = Math.max(1e-4, 1 - prevFSl + deltaSl);
+    const baseRemTp = Math.max(1e-4, 1 - prevFTp + rawDeltaTp);
+    const baseRemSl = Math.max(1e-4, 1 - prevFSl + rawDeltaSl);
     const priorTpStep = clamp(deltaTp / baseRemTp, 0.0002, 0.35);
     const priorSlStep = clamp(deltaSl / baseRemSl, 0.0002, 0.35);
 
     const baseLogitTp = Math.log(priorTpStep / Math.max(1e-4, 1 - priorTpStep));
     const baseLogitSl = Math.log(priorSlStep / Math.max(1e-4, 1 - priorSlStep));
 
-    // Only apply learned hazard adjustment once online updates exist
     const learnScale = state.updates > 0 ? 0.55 : 0;
     const etaT = clamp(baseLogitTp + learnScale * betaTpAdj, -9, 1.5);
     const etaS = clamp(baseLogitSl + learnScale * betaSlAdj, -9, 1.5);
@@ -232,17 +235,16 @@ export function evaluateCompetingRisksShadow(params: {
   const pSlBeforeTp = clamp(probSl / Math.max(1e-9, totalMass), 0, 1);
   const survivalProbH = clamp(1 - pTpBeforeSl - pSlBeforeTp, 0, 1);
 
-  // Truncated terminal outcome probability & magnitudes conditioned on truncation mode
+  // Truncated terminal outcome probability centered on running EMA base rate (not inflated 0.58 entry score)
   const truncPrior = truncationMode === 'EOD' ? state.eodPosEma : state.vertPosEma;
   const truncBeta = truncationMode === 'EOD' ? state.betaEodPos : state.betaVertPos;
   const priorLogit = Math.log(clamp(truncPrior, 0.08, 0.92) / (1 - clamp(truncPrior, 0.08, 0.92)));
-  // Slight afternoon-close shrinkage when very few bars remain for EOD exits
   const shortEodPenalty =
     truncationMode === 'EOD' && horizonBars <= 4
       ? -clamp((5 - horizonBars) * 0.14, 0, 0.55)
       : 0;
   const pTruncPositive = clamp(
-    sigmoid(priorLogit + 0.65 * dot(truncBeta, x) + 0.35 * (postCzarBuyProb - 0.58) * 3 + shortEodPenalty),
+    sigmoid(priorLogit + 0.55 * dot(truncBeta, x) + 0.15 * (postCzarBuyProb - 0.5) * 2 + shortEodPenalty),
     0.05,
     0.95
   );

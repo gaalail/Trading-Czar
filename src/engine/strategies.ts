@@ -517,10 +517,12 @@ export function computeOverlayAlignmentFromPrimitives(
         quantAlign -= 0.22;
       }
     } else {
-      if (rleZ >= 0.2 && rlePers >= 0.6 && (laa ?? 0) <= 0.05) {
-        quantAlign += clampValue(rleZ * 0.14, 0, 0.2);
-      } else if (rleZ < -0.25) {
-        quantAlign -= clampValue((-rleZ - 0.2) * 0.28, 0, 0.38);
+      // Remove rleZ >= 0.2 && rlePers >= 0.6 chase boost (RLE_Pers >= 0.50 loses across both WFO & Live).
+      if (rlePers >= 0.5) {
+        quantAlign -= 0.22 * clampValue((rlePers - 0.5) / 0.25, 0.25, 1);
+      }
+      if (rleZ > 1.05) {
+        quantAlign -= 0.24 * clampValue((rleZ - 1.05) / 1.0, 0, 1);
       }
       if (typeof laa === 'number') {
         const laaL8 = -laa - 0.15 * laa * laa;

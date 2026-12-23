@@ -414,6 +414,22 @@ export function evaluateCzarAdvisory(
     }
   }
 
+  // Direct continuous viscous-elastic liquidity friction (R_t = M_v / max(r_t, 0.35)) tilt:
+  // Separates high-friction absorption (63.2% WR / +0.085% at R_t >= 1.5 on 12-21) from thin/fast vacuums
+  // (39.4% WR / -0.101% at R_t < 0.65) without burying R_t inside 1/sqrt(R_t) fracture power.
+  const { czarLiquidityFriction } = ctx;
+  if (typeof czarLiquidityFriction === 'number' && Number.isFinite(czarLiquidityFriction)) {
+    if (czarLiquidityFriction < 0.65) {
+      const fPen = clamp((0.65 - czarLiquidityFriction) / 0.45, 0, 1);
+      rawDelta -= 0.1 * fPen;
+      rawSizeScale *= 1 - 0.08 * fPen;
+    } else if (czarLiquidityFriction >= 1.0) {
+      const fLift = clamp((czarLiquidityFriction - 1.0) / 0.6, 0, 1);
+      rawDelta += 0.06 * fLift;
+      rawSizeScale *= 1 + 0.04 * fLift;
+    }
+  }
+
   if (wouldFlagThinTape) {
     rawDelta -= 0.08;
     rawSizeScale *= 0.88;

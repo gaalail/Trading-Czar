@@ -724,6 +724,31 @@ export function computeCzarFactor(
   return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
 }
 
+/**
+ * Read-only shadow helper for the un-floored, volume-multiplier-free CF₂ core (`softClip(Z_noFloor) / R`).
+ * Removes the hard 25 bps `priorStd` floor (which compresses calm symbols like SPY post-1/sqrt(26))
+ * and decouples `M_v` so volume acts through `liquidityFriction` (`R_t`) rather than scaling displacement.
+ */
+export function computeCzarCoreNoMvNoFloor(
+  rawCandles: ReadonlyArray<Pick<RawCandle, 'close'>>,
+  index: number,
+  regimeScale = 1.0,
+  clipLimit = 3
+): number {
+  if (index < 2 || index >= rawCandles.length) return 0;
+  const priorStart = Math.max(0, index - 20);
+  const priorSlice = rawCandles.slice(priorStart, index);
+  const priorMean = priorSlice.reduce((s, x) => s + x.close, 0) / priorSlice.length;
+  const priorVar =
+    priorSlice.reduce((s, x) => s + (x.close - priorMean) ** 2, 0) / priorSlice.length;
+  const priorStd = Math.max(Math.sqrt(priorVar), 1e-6);
+  const zNoFloor = (rawCandles[index].close - priorMean) / priorStd;
+  const safeR =
+    Number.isFinite(regimeScale) && regimeScale > 0.1 ? regimeScale : 1.0;
+  const value = softClipCzar(zNoFloor, clipLimit) / safeR;
+  return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
+}
+
 export function computeCzarLegacy(
   zScore20: number,
   volumeZ: number,

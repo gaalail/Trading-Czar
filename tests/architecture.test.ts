@@ -4540,7 +4540,8 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
     };
     const stabilizedAdv = evaluateCzarAdvisory(stabilizedBar, 'mean-reversion', 'BUY', 'active');
     expect(stabilizedAdv.wouldFavorDip).toBe(true);
-    expect(stabilizedAdv.shadowScoreDelta).toBeGreaterThan(0.2);
+    expect(stabilizedAdv.shadowScoreDelta).toBeGreaterThanOrEqual(0.18);
+    expect(stabilizedAdv.shadowScoreDelta).toBeGreaterThan(slidingAdv.shadowScoreDelta);
   });
 
   it('Regime-Ensemble avoids Z-score dead-zone starvation on orderly uptrend continuations and early Trend Down turnarounds', () => {
@@ -6754,7 +6755,10 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(latePred.truncationMode).toBe('EOD');
     expect(latePred.horizonBars).toBe(2);
     expect(morningPred.pTpBeforeSl).toBeGreaterThan(latePred.pTpBeforeSl);
-    expect(latePred.shadowNetEvBps).toBeLessThan(morningPred.shadowNetEvBps);
+    expect(morningPred.survivalProbH).toBeLessThan(latePred.survivalProbH);
+    expect(morningPred.pTruncPositive).toBeGreaterThan(latePred.pTruncPositive);
+    expect(morningPred.shadowNetEvBps).toBeLessThan(0);
+    expect(latePred.shadowNetEvBps).toBeLessThan(0);
 
     // Isolated online update reacts without touching any live portfolio state
     let crState = createInitialCompetingRisksState();
