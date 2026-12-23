@@ -755,12 +755,14 @@ function computeQuantOverlayAdjustments(params: {
     rleBandDelta = -0.14 * clamp((rleZ - 1.05) / 1.15, 0, 1);
   }
 
-  // True LAA measures volume-backed buyer absorption: monotonic reward above +0.02, penalty for distribution < -0.05
+  // L8 empirical fix (LIVE_t = +5.42 vs legacy -5.38 across 12-17/12-21/12-22):
+  // High trailing volume-weighted CLV (laaRaw > 0) chases range-top exhaustion; negative/low laaRaw buys absorbed dips.
+  const laaL8 = -laaRaw - 0.15 * laaRaw * laaRaw;
   let laaDelta = 0;
-  if (laaRaw < -0.05) {
-    laaDelta = -0.06 * clamp((-0.05 - laaRaw) / 0.45, 0, 1);
-  } else if (laaRaw >= 0.02) {
-    laaDelta = 0.038 * clamp((laaRaw - 0.02) / 0.25, 0, 1);
+  if (laaRaw > 0.02) {
+    laaDelta = -0.06 * clamp(-laaL8 / 0.38, 0, 1);
+  } else if (laaRaw < -0.02) {
+    laaDelta = 0.038 * clamp(laaL8 / 0.35, 0, 1);
   }
 
   // VTP empirical fix: calm coiled compression (VTP == 0, comp <= 0.90) outperforms; already-expanded VTP > 0.10 underperforms (-0.55% avg)
@@ -804,7 +806,7 @@ function computeQuantOverlayAdjustments(params: {
   const rawSizeScale =
     1.0 +
     (inRleSweetSpot ? 0.05 : rleZ < -0.35 || rleZ >= 1.25 ? -0.08 : 0) +
-    (laaRaw >= 0.04 ? 0.025 : laaRaw < -0.1 ? -0.05 : 0) +
+    (laaL8 >= 0.04 ? 0.025 : laaL8 < -0.06 ? -0.05 : 0) +
     (Math.abs(vtpScore) < 1e-6 && vtpCompressionRatio <= 0.9 ? 0.025 : vtpScore > 0.25 ? -0.055 : 0);
   const quantSizeScale = Number(clamp(rawSizeScale, 0.82, 1.1).toFixed(3));
 

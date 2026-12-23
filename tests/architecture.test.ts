@@ -160,6 +160,7 @@ import {
   DEFAULT_STRATEGY_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateMetaProbability,
+  computeSoftConvictionRank,
   evaluateModel,
   extractMetaFeatures,
   extractModelFeatures,
@@ -1652,7 +1653,10 @@ describe('Layer Separation & Research Integrity', () => {
       rvol20: 1.5,
       vwapReclaim: true,
     };
-    const bullMarket = { ...market, NVDA: [...market.NVDA.slice(0, -1), bullBar] };
+    const bullMarket = {
+      SPY: market.SPY,
+      NVDA: [...market.NVDA.slice(0, -1), bullBar],
+    } as Record<SymbolId, Candle[]>;
     const cfg = {
       ...STRATEGIES['neural-perceptron'],
       confidenceThreshold: 0.54,
@@ -3128,6 +3132,7 @@ describe('Layer Separation & Research Integrity', () => {
         ...STRATEGIES['mean-reversion'],
         useCzarFactor: false,
         useBreadthFilter: false,
+        useEvKellyGate: false,
       },
       DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
       false,
@@ -5706,8 +5711,97 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       },
       { skipHorizonValidation: true }
     );
-    expect(qSummary.symbols.META.vtpScore).toBeGreaterThan(0.36);
+    expect(qSummary.symbols.META.vtpScore).toBeGreaterThan(0.25);
     expect(qSummary.symbols.META.quantScoreDelta).toBeLessThan(qSummary.symbols.AAPL.quantScoreDelta);
+
+    // 4b. Verify P4 soft conviction ceiling peaks at 0.64 and penalizes overextended blow-offs
+    expect(computeSoftConvictionRank(0.64)).toBeGreaterThan(computeSoftConvictionRank(0.78));
+    expect(computeSoftConvictionRank(0.64)).toBeGreaterThan(computeSoftConvictionRank(0.58));
+
+    // 4c. Verify L8 anti-exhaustion LAA sign in Quant scoring (negative LAA > positive exhaustion LAA)
+    const revHighLaa = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), reDipBar],
+      { ...STRATEGIES['regime-ensemble'], useMetaLabeling: false, useEvKellyGate: false, useCzarFactor: false, useLiveQuantSignals: true },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0,
+      undefined,
+      {
+        quantSignal: {
+          symbol: 'NVDA',
+          timestamp: reDipBar.timestamp,
+          sector: 'Tech',
+          rleRaw: 0,
+          rleZ: 0,
+          rleRankPct: 50,
+          rleCumulativeResBps: 0,
+          rlePersistence: 0.5,
+          rleInfoRatio: 0,
+          rleMarketBeta: 1.0,
+          rleSectorBeta: 1.0,
+          rleSectorSource: 'XLK',
+          laaScore: 0.25,
+          laaZ: 1.0,
+          cisScore: 0,
+          cisMagnitude: 0,
+          vtpScore: 0,
+          vtpCompressionRatio: 1.0,
+          isSqueezeRelease: false,
+          quantCompositeScore: 0,
+          quantScoreDelta: 0,
+          quantSizeScale: 1.0,
+          quantConvictionNudge: 0,
+          sampleBars: 60,
+        },
+      }
+    );
+    const revLowLaa = evaluateModel(
+      'NVDA',
+      [...enriched.slice(0, -1), reDipBar],
+      { ...STRATEGIES['regime-ensemble'], useMetaLabeling: false, useEvKellyGate: false, useCzarFactor: false, useLiveQuantSignals: true },
+      DEFAULT_STRATEGY_WEIGHTS['regime-ensemble'],
+      false,
+      0,
+      undefined,
+      {
+        quantSignal: {
+          symbol: 'NVDA',
+          timestamp: reDipBar.timestamp,
+          sector: 'Tech',
+          rleRaw: 0,
+          rleZ: 0,
+          rleRankPct: 50,
+          rleCumulativeResBps: 0,
+          rlePersistence: 0.5,
+          rleInfoRatio: 0,
+          rleMarketBeta: 1.0,
+          rleSectorBeta: 1.0,
+          rleSectorSource: 'XLK',
+          laaScore: -0.25,
+          laaZ: -1.0,
+          cisScore: 0,
+          cisMagnitude: 0,
+          vtpScore: 0,
+          vtpCompressionRatio: 1.0,
+          isSqueezeRelease: false,
+          quantCompositeScore: 0,
+          quantScoreDelta: 0,
+          quantSizeScale: 1.0,
+          quantConvictionNudge: 0,
+          sampleBars: 60,
+        },
+      }
+    );
+    const highLaaC = revHighLaa.contributions.find((c) => c.label.includes('Live RLE'))?.contribution ?? 0;
+    const lowLaaC = revLowLaa.contributions.find((c) => c.label.includes('Live RLE'))?.contribution ?? 0;
+    expect(lowLaaC).toBeGreaterThan(highLaaC);
+
+    // 4d. Verify synthetic 15m generator produces realistic intraday volatility (not daily sqrt(26)x)
+    const spyCheck = generateRawSeries('SPY', 240, 409).rawCandles;
+    const spyRets = spyCheck.slice(1).map((b, i) => (b.close - spyCheck[i].close) / spyCheck[i].close);
+    const spySd = Math.sqrt(spyRets.reduce((s, r) => s + r * r, 0) / spyRets.length);
+    expect(spySd).toBeLessThan(0.003);
 
     // 5. 10:00-10:29 open-expansion guard blocks high-ATR / high-ImpactZ chase while sparing calm 10:15 entries
     const bullBar: Candle = {

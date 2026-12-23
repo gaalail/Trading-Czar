@@ -1055,6 +1055,10 @@ function latentDriverPhase(index: number, seed: number): 'trend' | 'revert' | 'v
   return 'quiet';
 }
 
+// Regular-session 15m bars per equity trading day (09:30–16:00 ET) used to scale daily profile vol/drift to 15m bars
+const BARS_PER_SESSION_15M = 26;
+const INTRADAY_VOL_SCALE_15M = 1 / Math.sqrt(BARS_PER_SESSION_15M);
+
 export function generateRawSeries(
   symbol: SymbolId,
   length = 80,
@@ -1073,15 +1077,15 @@ export function generateRawSeries(
     seed = s2;
 
     const driver = latentDriverPhase(i, seedOffset);
-    let drift = profile.annualDrift / 252;
-    let vol = profile.baseVolatility;
+    let drift = profile.annualDrift / (252 * BARS_PER_SESSION_15M);
+    let vol = profile.baseVolatility * INTRADAY_VOL_SCALE_15M;
 
     if (driver === 'trend') {
-      drift += 0.0018;
+      drift += 0.0018 * INTRADAY_VOL_SCALE_15M;
       vol *= 0.85;
     } else if (driver === 'revert') {
-      const anchor = profile.initialPrice * (1 + 0.04 * Math.sin(i / 12));
-      drift = ((anchor - price) / price) * 0.12;
+      const anchor = profile.initialPrice * (1 + 0.02 * Math.sin(i / 12));
+      drift = ((anchor - price) / price) * (0.12 * INTRADAY_VOL_SCALE_15M);
       vol *= 0.9;
     } else if (driver === 'volatile') {
       vol *= 1.65;
@@ -1140,16 +1144,16 @@ export function appendRawCandle(
   const [z2, s2] = seededNormal(s1);
   const driver = latentDriverPhase(nextIndex, seed % 97);
 
-  let drift = profile.annualDrift / 252;
-  let vol = profile.baseVolatility;
+  let drift = profile.annualDrift / (252 * BARS_PER_SESSION_15M);
+  let vol = profile.baseVolatility * INTRADAY_VOL_SCALE_15M;
 
   if (driver === 'trend') {
-    drift += 0.0019;
+    drift += 0.0019 * INTRADAY_VOL_SCALE_15M;
     vol *= 0.85;
   } else if (driver === 'revert') {
     const recentMean =
       existing.slice(-20).reduce((sum, c) => sum + c.close, 0) / Math.min(20, existing.length);
-    drift = ((recentMean - last.close) / last.close) * 0.14;
+    drift = ((recentMean - last.close) / last.close) * (0.14 * INTRADAY_VOL_SCALE_15M);
     vol *= 0.9;
   } else if (driver === 'volatile') {
     vol *= 1.65;

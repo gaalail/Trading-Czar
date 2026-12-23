@@ -505,20 +505,30 @@ export function computeOverlayAlignmentFromPrimitives(
       } else if (rleZ > 0.55) {
         quantAlign -= 0.34 * clampValue((rleZ - 0.55) / 1.0, 0, 1);
       }
-      if (typeof laa === 'number' && laa < -0.05) {
-        quantAlign += clampValue(laa * 1.1, -0.25, 0);
+      if (typeof laa === 'number') {
+        const laaL8 = -laa - 0.15 * laa * laa;
+        if (laaL8 < -0.05) {
+          quantAlign += clampValue(laaL8 * 0.65, -0.22, 0);
+        } else if (laaL8 > 0.05) {
+          quantAlign += clampValue(laaL8 * 0.35, 0, 0.12);
+        }
       }
       if (typeof vtp === 'number' && vtp > 0.25) {
         quantAlign -= 0.22;
       }
     } else {
-      if (rleZ >= 0.2 && rlePers >= 0.6 && (laa ?? 0) > 0) {
+      if (rleZ >= 0.2 && rlePers >= 0.6 && (laa ?? 0) <= 0.05) {
         quantAlign += clampValue(rleZ * 0.14, 0, 0.2);
       } else if (rleZ < -0.25) {
         quantAlign -= clampValue((-rleZ - 0.2) * 0.28, 0, 0.38);
       }
-      if (typeof laa === 'number' && laa < -0.05) {
-        quantAlign += clampValue(laa * 0.9, -0.25, 0);
+      if (typeof laa === 'number') {
+        const laaL8 = -laa - 0.15 * laa * laa;
+        if (laaL8 < -0.05) {
+          quantAlign += clampValue(laaL8 * 0.65, -0.22, 0);
+        } else if (laaL8 > 0.05) {
+          quantAlign += clampValue(laaL8 * 0.3, 0, 0.1);
+        }
       }
       if (typeof vtp === 'number' && vtp > 0.35 && (impactZ ?? 0) > 0.65) {
         quantAlign -= 0.26;
@@ -541,6 +551,16 @@ export function computeErAtrChopPenalty(er5 = 0.5, er20 = 0.5, atrNorm = 1): num
   const deadChop = Math.max(0, 0.44 - erBlend) * 1.65;
   const highVolChop = Math.max(0, atrNorm - 0.95) * (0.28 + 1.45 * (1 - erBlend));
   return clampValue(deadChop + highVolChop, 0, 2.2);
+}
+
+/**
+ * P4 soft conviction ceiling for cross-sectional BUY ranking:
+ * Keeps probability logging/gates intact while penalizing extreme extended blow-offs above 0.64
+ * (CPCV + live holdout tournament: LIVE_t = +3.01 vs legacy linear -2.78).
+ */
+export function computeSoftConvictionRank(prob: number, ceiling = 0.64): number {
+  if (!Number.isFinite(prob)) return 0;
+  return Math.min(prob, ceiling) - 2 * Math.max(0, prob - ceiling);
 }
 
 export function computeDynamicVerticalBarrier(
@@ -1836,18 +1856,19 @@ export function evaluateModel(
   let appliedQuantSizeScale: number | undefined;
   if (config.useLiveQuantSignals !== false && quantSignal && !hasOpenPosition) {
     if (config.id === 'mean-reversion' || (config.id === 'regime-ensemble' && !isTrendingEnsemble)) {
-      // Mean-Reversion & non-trending Ensemble favor calm negative-RLE pullbacks with positive LAA absorption, avoiding VTP expansion spikes
+      // Mean-Reversion & non-trending Ensemble favor calm negative-RLE pullbacks with L8 anti-exhaustion LAA, avoiding VTP expansion spikes
       const revRleDelta =
         quantSignal.rleZ < -0.15 && quantSignal.rlePersistence < 0.78 && barClv >= 0
           ? 0.08 * clampValue((-quantSignal.rleZ - 0.1) / 1.2, 0, 1)
           : quantSignal.rleZ > 0.65
             ? -0.14 * clampValue((quantSignal.rleZ - 0.65) / 1.0, 0, 1)
             : 0;
+      const laaL8 = -quantSignal.laaScore - 0.15 * quantSignal.laaScore * quantSignal.laaScore;
       const revLaaDelta =
-        quantSignal.laaScore >= 0.04
-          ? 0.04 * clampValue(quantSignal.laaScore / 0.18, 0, 1)
-          : quantSignal.laaScore < -0.12
-            ? -0.05 * clampValue((-0.12 - quantSignal.laaScore) / 0.3, 0, 1)
+        quantSignal.laaScore > 0.02
+          ? -0.04 * clampValue(-laaL8 / 0.25, 0, 1)
+          : quantSignal.laaScore < -0.04
+            ? 0.035 * clampValue(laaL8 / 0.28, 0, 1)
             : 0;
       const revVtpDelta = quantSignal.vtpScore > 0.25 ? -0.07 : 0;
       appliedQuantScoreDelta = Number(

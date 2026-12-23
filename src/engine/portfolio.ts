@@ -53,6 +53,7 @@ import {
   adaptPerceptronWeights,
   computeAtrScaledRiskGuards,
   computeDynamicVerticalBarrier,
+  computeSoftConvictionRank,
   evaluateModel,
   extractModelFeatures,
   getDefaultMetaWeightsForStrategy,
@@ -2168,10 +2169,10 @@ export function stepAISignals(
         })
         .sort((a, b) => {
           const scoreA =
-            a.decision.confidence +
+            computeSoftConvictionRank(a.decision.confidence) +
             (config.useLiveQuantSignals !== false ? (a.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
           const scoreB =
-            b.decision.confidence +
+            computeSoftConvictionRank(b.decision.confidence) +
             (config.useLiveQuantSignals !== false ? (b.decision.quantSignal?.quantConvictionNudge ?? 0) : 0);
           const confDiff = scoreB - scoreA;
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
