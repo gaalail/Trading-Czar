@@ -659,11 +659,16 @@ export function computeSessionEvAndKelly(params: {
   const estImpactBps = Math.min(25, 1.0 + Math.sqrt(Math.max(0, participation)) * 35);
   const atrNorm = candle.atrPct20Norm ?? 1;
   const rangeImpactZ = typeof candle.obsRangeImpactZ === 'number' ? candle.obsRangeImpactZ : 0;
-  // Expanded-ATR / wide-impact bars suffer materially higher adverse selection & stop-out slippage
-  const volFrictionBps = Math.min(
-    32,
-    Math.max(0, atrNorm - 1.0) * 18 + Math.max(0, rangeImpactZ - 0.35) * 14
-  );
+  const isMeanReversion = config.id === 'mean-reversion';
+  // Expanded-ATR / wide-impact bars raise adverse selection on trend sleeves, while
+  // mean-reversion's highest win-rate regime is expanded-ATR dips (Q5 atrNorm=49.3% WR vs 36.7% chop),
+  // so mean-reversion retains rangeImpactZ shock friction without penalizing atrNorm.
+  const volFrictionBps = isMeanReversion
+    ? Math.min(20, Math.max(0, rangeImpactZ - 0.35) * 14)
+    : Math.min(
+        32,
+        Math.max(0, atrNorm - 1.0) * 18 + Math.max(0, rangeImpactZ - 0.35) * 14
+      );
   const roundTripCostBps = 2 * config.feeBps + 2 * estImpactBps;
 
   // Bounded Beta-Binomial empirical shrinkage prevents short morning cold streaks from locking out calm afternoon edges
@@ -672,7 +677,11 @@ export function computeSessionEvAndKelly(params: {
   const empWeight = sampleCount > 0 ? Math.min(0.22, sampleCount / (sampleCount + 28)) : 0;
   const empWinRate = clampValue(calibration?.winRate ?? 0.5, 0.38, 0.68);
   const blendedProb = (1 - empWeight) * rawModelProb + empWeight * empWinRate;
-  const highVolProbTrim = atrNorm > 1.05 ? clampValue((atrNorm - 1.05) * 0.06, 0, 0.04) : 0;
+  const highVolProbTrim = isMeanReversion
+    ? 0
+    : atrNorm > 1.05
+      ? clampValue((atrNorm - 1.05) * 0.06, 0, 0.04)
+      : 0;
   const pWin = clampValue(0.88 * blendedProb + 0.12 * 0.5 - highVolProbTrim, 0.05, 0.78);
 
   // Align expected reward & risk bps fairly without deflating calm-ER afternoon targets
@@ -681,10 +690,9 @@ export function computeSessionEvAndKelly(params: {
     guards.takeProfitPct,
     Math.max(guards.stopLossPct * 1.15, guards.takeProfitPct * 0.72)
   );
-  const baseTargetPct =
-    config.id === 'mean-reversion'
-      ? mrExpectedTargetPct * (0.88 + 0.12 * er5)
-      : guards.takeProfitPct * (0.86 + 0.14 * er5);
+  const baseTargetPct = isMeanReversion
+    ? mrExpectedTargetPct * (0.88 + 0.12 * er5)
+    : guards.takeProfitPct * (0.86 + 0.14 * er5);
   const boundedCalWin =
     calibration?.avgWinPct && calibration.avgWinPct > 0
       ? clampValue(calibration.avgWinPct, guards.stopLossPct * 0.95, guards.takeProfitPct * 1.15)
@@ -2128,9 +2136,13 @@ export function evaluateModel(
 
       if (action === 'BUY' && config.useEvKellyGate !== false) {
         const cappedBuyProb = Math.min(buyProb, 0.7);
+        // On mean-reversion, higher primary dislocation buyProb correlates negatively with forward bounce returns
+        // (falling-knife depth), while metaPassProb carries the positive calibrated edge. Keep trend sleeves unchanged.
         const winProbForEv =
           metaPassProb !== undefined
-            ? 0.25 * cappedBuyProb + 0.75 * metaPassProb
+            ? config.id === 'mean-reversion'
+              ? metaPassProb
+              : 0.25 * cappedBuyProb + 0.75 * metaPassProb
             : cappedBuyProb;
         const smoothedVolume = computeSmoothedVolumeBaseline(candles, current);
         const evKelly = computeSessionEvAndKelly({
