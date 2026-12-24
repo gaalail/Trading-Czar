@@ -1875,7 +1875,10 @@ export function evaluateModel(
       const revVtpDelta = quantSignal.vtpScore > 0.25 ? -0.07 : 0;
       const rawRevDelta = clampValue(revRleDelta + revLaaDelta + revVtpDelta, -0.2, 0.12);
       appliedQuantScoreDelta = Number(
-        (config.id === 'regime-ensemble' ? clampValue(rawRevDelta, -0.22, 0) : rawRevDelta).toFixed(3)
+        (config.id === 'regime-ensemble'
+          ? clampValue(rawRevDelta, -0.22, 0)
+          : rawRevDelta
+        ).toFixed(3)
       );
       const rawRevSize = clampValue(
         1.0 +
@@ -1889,7 +1892,9 @@ export function evaluateModel(
     } else if (config.id === 'regime-ensemble') {
       // Damp-only live Quant on Ensemble: live replay kept 12/12 real wins & rejected 34.5%/-0.155% losers,
       // while positive boosts over 0.60 went 0/4 (-0.550% avg).
-      appliedQuantScoreDelta = Number(clampValue(quantSignal.quantScoreDelta, -0.22, 0).toFixed(3));
+      appliedQuantScoreDelta = Number(
+        clampValue(quantSignal.quantScoreDelta, -0.22, 0).toFixed(3)
+      );
       appliedQuantSizeScale = Number(Math.min(1.0, quantSignal.quantSizeScale).toFixed(3));
     } else {
       appliedQuantScoreDelta = quantSignal.quantScoreDelta;
@@ -2124,7 +2129,9 @@ export function evaluateModel(
       if (action === 'BUY' && config.useEvKellyGate !== false) {
         const cappedBuyProb = Math.min(buyProb, 0.7);
         const winProbForEv =
-          metaPassProb !== undefined ? 0.25 * cappedBuyProb + 0.75 * metaPassProb : cappedBuyProb;
+          metaPassProb !== undefined
+            ? 0.25 * cappedBuyProb + 0.75 * metaPassProb
+            : cappedBuyProb;
         const smoothedVolume = computeSmoothedVolumeBaseline(candles, current);
         const evKelly = computeSessionEvAndKelly({
           candle: current,
