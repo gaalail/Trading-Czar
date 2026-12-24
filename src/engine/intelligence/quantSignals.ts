@@ -746,26 +746,24 @@ function computeQuantOverlayAdjustments(params: {
     };
   }
 
-  // Cross-span fix (WFO + Live bar-demeaned): drop unportable [0, 1.05] RLE chase boost & rleZ < 0 penalty;
-  // keep exhaustion damp above +1.05 and add verified RLE_Persistence >= 0.50 monotonic-cliff damp
-  // (WFO: -0.373% dm at >=0.65; Live: -0.198% dm at >=0.65, t=-5.3).
+  // Cross-span CPCV fix (LIVE_2DAY + WFO_ALL + WFO_OOS bar-demeaned):
+  // -RLE_Z won 14/15, 10/15, 12/15 splits; tighten exhaustion damp start 1.05 -> 0.85.
   let rleBandDelta = 0;
-  if (rleZ > 1.05) {
-    rleBandDelta = -0.14 * clamp((rleZ - 1.05) / 1.15, 0, 1);
+  if (rleZ > 0.85) {
+    rleBandDelta = -0.14 * clamp((rleZ - 0.85) / 1.15, 0, 1);
   } else if (rleZ < -0.35) {
     rleBandDelta = 0.025 * clamp((-rleZ - 0.35) / 1.0, 0, 1);
   }
   const rlePersDelta =
     rlePersistence >= 0.5 ? -0.08 * clamp((rlePersistence - 0.5) / 0.25, 0.2, 1) : 0;
 
-  // L8 empirical fix (LIVE_t = +5.42 vs legacy -5.38 across 12-17/12-21/12-22):
-  // High trailing volume-weighted CLV (laaRaw > 0) chases range-top exhaustion; negative/low laaRaw buys absorbed dips.
+  // L8 halved after cross-regime drift (WFO_ALL r=-0.027, 11/15 neg; LIVE_2DAY r=-0.012, 9/15 neg).
   const laaL8 = -laaRaw - 0.15 * laaRaw * laaRaw;
   let laaDelta = 0;
   if (laaRaw > 0.02) {
-    laaDelta = -0.06 * clamp(-laaL8 / 0.38, 0, 1);
+    laaDelta = -0.03 * clamp(-laaL8 / 0.38, 0, 1);
   } else if (laaRaw < -0.02) {
-    laaDelta = 0.038 * clamp(laaL8 / 0.35, 0, 1);
+    laaDelta = 0.02 * clamp(laaL8 / 0.35, 0, 1);
   }
 
   // VTP empirical fix: calm coiled compression (VTP == 0, comp <= 0.90) outperforms; already-expanded VTP > 0.10 underperforms (-0.55% avg)
@@ -783,18 +781,19 @@ function computeQuantOverlayAdjustments(params: {
     vtpDelta = -0.03 * clamp((-0.25 - vtpScore) / 0.75, 0, 1);
   }
 
-  // CIS refinement: drop unportable [0.15, 1.25] chase boost; damp extreme positive/negative surprise spikes
+  // CIS CPCV fix (-CIS won 15/15 LIVE_2DAY IR=+1.93, 11/15 WFO_ALL, 9/15 WFO_OOS):
+  // Softly damp earlier above 0.95 (no hard veto so breakout leaders still clear).
   const cisDelta =
-    cisScore > 1.25 || cisMagnitude >= 1.5
-      ? -0.05 * clamp((Math.max(cisScore, cisMagnitude) - 1.25) / 1.0, 0.35, 1)
+    cisScore > 0.95 || cisMagnitude >= 1.35
+      ? -0.055 * clamp((Math.max(cisScore, cisMagnitude) - 0.95) / 1.0, 0.3, 1)
       : 0;
 
   const quantCompositeScore = Number(
     clamp(
-      0.34 * ((rleBandDelta + rlePersDelta) / 0.08) +
-        0.3 * (laaDelta / 0.038) +
+      0.38 * ((rleBandDelta + rlePersDelta) / 0.08) +
+        0.18 * (laaDelta / 0.02) +
         0.2 * (vtpDelta / 0.045) +
-        0.16 * (cisDelta / 0.045),
+        0.24 * (cisDelta / 0.05),
       -2.5,
       2.5
     ).toFixed(3)
@@ -805,9 +804,9 @@ function computeQuantOverlayAdjustments(params: {
 
   const rawSizeScale =
     1.0 +
-    (rleZ >= 1.25 ? -0.08 : 0) +
+    (rleZ >= 1.1 ? -0.08 : 0) +
     (rlePersistence >= 0.5 ? -0.05 * clamp((rlePersistence - 0.5) / 0.25, 0.3, 1) : 0) +
-    (laaL8 >= 0.04 ? 0.025 : laaL8 < -0.06 ? -0.05 : 0) +
+    (laaL8 >= 0.04 ? 0.015 : laaL8 < -0.06 ? -0.03 : 0) +
     (Math.abs(vtpScore) < 1e-6 && vtpCompressionRatio <= 0.9 ? 0.025 : vtpScore > 0.25 ? -0.055 : 0);
   const quantSizeScale = Number(clamp(rawSizeScale, 0.82, 1.1).toFixed(3));
 

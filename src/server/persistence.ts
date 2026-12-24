@@ -73,6 +73,7 @@ export function hydrateParsedLiveState(
             ? {
                 confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
                 metaThreshold: STRATEGIES[strat.id].metaThreshold,
+                stopLossPct: STRATEGIES[strat.id].stopLossPct,
                 takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
                 useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
                 useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,
@@ -715,9 +716,26 @@ export function createSqlitePersistence(
       for (const strat of STRATEGY_LIST) {
         const savedCfg = savedStrategyConfigs[strat.id];
         if (savedCfg && typeof savedCfg === 'object') {
+          const upgradingVersion = savedCfg.version !== STRATEGIES[strat.id].version;
           strategyConfigs[strat.id] = {
             ...defaultStrategyConfigs[strat.id],
             ...savedCfg,
+            ...(upgradingVersion
+              ? {
+                  confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
+                  metaThreshold: STRATEGIES[strat.id].metaThreshold,
+                  stopLossPct: STRATEGIES[strat.id].stopLossPct,
+                  takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
+                  useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
+                  useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,
+                  czarIntegrationMode: STRATEGIES[strat.id].czarIntegrationMode,
+                  summary: STRATEGIES[strat.id].summary,
+                }
+              : {}),
+            useLiveQuantSignals: upgradingVersion
+              ? STRATEGIES[strat.id].useLiveQuantSignals
+              : (savedCfg.useLiveQuantSignals ?? STRATEGIES[strat.id].useLiveQuantSignals),
+            version: STRATEGIES[strat.id].version,
           };
         }
       }

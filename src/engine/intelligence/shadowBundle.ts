@@ -732,7 +732,7 @@ export function buildShadowMarkdownBrief(ctx: ShadowExportContext): string {
   const metaSplit = computeMetaCalibrationSplit(dataset.rows);
   const projects = buildShadowProjectsOverview(dataset.rows, analysis, sleeveSnapshots);
 
-  const prov = buildModelProvenance('1.9.1');
+  const prov = buildModelProvenance('1.9.2');
   const lines: string[] = [];
   lines.push(`# Trading-Czar Shadow Forensics Brief`);
   lines.push(`- **Source**: ${sourceLabel}`);
@@ -981,7 +981,7 @@ export function buildUnifiedShadowBundleJson(ctx: ShadowExportContext): string {
     schemaVersion: 'trading-czar-shadow-bundle-v1',
     generatedAtIso: generatedAt,
     sourceLabel: ctx.sourceLabel,
-    modelProvenance: buildModelProvenance('1.9.1'),
+    modelProvenance: buildModelProvenance('1.9.2'),
     summary: {
       totalCandidates: ctx.dataset.totalRows,
       resolvedCandidates: ctx.dataset.resolvedRows,

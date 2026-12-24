@@ -1172,7 +1172,7 @@ export function summarizeWalkForwardCzarDiagnostics(params: {
   return {
     scopeLabel: scope,
     splitIndex,
-    modelProvenance: buildModelProvenance('1.9.1'),
+    modelProvenance: buildModelProvenance('1.9.2'),
     attributionSummary: summarizeCzarAttributionLog(scopedAttr),
     attributionRecords: scopedAttr,
     stallExitHorizons,

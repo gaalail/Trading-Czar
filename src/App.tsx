@@ -178,6 +178,7 @@ function hydrateClientSession(): {
                   ? {
                       confidenceThreshold: STRATEGIES[strat.id].confidenceThreshold,
                       metaThreshold: STRATEGIES[strat.id].metaThreshold,
+                      stopLossPct: STRATEGIES[strat.id].stopLossPct,
                       takeProfitPct: STRATEGIES[strat.id].takeProfitPct,
                       useCzarFactor: STRATEGIES[strat.id].useCzarFactor,
                       useLiveQuantSignals: STRATEGIES[strat.id].useLiveQuantSignals,

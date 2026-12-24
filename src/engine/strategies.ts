@@ -109,7 +109,7 @@ export function getDefaultMetaWeightsForStrategy(strategyId?: StrategyId): MetaL
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.9.1',
+    version: '1.9.2',
     name: 'Momentum Perceptron',
     summary:
       'Online regularized logistic scorer with Czar Factor 2.1, live cross-sectional RLE/LAA/CIS/VTP leadership overlay, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
@@ -138,7 +138,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.9.1',
+    version: '1.9.2',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Parked in shadow-only lane to collect untouched out-of-time telemetry (legacy dip thesis & TDR failed FDR) without consuming live capital, desk caps, or broker orders.',
@@ -167,10 +167,10 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.9.1',
+    version: '1.9.2',
     name: 'Regime-Adaptive Ensemble',
     summary:
-      'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating (RLE/LAA/CIS/VTP telemetry observational by default).',
+      'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, damp-only RLE/LAA/CIS/VTP live overlay, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.35,
     stopLossPct: 0.016,
@@ -1967,12 +1967,19 @@ export function evaluateModel(
   const effRvolForGuard =
     current.volumeZ >= 0.8 ? Math.max(barRvol, 1 + current.volumeZ * 0.35) : barRvol;
   const clockVolZ = current.czarVolZ;
-  const isChronicallyThin =
-    (barRvol < 0.3 && (typeof clockVolZ === 'number' ? clockVolZ < -1.0 : true)) ||
-    (effRvolForGuard < 0.45 &&
-      (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
-      (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28));
   const barRangeImpactZ = current.obsRangeImpactZ;
+  const isDepthConfirmedHealthy =
+    config.id === 'regime-ensemble' &&
+    current.czarLiquidityRegime !== 'fragile-vacuum' &&
+    typeof barRangeImpactZ === 'number' &&
+    barRangeImpactZ < -0.15 &&
+    current.adx14 >= 20;
+  const isChronicallyThin =
+    !isDepthConfirmedHealthy &&
+    ((barRvol < 0.3 && (typeof clockVolZ === 'number' ? clockVolZ < -1.0 : true)) ||
+      (effRvolForGuard < 0.45 &&
+        (typeof clockVolZ === 'number' ? clockVolZ < -2.2 : true) &&
+        (current.adx14 < 25 || (current.er20 ?? 0.5) < 0.28)));
   // Extreme safety circuit-breaker only: moderate impact & early-open expansion risk are adjudicated jointly by the unified Meta-Labeler
   const isFragileImpactSpike =
     config.id !== 'mean-reversion' &&

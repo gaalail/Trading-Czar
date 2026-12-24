@@ -452,7 +452,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
 
   const handleExportWfoShadowCsv = () => {
     if (!czarDiagnostics || czarDiagnostics.attributionRecords.length === 0) return;
-    const prov = czarDiagnostics.modelProvenance ?? buildModelProvenance('1.9.1');
+    const prov = czarDiagnostics.modelProvenance ?? buildModelProvenance('1.9.2');
     const header = [
       'Scope',
       'Strategy',
@@ -840,7 +840,7 @@ export const BacktestMatrixView: React.FC<BacktestMatrixViewProps> = ({
               </p>
               {(() => {
                 const refProv =
-                  portfolioSummaries[0]?.modelProvenance ?? buildModelProvenance('1.9.1');
+                  portfolioSummaries[0]?.modelProvenance ?? buildModelProvenance('1.9.2');
                 const oosSess = portfolioSummaries[0]?.oosSessionCount ?? 0;
                 const totalSess = portfolioSummaries[0]?.totalSessionCount ?? 0;
                 const oosBars = portfolioSummaries[0]?.oosBars ?? 0;

@@ -2207,14 +2207,24 @@ export function stepAISignals(
             const exc = computeHawkesEntryExcitation(nextPortfolio.trades, item.symbol, latestBar.index);
             return exc >= 1.1 ? -0.05 : 0;
           };
+          const liquidityQualityNudge = (item: (typeof evaluated)[number]) => {
+            const bar = item.candles[item.candles.length - 1];
+            let adj = 0;
+            if (bar.czarLiquidityRegime === 'fragile-vacuum') adj -= 0.025;
+            else if (bar.czarLiquidityRegime === 'participation') adj += 0.015;
+            if ((bar.czarFactor ?? 0) > 0.5 && (bar.czarFracturePower ?? 0) >= 0.2) adj -= 0.015;
+            return adj;
+          };
           const scoreA =
             rankProb(a) +
             (config.useLiveQuantSignals !== false ? (a.decision.quantSignal?.quantConvictionNudge ?? 0) : 0) +
-            hawkesPenalty(a);
+            hawkesPenalty(a) +
+            liquidityQualityNudge(a);
           const scoreB =
             rankProb(b) +
             (config.useLiveQuantSignals !== false ? (b.decision.quantSignal?.quantConvictionNudge ?? 0) : 0) +
-            hawkesPenalty(b);
+            hawkesPenalty(b) +
+            liquidityQualityNudge(b);
           const confDiff = scoreB - scoreA;
           return Math.abs(confDiff) > 1e-6 ? confDiff : b.decision.score - a.decision.score;
         });
