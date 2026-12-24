@@ -1,3 +1,4 @@
+import { parseEtTimestamp, type NaiveTimestampTimezone } from '../risk';
 import type { RawCandle, SymbolId, SymbolProfile } from '../types';
 
 const CORE_SYMBOL_PROFILES: Record<string, SymbolProfile> = {
@@ -1201,9 +1202,14 @@ export interface ParsedCsvDataset {
   fingerprint: string;
 }
 
+export interface CsvImportOptions {
+  sourceTimezone?: NaiveTimestampTimezone;
+}
+
 export function parseHistoricalOhlcvCsv(
   csvText: string,
-  sourceName: string
+  sourceName: string,
+  options?: CsvImportOptions
 ): ParsedCsvDataset {
   const lines = csvText
     .split(/\r?\n/)
@@ -1250,16 +1256,23 @@ export function parseHistoricalOhlcvCsv(
       continue;
     }
 
-    const hhmmMatch = rawDate.match(/(\d{2}):(\d{2})/);
-    let isRegularHours = true;
-    if (hhmmMatch) {
-      const mins = Number(hhmmMatch[1]) * 60 + Number(hhmmMatch[2]);
-      isRegularHours = mins >= 9 * 60 + 30 && mins < 16 * 60;
+    const parsedTs = parseEtTimestamp(rawDate, {
+      assumeNaiveTimezone: options?.sourceTimezone,
+    });
+    const hasTimeComponent = /\d{2}:\d{2}/.test(rawDate);
+    if (!parsedTs && hasTimeComponent) {
+      throw new Error(
+        `Timestamp "${rawDate}" has no timezone marker. Use explicit UTC/offset ISO (e.g. "2026-09-30T13:30:00Z"), ET feed format ("09-30 09:30"), or specify sourceTimezone.`
+      );
     }
+
+    const isRegularHours = parsedTs
+      ? parsedTs.minutesEt >= 9 * 60 + 30 && parsedTs.minutesEt < 16 * 60
+      : true;
 
     rawCandles.push({
       index: rawCandles.length,
-      timestamp: rawDate.slice(0, 16),
+      timestamp: parsedTs ? parsedTs.normalizedEt : rawDate.slice(0, 16),
       isRegularHours,
       open,
       high: Math.max(high, open, close),

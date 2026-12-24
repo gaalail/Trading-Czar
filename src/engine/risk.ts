@@ -23,10 +23,176 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   halted: false,
 };
 
-export function getEtMinutesFromTimestamp(timestamp: string): number | null {
-  const match = timestamp.match(/(\d{2}):(\d{2})/);
-  if (!match) return null;
-  return Number(match[1]) * 60 + Number(match[2]);
+export type NaiveTimestampTimezone = 'America/New_York' | 'UTC';
+
+export interface EtTimestampParseOptions {
+  /**
+   * Required when parsing naive full-date timestamps lacking a timezone marker
+   * (e.g. "2026-09-30 13:30" or "2026-09-30T13:30:00").
+   * Without this option, naive full-date timestamps return null rather than
+   * silently assuming Eastern Time.
+   */
+  assumeNaiveTimezone?: NaiveTimestampTimezone;
+}
+
+const ET_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour12: false,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+// Case 1: Explicit UTC ("Z") or numeric offset ("+05:30", "-0400", "+00")
+const EXPLICIT_TZ_ISO_REGEX =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+// Case 2a: Canonical live/synthetic ET feed string ("MM-DD HH:mm" or "MM-DD HH:mm:ss")
+const CANONICAL_ET_FEED_REGEX = /^(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::\d{2})?$/;
+
+// Case 2b: Explicit ET / EDT / EST tag
+const EXPLICIT_ET_TAG_REGEX =
+  /^(?:(\d{4})-)?(\d{2})-(\d{2})[T\s]+(\d{2}):(\d{2})(?::\d{2})?\s+(?:ET|EDT|EST)$/i;
+
+// Case 3: Naive full-date timestamp with time and no timezone marker
+const NAIVE_DATETIME_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?$/;
+
+function formatInstantAsEtParts(ms: number): {
+  month: string;
+  day: string;
+  hour: number;
+  minute: number;
+} | null {
+  if (!Number.isFinite(ms)) return null;
+  const parts = ET_FORMATTER.formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value;
+  const month = get('month');
+  const day = get('day');
+  const hourRaw = Number(get('hour'));
+  const minuteRaw = Number(get('minute'));
+  if (!month || !day || !Number.isFinite(hourRaw) || !Number.isFinite(minuteRaw)) return null;
+  return {
+    month,
+    day,
+    hour: hourRaw % 24,
+    minute: minuteRaw,
+  };
+}
+
+function isValidClockAndDate(month: number, day: number, hour: number, minute: number): boolean {
+  return (
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= 31 &&
+    hour >= 0 &&
+    hour <= 23 &&
+    minute >= 0 &&
+    minute <= 59
+  );
+}
+
+export function parseEtTimestamp(
+  timestamp: string,
+  options?: EtTimestampParseOptions
+): { minutesEt: number; normalizedEt: string; kind: 'explicit-offset' | 'et-native' | 'naive-assumed' } | null {
+  const raw = typeof timestamp === 'string' ? timestamp.trim() : '';
+  if (!raw) return null;
+
+  // Case 1: Explicit UTC ("Z") or numeric offset -> convert instant to America/New_York
+  if (EXPLICIT_TZ_ISO_REGEX.test(raw)) {
+    const isoReady = raw.replace(' ', 'T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    const ms = Date.parse(isoReady);
+    const parts = formatInstantAsEtParts(ms);
+    if (!parts) return null;
+    const hh = String(parts.hour).padStart(2, '0');
+    const mm = String(parts.minute).padStart(2, '0');
+    return {
+      minutesEt: parts.hour * 60 + parts.minute,
+      normalizedEt: `${parts.month}-${parts.day} ${hh}:${mm}`,
+      kind: 'explicit-offset',
+    };
+  }
+
+  // Case 2a: Canonical live/app ET feed format ("MM-DD HH:mm") -> preserve verbatim
+  const canonicalMatch = raw.match(CANONICAL_ET_FEED_REGEX);
+  if (canonicalMatch) {
+    const month = Number(canonicalMatch[1]);
+    const day = Number(canonicalMatch[2]);
+    const hour = Number(canonicalMatch[3]);
+    const minute = Number(canonicalMatch[4]);
+    if (!isValidClockAndDate(month, day, hour, minute)) return null;
+    return {
+      minutesEt: hour * 60 + minute,
+      normalizedEt: `${canonicalMatch[1]}-${canonicalMatch[2]} ${canonicalMatch[3]}:${canonicalMatch[4]}`,
+      kind: 'et-native',
+    };
+  }
+
+  // Case 2b: Explicit ET/EDT/EST tagged string -> preserve verbatim
+  const etTagMatch = raw.match(EXPLICIT_ET_TAG_REGEX);
+  if (etTagMatch) {
+    const month = Number(etTagMatch[2]);
+    const day = Number(etTagMatch[3]);
+    const hour = Number(etTagMatch[4]);
+    const minute = Number(etTagMatch[5]);
+    if (!isValidClockAndDate(month, day, hour, minute)) return null;
+    return {
+      minutesEt: hour * 60 + minute,
+      normalizedEt: `${etTagMatch[2]}-${etTagMatch[3]} ${etTagMatch[4]}:${etTagMatch[5]}`,
+      kind: 'et-native',
+    };
+  }
+
+  // Case 3: Naive full-date timestamp with no timezone -> reject unless explicit assumption provided
+  const naiveMatch = raw.match(NAIVE_DATETIME_REGEX);
+  if (naiveMatch) {
+    const assume = options?.assumeNaiveTimezone;
+    if (!assume) return null;
+    const year = Number(naiveMatch[1]);
+    const month = Number(naiveMatch[2]);
+    const day = Number(naiveMatch[3]);
+    const hour = Number(naiveMatch[4]);
+    const minute = Number(naiveMatch[5]);
+    const second = Number(naiveMatch[6] || '0');
+    if (!isValidClockAndDate(month, day, hour, minute) || second > 59) return null;
+    if (assume === 'UTC') {
+      const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+      const parts = formatInstantAsEtParts(ms);
+      if (!parts) return null;
+      const hh = String(parts.hour).padStart(2, '0');
+      const mm = String(parts.minute).padStart(2, '0');
+      return {
+        minutesEt: parts.hour * 60 + parts.minute,
+        normalizedEt: `${parts.month}-${parts.day} ${hh}:${mm}`,
+        kind: 'naive-assumed',
+      };
+    }
+    return {
+      minutesEt: hour * 60 + minute,
+      normalizedEt: `${naiveMatch[2]}-${naiveMatch[3]} ${naiveMatch[4]}:${naiveMatch[5]}`,
+      kind: 'naive-assumed',
+    };
+  }
+
+  return null;
+}
+
+export function normalizeBarTimestampToEt(
+  timestamp: string,
+  options?: EtTimestampParseOptions
+): string | null {
+  return parseEtTimestamp(timestamp, options)?.normalizedEt ?? null;
+}
+
+export function getEtMinutesFromTimestamp(
+  timestamp: string,
+  options?: EtTimestampParseOptions
+): number | null {
+  return parseEtTimestamp(timestamp, options)?.minutesEt ?? null;
 }
 
 export function isPreCloseFlattenWindow(candle: Candle): boolean {

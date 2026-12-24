@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { generateRawSeries } from '../src/engine/data/marketData';
+import { generateRawSeries, parseHistoricalOhlcvCsv } from '../src/engine/data/marketData';
 import { enrichMarketIntelligence } from '../src/engine/intelligence/indicators';
 import { createInitialPortfolio, executeOrder } from '../src/engine/portfolio';
-import { DEFAULT_RISK_LIMITS, evaluateRiskGate } from '../src/engine/risk';
+import {
+  DEFAULT_RISK_LIMITS,
+  evaluateRiskGate,
+  getEtMinutesFromTimestamp,
+  isPreCloseFlattenWindow,
+  normalizeBarTimestampToEt,
+} from '../src/engine/risk';
 import { STRATEGIES } from '../src/engine/strategies';
 import type { Candle, RiskLimits, SymbolId } from '../src/engine/types';
 
@@ -431,4 +437,104 @@ describe('Fail-Closed Risk Gateway', () => {
     expect(stackBlocked.rule).toBe('DESK_SYMBOL_STACK_CAP');
   });
 });
+
+describe('ET Timestamp Parsing Contract & CSV Ingestion', () => {
+  it('converts explicit UTC and offset-aware timestamps to America/New_York across EDT, EST, and DST transitions', () => {
+    // EDT (UTC-4)
+    expect(getEtMinutesFromTimestamp('2026-09-30T13:30:00.000Z')).toBe(9 * 60 + 30);
+    expect(normalizeBarTimestampToEt('2026-09-30T13:30:00.000Z')).toBe('09-30 09:30');
+    expect(getEtMinutesFromTimestamp('2026-09-30T19:45:00Z')).toBe(15 * 60 + 45);
+    expect(getEtMinutesFromTimestamp('2026-09-30T15:30:00Z')).toBe(11 * 60 + 30);
+
+    // EST (UTC-5)
+    expect(getEtMinutesFromTimestamp('2026-12-23T14:30:00.000Z')).toBe(9 * 60 + 30);
+    expect(normalizeBarTimestampToEt('2026-12-23T14:30:00.000Z')).toBe('12-23 09:30');
+    expect(getEtMinutesFromTimestamp('2026-12-23T20:45:00Z')).toBe(15 * 60 + 45);
+
+    // Explicit non-UTC numeric offsets (colon and compact forms)
+    expect(getEtMinutesFromTimestamp('2026-09-30T09:30:00-04:00')).toBe(9 * 60 + 30);
+    expect(getEtMinutesFromTimestamp('2026-12-23T06:30:00-08:00')).toBe(9 * 60 + 30);
+    expect(getEtMinutesFromTimestamp('2026-12-23T20:00:00+0530')).toBe(9 * 60 + 30);
+
+    // DST spring-forward boundary (2026-03-08 02:00 EST -> 03:00 EDT)
+    expect(getEtMinutesFromTimestamp('2026-03-06T14:30:00Z')).toBe(9 * 60 + 30); // EST
+    expect(getEtMinutesFromTimestamp('2026-03-09T13:30:00Z')).toBe(9 * 60 + 30); // EDT
+
+    // DST fall-back boundary (2026-11-01 02:00 EDT -> 01:00 EST)
+    expect(getEtMinutesFromTimestamp('2026-10-30T13:30:00Z')).toBe(9 * 60 + 30); // EDT
+    expect(getEtMinutesFromTimestamp('2026-11-02T14:30:00Z')).toBe(9 * 60 + 30); // EST
+  });
+
+  it('preserves canonical ET feed strings and explicit ET/EDT/EST tags without double conversion', () => {
+    expect(getEtMinutesFromTimestamp('09-30 09:30')).toBe(9 * 60 + 30);
+    expect(normalizeBarTimestampToEt('09-30 09:30')).toBe('09-30 09:30');
+    expect(getEtMinutesFromTimestamp('12-23 15:45')).toBe(15 * 60 + 45);
+    expect(getEtMinutesFromTimestamp('2026-09-30 09:30 ET')).toBe(9 * 60 + 30);
+    expect(getEtMinutesFromTimestamp('2026-12-23 15:45 EST')).toBe(15 * 60 + 45);
+    expect(getEtMinutesFromTimestamp('2026-09-30 11:30 EDT')).toBe(11 * 60 + 30);
+  });
+
+  it('rejects naive timestamps without explicit timezone assumption and rejects malformed inputs', () => {
+    expect(getEtMinutesFromTimestamp('2026-09-30T13:30:00')).toBeNull();
+    expect(getEtMinutesFromTimestamp('2026-09-30 13:30')).toBeNull();
+    expect(getEtMinutesFromTimestamp('2026-09-30T13:30:00', { assumeNaiveTimezone: 'UTC' })).toBe(
+      9 * 60 + 30
+    );
+    expect(
+      getEtMinutesFromTimestamp('2026-09-30 10:00', { assumeNaiveTimezone: 'America/New_York' })
+    ).toBe(10 * 60);
+
+    // Malformed strings
+    expect(getEtMinutesFromTimestamp('')).toBeNull();
+    expect(getEtMinutesFromTimestamp('bar-1')).toBeNull();
+    expect(getEtMinutesFromTimestamp('not-a-timestamp')).toBeNull();
+    expect(getEtMinutesFromTimestamp('99:99')).toBeNull();
+    expect(getEtMinutesFromTimestamp('09-30 25:10')).toBeNull();
+  });
+
+  it('converts UTC ISO CSV rows to ET during ingestion, preserves flatten-window semantics, and rejects naive CSV rows without sourceTimezone', () => {
+    const buildRows = (tsFn: (i: number) => string) => {
+      const lines = ['timestamp,open,high,low,close,volume'];
+      for (let i = 0; i < 65; i++) {
+        lines.push(`${tsFn(i)},100,101,99,100.5,500000`);
+      }
+      return lines.join('\n');
+    };
+
+    // UTC ISO bars: 13:30Z (09:30 EDT, RTH), 15:30Z (11:30 EDT, NOT flatten window), 19:45Z (15:45 EDT, flatten window), 20:15Z (16:15 EDT, after-hours)
+    const utcCsv = buildRows((i) => {
+      if (i === 0) return '2026-09-30T13:30:00.000Z';
+      if (i === 1) return '2026-09-30T15:30:00.000Z';
+      if (i === 2) return '2026-09-30T19:45:00.000Z';
+      if (i === 3) return '2026-09-30T20:15:00.000Z';
+      return `2026-09-30T14:${String(i % 60).padStart(2, '0')}:00.000Z`;
+    });
+    const parsedUtc = parseHistoricalOhlcvCsv(utcCsv, 'utc_test.csv');
+    expect(parsedUtc.rawCandles[0].timestamp).toBe('09-30 09:30');
+    expect(parsedUtc.rawCandles[0].isRegularHours).toBe(true);
+    expect(parsedUtc.rawCandles[1].timestamp).toBe('09-30 11:30');
+    expect(parsedUtc.rawCandles[1].isRegularHours).toBe(true);
+    expect(parsedUtc.rawCandles[2].timestamp).toBe('09-30 15:45');
+    expect(parsedUtc.rawCandles[2].isRegularHours).toBe(true);
+    expect(parsedUtc.rawCandles[3].timestamp).toBe('09-30 16:15');
+    expect(parsedUtc.rawCandles[3].isRegularHours).toBe(false);
+
+    // Pre-close flatten window must NOT trigger at 11:30 EDT and MUST trigger at 15:45 EDT
+    const enriched = enrichMarketIntelligence(parsedUtc.rawCandles);
+    expect(isPreCloseFlattenWindow(enriched[1])).toBe(false);
+    expect(isPreCloseFlattenWindow(enriched[2])).toBe(true);
+
+    // Naive full-date CSV without sourceTimezone must throw loudly
+    const naiveCsv = buildRows((i) => `2026-09-30 10:${String(i % 60).padStart(2, '0')}`);
+    expect(() => parseHistoricalOhlcvCsv(naiveCsv, 'naive_test.csv')).toThrow(/no timezone marker/i);
+
+    // Explicit sourceTimezone allows parsing naive CSV unambiguously
+    const parsedNaiveUtc = parseHistoricalOhlcvCsv(naiveCsv, 'naive_utc.csv', {
+      sourceTimezone: 'UTC',
+    });
+    expect(parsedNaiveUtc.rawCandles[0].timestamp).toBe('09-30 06:00');
+    expect(parsedNaiveUtc.rawCandles[0].isRegularHours).toBe(false);
+  });
+});
+
 

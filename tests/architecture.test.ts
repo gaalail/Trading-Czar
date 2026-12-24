@@ -264,7 +264,9 @@ describe('Layer Separation & Research Integrity', () => {
       );
     }
 
-    const parsed = parseHistoricalOhlcvCsv(rows.join('\n'), 'nvda_real.csv');
+    const parsed = parseHistoricalOhlcvCsv(rows.join('\n'), 'nvda_real.csv', {
+      sourceTimezone: 'America/New_York',
+    });
     expect(parsed.rawCandles).toHaveLength(80);
     expect(parsed.fingerprint).toContain('csv-nvda_realcsv-80b');
 
