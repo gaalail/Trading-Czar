@@ -1049,6 +1049,39 @@ export function evaluateMetaProbability(
   return sigmoid(logit);
 }
 
+export function computeBollingerGateMetrics(candles: ReadonlyArray<Candle>): {
+  pctB: number;
+  bbWidthPct: number;
+  bbWidthRank: number;
+  bbWidthSlope3Pct: number;
+} {
+  const current = candles[candles.length - 1];
+  const span = current.bbUpper20 - current.bbLower20;
+  const pctB = span > 1e-8 ? (current.close - current.bbLower20) / span : 0.5;
+  const bbWidthPct =
+    current.bbMiddle20 > 0 ? ((current.bbUpper20 - current.bbLower20) / current.bbMiddle20) * 100 : 0;
+
+  const startIdx = Math.max(0, candles.length - 61);
+  let leCount = 0;
+  let priorCount = 0;
+  for (let i = startIdx; i < candles.length - 1; i++) {
+    const bc = candles[i];
+    const bw = bc.bbMiddle20 > 0 ? ((bc.bbUpper20 - bc.bbLower20) / bc.bbMiddle20) * 100 : 0;
+    if (bw <= bbWidthPct) leCount++;
+    priorCount++;
+  }
+  const bbWidthRank = priorCount > 0 ? (100 * leCount) / priorCount : 50;
+
+  const prev3 = candles[candles.length - 4];
+  const w3 =
+    prev3 && prev3.bbMiddle20 > 0
+      ? ((prev3.bbUpper20 - prev3.bbLower20) / prev3.bbMiddle20) * 100
+      : bbWidthPct;
+  const bbWidthSlope3Pct = w3 > 1e-8 ? ((bbWidthPct - w3) / w3) * 100 : 0;
+
+  return { pctB, bbWidthPct, bbWidthRank, bbWidthSlope3Pct };
+}
+
 export function evaluateModel(
   symbol: string,
   candles: Candle[],
@@ -2163,6 +2196,24 @@ export function evaluateModel(
           blockedStage = 'EV_GATE';
           confidence = clampValue(buyProb * 0.82, 0.5, 0.61);
           rationale = `Session-Horizon EV Gate blocked BUY (Net EV ${evKelly.netEvBps >= 0 ? '+' : ''}${evKelly.netEvBps.toFixed(1)} bps < +${evKelly.evFloorBps.toFixed(1)} bps cost floor; ${evKelly.remainingSessionBars}b to EOD).`;
+        }
+      }
+
+      // WFO/CPCV-verified Bollinger admission guards (80 stocks x 60d/15m true-ET):
+      // - mean-reversion: skip wide bands (BBW rank > 60th) & collapsing squeezes (3b slope <= -5%)
+      // - regime-ensemble: require upper-band commitment (%B >= 0.75)
+      if (action === 'BUY' && candles.length >= 65) {
+        const bb = computeBollingerGateMetrics(candles);
+        if (config.id === 'mean-reversion' && (bb.bbWidthRank > 60 || bb.bbWidthSlope3Pct <= -5)) {
+          action = 'HOLD';
+          blockedStage = 'BOLLINGER_GATE';
+          confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
+          rationale = `Bollinger Bandwidth Guard blocked BUY (BBW rank ${bb.bbWidthRank.toFixed(0)}th pct, 3b slope ${bb.bbWidthSlope3Pct >= 0 ? '+' : ''}${bb.bbWidthSlope3Pct.toFixed(1)}%; requires <=60th & >-5%).`;
+        } else if (config.id === 'regime-ensemble' && bb.pctB < 0.75) {
+          action = 'HOLD';
+          blockedStage = 'BOLLINGER_GATE';
+          confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
+          rationale = `Bollinger %B Guard blocked BUY (%B ${bb.pctB.toFixed(2)} < 0.75 upper-band commitment floor).`;
         }
       }
     }

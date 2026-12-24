@@ -665,6 +665,7 @@ export type CzarBlockedStage =
   | 'META_LABELER'
   | 'CZAR_HARD_VETO'
   | 'EV_GATE'
+  | 'BOLLINGER_GATE'
   | 'COOLDOWN_GUARD'
   | 'RISK_GATEWAY';
 

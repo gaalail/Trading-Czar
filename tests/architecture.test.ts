@@ -160,6 +160,7 @@ import {
   DEFAULT_STRATEGY_WEIGHTS,
   DEFAULT_WEIGHTS,
   evaluateMetaProbability,
+  computeBollingerGateMetrics,
   computeSoftConvictionRank,
   evaluateModel,
   extractMetaFeatures,
@@ -7711,5 +7712,123 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       'regime-ensemble'
     );
     expect(highVolWeak.trendRegimeFit).toBeLessThan(calmRange.trendRegimeFit);
+  });
+});
+
+describe('WFO/CPCV-verified Bollinger admission guards', () => {
+  it('computes causal 60-bar BBW percentile rank, 3-bar slope, and %B without lookahead', () => {
+    const { rawCandles } = generateRawSeries('SPY', 80, 101);
+    const base = enrichMarketIntelligence(rawCandles);
+    // Construct flat prior-60 bandwidth (2%) and widened current bar (4%)
+    const series = base.map((c, idx) => {
+      const isLast = idx === base.length - 1;
+      const isPrev3 = idx === base.length - 4;
+      const half = isLast ? 2 : isPrev3 ? 1 : 1;
+      return {
+        ...c,
+        bbMiddle20: 100,
+        bbUpper20: 100 + half,
+        bbLower20: 100 - half,
+        close: isLast ? 101 : 100, // %B = (101 - 98) / 4 = 0.75
+      };
+    });
+    const m = computeBollingerGateMetrics(series);
+    expect(m.pctB).toBeCloseTo(0.75, 4);
+    expect(m.bbWidthPct).toBeCloseTo(4.0, 4);
+    expect(m.bbWidthRank).toBeCloseTo(100, 2);
+    expect(m.bbWidthSlope3Pct).toBeCloseTo(100, 2);
+
+    // Collapsing squeeze: current width shrinks from 2% -> 1.8% (-10% 3-bar slope) while staying <= 60th rank
+    const sq = base.map((c, idx) => {
+      const isLast = idx === base.length - 1;
+      const half = isLast ? 0.9 : idx < base.length - 30 ? 1.5 : 1.0;
+      return { ...c, bbMiddle20: 100, bbUpper20: 100 + half, bbLower20: 100 - half, close: 100 };
+    });
+    const ms = computeBollingerGateMetrics(sq);
+    expect(ms.bbWidthRank).toBe(0);
+    expect(ms.bbWidthSlope3Pct).toBeCloseTo(-10, 2);
+  });
+
+  it('enforces BOLLINGER_GATE on mean-reversion (BBW rank<=60 & slope>-5%) and regime-ensemble (%B>=0.75) without altering neural-perceptron', () => {
+    const { rawCandles } = generateRawSeries('AAPL', 80, 313);
+    const base = enrichMarketIntelligence(rawCandles);
+    const makeSeries = (opts: { pctB: number; curHalf: number; prev3Half: number; priorHalf: number }) =>
+      base.map((c, idx) => {
+        const isLast = idx === base.length - 1;
+        const isPrev3 = idx === base.length - 4;
+        const half = isLast ? opts.curHalf : isPrev3 ? opts.prev3Half : idx % 2 === 0 ? opts.priorHalf : opts.priorHalf * 1.25;
+        const mid = c.close;
+        const upper = mid + half;
+        const lower = mid - half;
+        const close = isLast ? lower + opts.pctB * (upper - lower) : c.close;
+        return {
+          ...c,
+          isRegularHours: true,
+          timestamp: '10-15 11:30',
+          bbMiddle20: mid,
+          bbUpper20: upper,
+          bbLower20: lower,
+          close,
+          open: isLast ? close - 0.05 : c.open,
+          high: isLast ? Math.max(c.high, close + 0.05) : c.high,
+          low: isLast ? Math.min(c.low, close - 0.1) : c.low,
+          ema9: isLast ? close * 1.002 : c.ema9,
+          ema21: isLast ? close * 1.001 : c.ema21,
+          vwap: isLast ? close * 1.003 : c.vwap,
+          rvol20: isLast ? 1.4 : c.rvol20,
+          volumeZ: isLast ? 0.8 : c.volumeZ,
+          er5: isLast ? 0.55 : c.er5,
+          er20: isLast ? 0.52 : c.er20,
+          adx14: isLast ? 26 : c.adx14,
+          rsi14: isLast ? 48 : c.rsi14,
+          zScore20: isLast ? -0.6 : c.zScore20,
+          atrPct20Norm: isLast ? 0.95 : c.atrPct20Norm,
+          obsRangeImpactZ: isLast ? -0.2 : c.obsRangeImpactZ,
+          regime: isLast ? ('Consolidation' as const) : c.regime,
+        };
+      });
+
+    // Helper: permissive config so we isolate BOLLINGER_GATE directly after EV_GATE
+    const mrCfg = {
+      ...STRATEGIES['mean-reversion'],
+      sleeveMode: 'live' as const,
+      confidenceThreshold: 0.25,
+      metaThreshold: 0.1,
+      useEvKellyGate: false,
+      useCzarFactor: false,
+      useLiveQuantSignals: false,
+      useBreadthFilter: false,
+      useTimeOfDayFilter: false,
+      useAdxRegimeGate: false,
+      useVwapAnchor: false,
+      useBetaResidualSpread: false,
+    };
+    const wideMr = makeSeries({ pctB: 0.35, curHalf: 4.0, prev3Half: 2.0, priorHalf: 1.0 });
+    const wideMrDec = evaluateModel('AAPL', wideMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(wideMrDec.action).toBe('HOLD');
+    expect(wideMrDec.czarAttribution?.blockedStage).toBe('BOLLINGER_GATE');
+
+    const collapsingMr = makeSeries({ pctB: 0.35, curHalf: 0.8, prev3Half: 1.0, priorHalf: 1.0 });
+    const collapsingMrDec = evaluateModel('AAPL', collapsingMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(collapsingMrDec.action).toBe('HOLD');
+    expect(collapsingMrDec.czarAttribution?.blockedStage).toBe('BOLLINGER_GATE');
+
+    const cleanMr = makeSeries({ pctB: 0.35, curHalf: 1.0, prev3Half: 1.0, priorHalf: 1.0 });
+    const cleanMrDec = evaluateModel('AAPL', cleanMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(cleanMrDec.czarAttribution?.blockedStage).not.toBe('BOLLINGER_GATE');
+
+    const ensCfg = { ...mrCfg, id: 'regime-ensemble' as const };
+    const lowPctB = makeSeries({ pctB: 0.62, curHalf: 1.0, prev3Half: 1.0, priorHalf: 1.0 });
+    const ensLowDec = evaluateModel('AAPL', lowPctB, ensCfg, getDefaultWeightsForStrategy('regime-ensemble'), false, 0);
+    expect(ensLowDec.action).toBe('HOLD');
+    expect(ensLowDec.czarAttribution?.blockedStage).toBe('BOLLINGER_GATE');
+
+    const highPctB = makeSeries({ pctB: 0.82, curHalf: 1.0, prev3Half: 1.0, priorHalf: 1.0 });
+    const ensHighDec = evaluateModel('AAPL', highPctB, ensCfg, getDefaultWeightsForStrategy('regime-ensemble'), false, 0);
+    expect(ensHighDec.czarAttribution?.blockedStage).not.toBe('BOLLINGER_GATE');
+
+    const npCfg = { ...mrCfg, id: 'neural-perceptron' as const };
+    const npLowDec = evaluateModel('AAPL', lowPctB, npCfg, getDefaultWeightsForStrategy('neural-perceptron'), false, 0);
+    expect(npLowDec.czarAttribution?.blockedStage).not.toBe('BOLLINGER_GATE');
   });
 });

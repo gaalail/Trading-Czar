@@ -791,6 +791,7 @@ function groupByField(
 const STAGE_LABELS: Record<string, string> = {
   NONE: 'NONE (Executed BUY)',
   EV_GATE: 'EV_GATE (Session EV Blocked)',
+  BOLLINGER_GATE: 'BOLLINGER_GATE (BB %B / Width Guard)',
   META_LABELER: 'META_LABELER (Meta Prob Blocked)',
   CZAR_HARD_VETO: 'CZAR_HARD_VETO (Stall / Fracture)',
   CONFIDENCE_GATE: 'CONFIDENCE_GATE (Score Below Gate)',
@@ -803,6 +804,7 @@ const STAGE_LABELS: Record<string, string> = {
 const STAGE_ORDER = [
   'NONE',
   'EV_GATE',
+  'BOLLINGER_GATE',
   'META_LABELER',
   'CZAR_HARD_VETO',
   'CONFIDENCE_GATE',
@@ -861,8 +863,14 @@ const PIPELINE_STAGE_SEQUENCE: ReadonlyArray<{
     blockedStagesRemovedHere: ['EV_GATE'],
   },
   {
+    stageKey: 'AFTER_BOLLINGER_GATE',
+    stageLabel: '7. After Bollinger Guard (MR BBW / Ensemble %B)',
+    gateApplied: 'BOLLINGER_GATE',
+    blockedStagesRemovedHere: ['BOLLINGER_GATE'],
+  },
+  {
     stageKey: 'FINAL_EXECUTED',
-    stageLabel: '7. Final Executed BUY (After Cooldown & Risk Caps)',
+    stageLabel: '8. Final Executed BUY (After Cooldown & Risk Caps)',
     gateApplied: 'COOLDOWN_GUARD / RISK_GATEWAY',
     blockedStagesRemovedHere: ['COOLDOWN_GUARD', 'RISK_GATEWAY'],
   },

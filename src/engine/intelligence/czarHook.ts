@@ -742,6 +742,7 @@ export function summarizeCzarAttributionLog(
     'META_LABELER',
     'CZAR_HARD_VETO',
     'EV_GATE',
+    'BOLLINGER_GATE',
     'OPEN_STABILIZATION',
     'COOLDOWN_GUARD',
     'RISK_GATEWAY',
