@@ -4136,6 +4136,7 @@ export function App() {
             <ShadowCsvAnalyzer
               externalDataset={uploadedShadowDataset}
               onDatasetLoaded={setUploadedShadowDataset}
+              spectralControl={activeSpectralSummary}
               feedMode={feedMode}
               onStepDesk={advanceMarketBar}
               onOpenBacktest={() => setActiveTab('backtest')}

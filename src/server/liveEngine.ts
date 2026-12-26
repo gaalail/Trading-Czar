@@ -1335,6 +1335,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       const missingAnalytics =
         !liveState.liveQuant ||
         !liveState.spectralControl ||
+        liveState.spectralControl.ledoitWolfShadow === undefined ||
+        liveState.spectralControl.cfDecomposition === undefined ||
         !liveState.informationTheory ||
         !liveState.researchEligibility;
       const missingDecisionQuant =

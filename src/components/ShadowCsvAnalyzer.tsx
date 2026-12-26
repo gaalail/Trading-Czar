@@ -22,8 +22,10 @@ import {
   type WfoShadowDataset,
   type WfoShadowRow,
 } from '../engine/intelligence/shadowCsvAnalyzer';
+import type { SpectralControlSummary } from '../engine/types';
 import { downloadTextFile } from '../lib/download';
 import { ShadowLabsPanel } from './ShadowLabsPanel';
+import { SpectralPriorityShadowSection } from './SpectralPriorityShadowSection';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
@@ -78,6 +80,7 @@ interface ShadowCsvAnalyzerProps {
   externalDataset?: WfoShadowDataset | null;
   onDatasetLoaded?: (dataset: WfoShadowDataset) => void;
   liveSleeves?: ReadonlyArray<ShadowSleeveSnapshot>;
+  spectralControl?: SpectralControlSummary | null;
   feedMode?: 'simulated' | 'alpaca';
   onStepDesk?: () => void;
   onOpenBacktest?: () => void;
@@ -193,6 +196,7 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
   externalDataset,
   onDatasetLoaded,
   liveSleeves,
+  spectralControl,
   feedMode = 'simulated',
   onStepDesk,
   onOpenBacktest,
@@ -495,6 +499,11 @@ export const ShadowCsvAnalyzer: React.FC<ShadowCsvAnalyzerProps> = ({
 
   return (
     <div className="space-y-6">
+      {spectralControl && (spectralControl.ledoitWolfShadow || spectralControl.cfDecomposition) && (
+        <Surface>
+          <SpectralPriorityShadowSection spectralControl={spectralControl} />
+        </Surface>
+      )}
       <Surface>
         <SurfaceHeader className="flex-col items-stretch gap-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
