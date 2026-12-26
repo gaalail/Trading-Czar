@@ -399,7 +399,7 @@ export function computeCpcvShadowReport(
       const testGroupEnds = testGroupArr.map((g) => {
         const endBars = subset
           .filter((it) => (barToGroup.get(it.barSeq) ?? 0) === g)
-          .map((it) => it.barSeq);
+          .map((it) => it.endSeq);
         return endBars.length > 0 ? Math.max(...endBars) : -1;
       });
 
@@ -637,7 +637,7 @@ function computeCpcvSignalComparison(
 
         const testIntervals = testIdx.map((i) => ({ start: subset[i].barSeq, end: subset[i].endSeq }));
         const testGroupEnds = tg.map((g) => {
-          const endBars = subset.filter((it) => (b2g.get(it.barSeq) ?? 0) === g).map((it) => it.barSeq);
+          const endBars = subset.filter((it) => (b2g.get(it.barSeq) ?? 0) === g).map((it) => it.endSeq);
           return endBars.length > 0 ? Math.max(...endBars) : -1;
         });
 

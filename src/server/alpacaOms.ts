@@ -715,6 +715,13 @@ export async function syncSleeveDeltasWithAlpaca(params: {
         });
 
         if (!hasValidStop) {
+          const priorRollback = existingStops
+            .map((st) => ({
+              qty: Math.floor(Number(st.qty ?? 0)),
+              stopPrice: Number(st.stop_price ?? 0),
+            }))
+            .filter((st) => st.qty > 0 && Number.isFinite(st.stopPrice) && st.stopPrice > 0)
+            .sort((a, b) => b.stopPrice - a.stopPrice)[0];
           for (const st of existingStops) {
             if (st.id) {
               await cancelAlpacaOrder(cfg, st.id);
@@ -737,7 +744,31 @@ export async function syncSleeveDeltasWithAlpaca(params: {
           } catch (stopErr) {
             const msg =
               stopErr instanceof Error ? stopErr.message : `Failed to place protective stop for ${sym}.`;
-            stopErrors.push(`${sym}: ${msg}`);
+            let rollbackNote = '';
+            if (priorRollback) {
+              const restoreQty = Math.min(brokerQty, priorRollback.qty);
+              if (restoreQty > 0 && Math.abs(priorRollback.stopPrice - targetStop) / targetStop > 0.0005) {
+                try {
+                  await submitAlpacaPaperOrder({
+                    cfg,
+                    persistence,
+                    symbol: sym,
+                    side: 'sell',
+                    qty: restoreQty,
+                    orderType: 'stop',
+                    stopPrice: priorRollback.stopPrice,
+                    timeInForce: 'gtc',
+                    clientOrderId: `czar-rbstop-${sym}-${restoreQty}-${Math.round(priorRollback.stopPrice * 100)}-${Date.now().toString(36)}`,
+                    strategyId: adopted?.originStrategyId ?? null,
+                  });
+                  stopsChanged = true;
+                  rollbackNote = ` (restored prior stop $${priorRollback.stopPrice.toFixed(2)})`;
+                } catch {
+                  rollbackNote = ' (prior stop rollback also failed — POSITION UNPROTECTED)';
+                }
+              }
+            }
+            stopErrors.push(`${sym}: ${msg}${rollbackNote}`);
           }
         }
       }
@@ -915,6 +946,13 @@ export async function adoptOrphanBrokerPositions(params: {
         return stQty === qty && Math.abs(stPx - protectiveStopPrice) / protectiveStopPrice <= 0.0025;
       });
       if (!hasValidGtcStop) {
+        const priorRollback = existingStops
+          .map((st) => ({
+            qty: Math.floor(Number(st.qty ?? 0)),
+            stopPrice: Number(st.stop_price ?? 0),
+          }))
+          .filter((st) => st.qty > 0 && Number.isFinite(st.stopPrice) && st.stopPrice > 0)
+          .sort((a, b) => b.stopPrice - a.stopPrice)[0];
         for (const st of existingStops) {
           if (st.id) await cancelAlpacaOrder(cfg, st.id);
         }
@@ -934,6 +972,7 @@ export async function adoptOrphanBrokerPositions(params: {
           stopsPlacedCount += 1;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Failed to place GTC protective stop.';
+          let restored = false;
           if (/stop price must be less than/i.test(msg) && safeCatastropheStop && safeCatastropheStop < protectiveStopPrice) {
             const fallbackStop = roundStopTick(Math.max(0.01, Math.min(safeCatastropheStop, protectiveStopPrice * 0.985)));
             try {
@@ -953,6 +992,7 @@ export async function adoptOrphanBrokerPositions(params: {
               record.belowPriorStop = true;
               if (!belowPriorStopSymbols.includes(sym)) belowPriorStopSymbols.push(sym);
               stopsPlacedCount += 1;
+              restored = true;
             } catch (retryErr) {
               stopErrors.push({
                 symbol: sym,
@@ -961,6 +1001,23 @@ export async function adoptOrphanBrokerPositions(params: {
             }
           } else {
             stopErrors.push({ symbol: sym, error: msg });
+          }
+          if (!restored && priorRollback) {
+            const restoreQty = Math.min(qty, priorRollback.qty);
+            if (restoreQty > 0 && Math.abs(priorRollback.stopPrice - protectiveStopPrice) / protectiveStopPrice > 0.0005) {
+              await submitAlpacaPaperOrder({
+                cfg,
+                persistence,
+                symbol: sym,
+                side: 'sell',
+                qty: restoreQty,
+                orderType: 'stop',
+                stopPrice: priorRollback.stopPrice,
+                timeInForce: 'gtc',
+                clientOrderId: `czar-rbgtc-${sym}-${restoreQty}-${Math.round(priorRollback.stopPrice * 100)}-${Date.now().toString(36)}`,
+                strategyId: record.originStrategyId,
+              }).catch(() => {});
+            }
           }
         }
       }
@@ -979,7 +1036,10 @@ export async function adoptOrphanBrokerPositions(params: {
     openBrokerOrders: refreshed.openOrders,
     allRecentOrders: refreshed.allRecentOrders,
     routedOrdersCount: stopsPlacedCount,
-    lastSyncError: null,
+    lastSyncError:
+      stopErrors.length > 0
+        ? `Protective stop placement failed: ${stopErrors.slice(0, 3).map((e) => `${e.symbol}: ${e.error}`).join('; ')}`
+        : null,
   });
 
   return {

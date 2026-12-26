@@ -190,6 +190,12 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     }
   }
 
+  async function waitForLiveSyncIdle(): Promise<void> {
+    while (liveSyncInFlight) {
+      await liveSyncInFlight.catch(() => {});
+    }
+  }
+
   function syncAllocatorSpectral(
     allocator: DeskMetaAllocatorState | null | undefined,
     spectral: SpectralControlSummary | null
@@ -1500,6 +1506,34 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         liveStateVersion += 1;
         persistIfReady(liveState);
       }
+
+      // Prune zero-qty ghost position keys from removed symbols (e.g., PLTR) without touching open holdings
+      const currentSleeves = liveState.sleeves;
+      if (currentSleeves) {
+        const activeSet = new Set(getActiveSymbols());
+        const prunedSleeves = { ...currentSleeves };
+        let prunedAnyGhost = false;
+        for (const strat of STRATEGY_LIST) {
+          const pf = prunedSleeves[strat.id];
+          if (!pf?.positions) continue;
+          let nextPositions: Record<SymbolId, typeof pf.positions[SymbolId]> | null = null;
+          for (const [sym, pos] of Object.entries(pf.positions)) {
+            if (!activeSet.has(sym) && (pos?.quantity ?? 0) === 0) {
+              if (!nextPositions) nextPositions = { ...pf.positions };
+              delete nextPositions[sym];
+              prunedAnyGhost = true;
+            }
+          }
+          if (nextPositions) {
+            prunedSleeves[strat.id] = { ...pf, positions: nextPositions };
+          }
+        }
+        if (prunedAnyGhost) {
+          liveState = { ...liveState, sleeves: prunedSleeves };
+          liveStateVersion += 1;
+          persistIfReady(liveState);
+        }
+      }
     }
   }
 
@@ -1548,6 +1582,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
+    await waitForLiveSyncIdle();
     if (liveState.sleeves && liveState.candlesBySymbol) {
       const etClock = getCurrentEtClock();
       const prevSleeves = liveState.sleeves;
@@ -1615,6 +1650,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     if (!liveState.sleeves || !liveState.candlesBySymbol) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
+    await waitForLiveSyncIdle();
     if (!liveState.sleeves || !liveState.candlesBySymbol) {
       throw new Error('Live market state not initialized yet.');
     }
@@ -1693,6 +1729,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
+    await waitForLiveSyncIdle();
 
     const nextActive = normalizeSymbolList([...getActiveSymbols(), symbol]);
     if (cfg.configured && liveState.candlesBySymbol && liveState.sleeves) {
@@ -1795,6 +1832,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     if (cfg.configured && (!liveState.candlesBySymbol || !liveState.sleeves)) {
       await syncAndStepLiveServer({ initializeOnly: true });
     }
+    await waitForLiveSyncIdle();
 
     const baseCandles = liveState.candlesBySymbol ?? {};
     const preAnalytics =

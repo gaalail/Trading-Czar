@@ -90,8 +90,8 @@ export function evaluateUniverseEligibility(
       }
       if (i > 0) {
         const prev = rthBars[i - 1];
-        const prevDay = prev.timestamp.slice(0, 5);
-        const currDay = b.timestamp.slice(0, 5);
+        const prevDay = prev.timestamp.trim().split(/[\sT]+/)[0] ?? '';
+        const currDay = b.timestamp.trim().split(/[\sT]+/)[0] ?? '';
         if (prev.close > 0 && prevDay === currDay) {
           const ret = (b.close - prev.close) / prev.close;
           sameSessionRets.push(ret);

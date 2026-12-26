@@ -343,7 +343,14 @@ export function extractModelFeatures(
     liquiditySweepReclaim: Boolean(current.liquiditySweepReclaim),
     primaryConfidence,
     metaPassProb,
-    sessionCensoring: computeSessionCensoring(current.timestamp, current.isRegularHours),
+    sessionCensoring: computeSessionCensoring(
+      current.timestamp,
+      current.isRegularHours,
+      12,
+      typeof current.barEpochMs === 'number' && Number.isFinite(current.barEpochMs)
+        ? new Date(current.barEpochMs).getUTCFullYear()
+        : undefined
+    ),
     czarFactor: current.czarFactor,
     czarFactorRaw: current.czarFactorRaw,
     czarTrend: current.czarTrend,
@@ -427,13 +434,14 @@ export interface MetaFeatureVector {
 export function computeSessionCensoring(
   timestamp?: string,
   isRegularHours = true,
-  refBars = 12
+  refBars = 12,
+  explicitYear?: number
 ): number {
   if (!isRegularHours || !timestamp) return 0;
   const minsEt = getEtMinutesFromTimestamp(timestamp);
   if (minsEt === null) return 0;
   const minsCloseEt = minsEt + 15;
-  const { flattenMins } = getUsMarketCloseScheduleForTimestamp(timestamp);
+  const { flattenMins } = getUsMarketCloseScheduleForTimestamp(timestamp, explicitYear);
   const remainingBars = Math.max(0, Math.floor((flattenMins - minsCloseEt) / 15));
   if (remainingBars >= refBars) return 0;
   return Number(clampValue(1 - Math.sqrt(remainingBars / Math.max(1, refBars)), 0, 1).toFixed(4));
@@ -791,7 +799,14 @@ export function extractMetaFeatures(
     typeof candle.obsRangeImpactZ === 'number' && candle.obsRangeImpactZ > 0.5
       ? clampValue((candle.obsRangeImpactZ - 0.5) * 0.35, 0, 0.45)
       : 0;
-  const sessionCensoring = computeSessionCensoring(candle.timestamp, candle.isRegularHours);
+  const sessionCensoring = computeSessionCensoring(
+    candle.timestamp,
+    candle.isRegularHours,
+    12,
+    typeof candle.barEpochMs === 'number' && Number.isFinite(candle.barEpochMs)
+      ? new Date(candle.barEpochMs).getUTCFullYear()
+      : undefined
+  );
   const calmChopDiscount = atrNorm < 0.9 && erBlend >= 0.2 ? 0.42 : 1.0;
   // Damp calmVolBonus as EOD approaches so dying afternoon U-shape volatility is not mistaken for calm trend continuation
   const calmVolBonus =
@@ -1104,9 +1119,12 @@ export function computeSessionOrderFlowMetrics(candles: ReadonlyArray<Candle>): 
     return { sessionCvd: 0, flowTilt: 0, sessionBars: 0 };
   }
   const latest = candles[candles.length - 1];
-  const dayKey = latest.timestamp.slice(0, 5);
+  const dayKey = latest.timestamp.trim().split(/[\sT]+/)[0] ?? '';
   let startIdx = candles.length - 1;
-  while (startIdx > 0 && candles[startIdx - 1].timestamp.slice(0, 5) === dayKey) {
+  while (
+    startIdx > 0 &&
+    (candles[startIdx - 1].timestamp.trim().split(/[\sT]+/)[0] ?? '') === dayKey
+  ) {
     startIdx--;
   }
   let cumVol = 0;
