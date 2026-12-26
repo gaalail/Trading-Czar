@@ -4,10 +4,12 @@ import type {
   RawCandle,
   SpectralClusterInfo,
   SpectralControlSummary,
+  SpectralLedoitWolfShadow,
   SpectralPortfolioContribution,
   SpectralSymbolMetrics,
   SymbolId,
 } from '../types';
+import { computeCfCrossSectionalDecomposition } from './cfDecomposition';
 
 export interface SpectralControlOptions {
   lookbackBars?: number;
@@ -432,6 +434,56 @@ function buildCorrelationAndCovariance(
   return { signedCorr, posCorr, signedCov, posCov, stds, lag1Autocorrs };
 }
 
+/**
+ * Computes the analytical Ledoit-Wolf (2004) optimal linear shrinkage intensity
+ * toward the identity correlation matrix I_N on standardized residual returns.
+ * Observational only: used for the Priority Shadow comparison in spectral.ts.
+ */
+function computeLedoitWolfIdentityDelta(
+  returnsBySymbol: ReadonlyArray<ReadonlyArray<number>>,
+  rawCorr: ReadonlyArray<ReadonlyArray<number>>,
+  stds: ReadonlyArray<number>,
+  T: number
+): { delta: number; avgOffDiagCorr: number } {
+  const n = returnsBySymbol.length;
+  if (n < 2 || T < 3) return { delta: 0, avgOffDiagCorr: 0 };
+
+  const means = new Array<number>(n).fill(0);
+  const z: number[][] = Array.from({ length: n }, () => new Array<number>(T).fill(0));
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let t = 0; t < T; t++) sum += returnsBySymbol[i][t];
+    means[i] = sum / T;
+    const invStd = stds[i] > 1e-8 ? 1 / stds[i] : 0;
+    for (let t = 0; t < T; t++) {
+      z[i][t] = (returnsBySymbol[i][t] - means[i]) * invStd;
+    }
+  }
+
+  let piSum = 0;
+  let gammaSum = 0;
+  let corrSum = 0;
+  let pairCount = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const rij = rawCorr[i][j];
+      corrSum += rij;
+      pairCount += 1;
+      let v = 0;
+      for (let t = 0; t < T; t++) {
+        const diff = z[i][t] * z[j][t] - rij;
+        v += diff * diff;
+      }
+      piSum += 2 * (v / T);
+      gammaSum += 2 * rij * rij;
+    }
+  }
+
+  const delta = gammaSum > 1e-12 ? clamp(piSum / T / gammaSum, 0, 1) : 1;
+  const avgOffDiagCorr = pairCount > 0 ? corrSum / pairCount : 0;
+  return { delta, avgOffDiagCorr };
+}
+
 function runDeterministicSpectralClustering(
   W: ReadonlyArray<ReadonlyArray<number>>,
   degrees: ReadonlyArray<number>,
@@ -847,6 +899,96 @@ export function computeSpectralControlSummary(
     ).toFixed(3)
   );
 
+  // Priority Shadow (observational only): exact analytical Ledoit-Wolf identity-target shrinkage.
+  // Because R_LW = (1 - δ) R + δ I shares the exact eigenvectors of R, eigenvalues transform
+  // exactly as λ_i' = (1 - δ) λ_i + δ without a second eigendecomposition.
+  const { delta: lwDelta, avgOffDiagCorr: lwAvgOffDiagCorr } = computeLedoitWolfIdentityDelta(
+    returnsBySymbol,
+    signedCorr,
+    stds,
+    T
+  );
+  const rawMaxEv = eigenvalues[0] ?? 1;
+  const rawMinEv = eigenvalues[eigenvalues.length - 1] ?? 0;
+  const rawConditionNumber = rawMaxEv / Math.max(1e-6, rawMinEv);
+
+  const lwEigenvalues = eigenvalues.map((ev) => Math.max(0, (1 - lwDelta) * ev + lwDelta));
+  const lwEigSum = Math.max(1e-9, lwEigenvalues.reduce((s, v) => s + v, 0));
+  const lwProbs = lwEigenvalues.map((ev) => ev / lwEigSum);
+  const lwMaxEv = lwEigenvalues[0] ?? 1;
+  const lwMinEv = lwEigenvalues[lwEigenvalues.length - 1] ?? 0;
+  const lwConditionNumber = lwMaxEv / Math.max(1e-6, lwMinEv);
+
+  let lwEntropy = 0;
+  for (const p of lwProbs) {
+    if (p > 1e-12) lwEntropy -= p * Math.log(p);
+  }
+  const lwEffectiveIndependentBets = clamp(Math.exp(lwEntropy), 1, N);
+  const lwDiversificationRatio = clamp(lwEffectiveIndependentBets / N, 0, 1);
+  const lwTopEigenvalueShare = lwProbs[0] ?? 1;
+  const lwSignalEigenvalueCount = lwEigenvalues.filter((ev) => ev > mpUpperEdge).length;
+
+  const lwConcentrationPenalty = clamp((0.48 - lwDiversificationRatio) * 0.78, 0, 0.3);
+  const lwTopSharePenalty = clamp((lwTopEigenvalueShare - 0.28) * 0.65, 0, 0.14);
+  const lwDivCredit =
+    lwDiversificationRatio >= 0.65 && lwTopEigenvalueShare <= 0.22
+      ? clamp((lwDiversificationRatio - 0.65) * 0.14, 0, 0.05)
+      : 0;
+  const lwDiversificationScaleShadow = Number(
+    clamp(
+      1.0 -
+        (lwConcentrationPenalty + lwTopSharePenalty) *
+          stabilityMultiplier *
+          reliabilityMultiplier +
+        lwDivCredit,
+      0.65,
+      1.05
+    ).toFixed(3)
+  );
+
+  // Diagonal variance term stays identical under identity shrinkage; off-diagonal cov scales by (1 - δ)
+  let diagVarTerm = 0;
+  for (let i = 0; i < N; i++) {
+    diagVarTerm += evalWeights[i] * evalWeights[i] * stds[i] * stds[i];
+  }
+  const lwSignedVar = Math.max(0, (1 - lwDelta) * signedVar + lwDelta * diagVarTerm);
+  const lwPosVar = Math.max(0, (1 - lwDelta) * posVar + lwDelta * diagVarTerm);
+  const lwSignedVol = Math.sqrt(lwSignedVar);
+  const lwPosVol = Math.sqrt(lwPosVar);
+  const lwPortfolioVolBps = Number((lwSignedVol * 10000).toFixed(2));
+  const lwSignedHedgeReductionPct =
+    lwPosVol > 1e-9 ? Number((((lwPosVol - lwSignedVol) / lwPosVol) * 100).toFixed(2)) : 0;
+
+  const ledoitWolfShadow: SpectralLedoitWolfShadow = {
+    priority: 'Priority Shadow',
+    observationalOnly: true,
+    shrinkageTarget: 'identity',
+    shrinkageDelta: Number(lwDelta.toFixed(4)),
+    avgOffDiagCorr: Number(lwAvgOffDiagCorr.toFixed(4)),
+    rawConditionNumber: Number(Math.min(1e6, rawConditionNumber).toFixed(1)),
+    shrunkConditionNumber: Number(Math.min(1e6, lwConditionNumber).toFixed(1)),
+    effectiveIndependentBets: Number(lwEffectiveIndependentBets.toFixed(2)),
+    diversificationRatio: Number(lwDiversificationRatio.toFixed(4)),
+    topEigenvalueShare: Number(lwTopEigenvalueShare.toFixed(4)),
+    signalEigenvalueCount: lwSignalEigenvalueCount,
+    diversificationScaleRaw: diversificationScale,
+    diversificationScaleShadow: lwDiversificationScaleShadow,
+    scaleDelta: Number((lwDiversificationScaleShadow - diversificationScale).toFixed(3)),
+    portfolioVolBps: lwPortfolioVolBps,
+    signedHedgeReductionPct: lwSignedHedgeReductionPct,
+  };
+
+  const cfDecomposition = computeCfCrossSectionalDecomposition(
+    marketBySymbol,
+    {
+      lookbackBars: options.lookbackBars,
+      minObservations: options.minObservations,
+      equityOnly: options.equityOnly,
+      eligibleSymbols: options.eligibleSymbols,
+    },
+    jacobiEigenSymmetric
+  );
+
   return {
     asOfTimestamp,
     symbolCount: N,
@@ -877,6 +1019,8 @@ export function computeSpectralControlSummary(
     clusters,
     symbolMetrics,
     contributions: contributions.slice(0, 20),
+    ledoitWolfShadow,
+    cfDecomposition,
   };
 }
 

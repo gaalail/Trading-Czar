@@ -743,6 +743,7 @@ export function summarizeCzarAttributionLog(
     'CZAR_HARD_VETO',
     'EV_GATE',
     'BOLLINGER_GATE',
+    'ORDER_FLOW_GATE',
     'OPEN_STABILIZATION',
     'COOLDOWN_GUARD',
     'RISK_GATEWAY',

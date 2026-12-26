@@ -2272,9 +2272,15 @@ describe('Layer Separation & Research Integrity', () => {
       czarElasticState: 'dip-fracture',
       czarVolZ: 0.1,
     };
+    const withFlowTurn = (bar: Candle): Candle[] => [
+      ...candles.slice(0, -3),
+      { ...candles[candles.length - 3], isRegularHours: true, timestamp: bar.timestamp, clv: -0.5, volume: 100000 },
+      { ...candles[candles.length - 2], isRegularHours: true, timestamp: bar.timestamp, clv: -0.5, volume: 100000 },
+      bar,
+    ];
     const fractureDecision = evaluateModel(
       'NVDA',
-      [...candles.slice(0, -1), fractureBar],
+      withFlowTurn(fractureBar),
       mrCfg,
       DEFAULT_WEIGHTS,
       false,
@@ -2286,7 +2292,7 @@ describe('Layer Separation & Research Integrity', () => {
     // 4. Setting useCzarFactor: false cleanly reverts to observational mode
     const obsDecision = evaluateModel(
       'NVDA',
-      [...candles.slice(0, -1), fractureBar],
+      withFlowTurn(fractureBar),
       { ...mrCfg, useCzarFactor: false },
       DEFAULT_WEIGHTS,
       false,
@@ -3130,7 +3136,12 @@ describe('Layer Separation & Research Integrity', () => {
     };
     const mrDecision = evaluateModel(
       'MSFT',
-      [...enriched.slice(0, -1), stackedMrDip],
+      [
+        ...enriched.slice(0, -3),
+        { ...enriched[enriched.length - 3], isRegularHours: true, timestamp: '12-09 11:00', clv: -0.5, volume: 100000 },
+        { ...enriched[enriched.length - 2], isRegularHours: true, timestamp: '12-09 11:15', clv: -0.5, volume: 100000 },
+        stackedMrDip,
+      ],
       {
         ...STRATEGIES['mean-reversion'],
         useCzarFactor: false,
@@ -3668,7 +3679,12 @@ describe('Layer Separation & Research Integrity', () => {
     };
     const mrRangeDec = evaluateModel(
       'MSFT',
-      [...enriched.slice(0, -1), middayRangeDip],
+      [
+        ...enriched.slice(0, -3),
+        { ...enriched[enriched.length - 3], isRegularHours: true, timestamp: '12-09 12:00', clv: -0.5, volume: 120_000 },
+        { ...enriched[enriched.length - 2], isRegularHours: true, timestamp: '12-09 12:15', clv: -0.5, volume: 120_000 },
+        middayRangeDip,
+      ],
       { ...STRATEGIES['mean-reversion'], useCzarFactor: false, useBreadthFilter: false },
       DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
       false,
@@ -3755,7 +3771,8 @@ describe('Layer Separation & Research Integrity', () => {
     const wfo = runPortfolioWalkForward(100_000, 240, 65, undefined, undefined, undefined, DEFAULT_RISK_LIMITS, [...coreSyms]);
     const mrWfo = wfo.find((s) => s.strategyId === 'mean-reversion');
     expect(mrWfo).toBeDefined();
-    expect(mrWfo!.tradeCount).toBeGreaterThanOrEqual(3);
+    // Confirmed-turn ORDER_FLOW_GATE intentionally prunes unconfirmed dips while still participating (>= 2)
+    expect(mrWfo!.tradeCount).toBeGreaterThanOrEqual(2);
   });
 
   it('Consolidated volume overlay returns barsBySymbol keyed by SPY without undefined dereference', async () => {
@@ -4764,6 +4781,40 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(spectral!.symbolMetrics.JNJ.clusterId).toBe(spectral!.symbolMetrics.PG.clusterId);
     expect(spectral!.symbolMetrics.NVDA.clusterId).not.toBe(spectral!.symbolMetrics.JNJ.clusterId);
     expect(spectral!.symbolMetrics.NVDA.minSignedCorr).toBeLessThan(-0.5);
+
+    const lw = spectral!.ledoitWolfShadow;
+    expect(lw).toBeDefined();
+    expect(lw!.priority).toBe('Priority Shadow');
+    expect(lw!.observationalOnly).toBe(true);
+    expect(lw!.shrinkageTarget).toBe('identity');
+    expect(lw!.shrinkageDelta).toBeGreaterThanOrEqual(0);
+    expect(lw!.shrinkageDelta).toBeLessThanOrEqual(1);
+    expect(lw!.shrunkConditionNumber).toBeLessThanOrEqual(lw!.rawConditionNumber + 0.1);
+    expect(lw!.diversificationScaleRaw).toBe(spectral!.diversificationScale);
+    expect(lw!.scaleDelta).toBeCloseTo(
+      lw!.diversificationScaleShadow - lw!.diversificationScaleRaw,
+      3
+    );
+
+    const cf = spectral!.cfDecomposition;
+    expect(cf).toBeDefined();
+    expect(cf!.priority).toBe('Priority Shadow');
+    expect(cf!.observationalOnly).toBe(true);
+    expect(cf!.shrinkageTarget).toBe('identity');
+    expect(cf!.alignedSymbols).toBe(4);
+    expect(cf!.eligibleSymbols).toBe(4);
+    expect(cf!.coveragePct).toBeCloseTo(100, 1);
+    expect(cf!.shrinkageDelta).toBeGreaterThanOrEqual(0);
+    expect(cf!.shrinkageDelta).toBeLessThanOrEqual(1);
+    expect(cf!.shrunkConditionNumber).toBeLessThanOrEqual(cf!.rawConditionNumber + 0.1);
+    // Exact Pythagorean decomposition: C_common + ||c_perp||^2 == ||c||^2
+    expect(cf!.commonModeStrain + cf!.orthogonalStrain).toBeCloseTo(cf!.normSq, 1);
+    expect(cf!.commonModeShare + cf!.orthogonalShare).toBeCloseTo(1, 2);
+    expect(cf!.mahalanobisLwId).toBeGreaterThanOrEqual(0);
+    expect(cf!.mahalanobisRaw).toBeGreaterThanOrEqual(0);
+    expect(cf!.researchQuadrant.id).toBe('LOW_B_HIGH_M2');
+    expect(cf!.researchQuadrant.status).toBe('Shadow hypothesis');
+    expect(cf!.researchQuadrant.boundaryMode).toBe('Frozen initial calibration median');
 
     const adjDiv = computeSpectralOrderAdjustments(
       spectral!,
@@ -7830,5 +7881,86 @@ describe('WFO/CPCV-verified Bollinger admission guards', () => {
     const npCfg = { ...mrCfg, id: 'neural-perceptron' as const };
     const npLowDec = evaluateModel('AAPL', lowPctB, npCfg, getDefaultWeightsForStrategy('neural-perceptron'), false, 0);
     expect(npLowDec.czarAttribution?.blockedStage).not.toBe('BOLLINGER_GATE');
+  });
+
+  it('enforces ORDER_FLOW_GATE on mean-reversion (vwapReclaim || session CVD tilt >= 0.05) without altering trend sleeves', () => {
+    const { rawCandles } = generateRawSeries('AAPL', 80, 419);
+    const base = enrichMarketIntelligence(rawCandles);
+    const buildFlowSeries = (opts: { clvTail: number; vwapReclaim: boolean }) =>
+      base.map((c, idx) => {
+        const isLast = idx === base.length - 1;
+        const isPrev1 = idx === base.length - 2;
+        const isPrev2 = idx === base.length - 3;
+        const clv = isLast ? opts.clvTail : isPrev1 || isPrev2 ? -0.45 : -0.4;
+        const mid = c.close;
+        return {
+          ...c,
+          isRegularHours: true,
+          timestamp: idx >= base.length - 4 ? '10-15 11:30' : '10-14 15:45',
+          bbMiddle20: mid,
+          bbUpper20: mid + 1.0,
+          bbLower20: mid - 1.0,
+          close: isLast ? mid - 0.3 : c.close,
+          open: isLast ? mid - 0.35 : c.open,
+          high: isLast ? mid + 0.1 : c.high,
+          low: isLast ? mid - 0.5 : c.low,
+          volume: 10000,
+          clv,
+          vwapReclaim: isLast ? opts.vwapReclaim : false,
+          ema9: isLast ? mid * 1.001 : c.ema9,
+          ema21: isLast ? mid * 1.002 : c.ema21,
+          vwap: isLast ? mid * 1.003 : c.vwap,
+          rvol20: isLast ? 1.4 : c.rvol20,
+          volumeZ: isLast ? 0.8 : c.volumeZ,
+          er5: isLast ? 0.55 : c.er5,
+          er20: isLast ? 0.52 : c.er20,
+          adx14: isLast ? 26 : c.adx14,
+          rsi14: isLast ? 48 : c.rsi14,
+          zScore20: isLast ? -0.9 : c.zScore20,
+          atrPct20Norm: isLast ? 0.95 : c.atrPct20Norm,
+          obsRangeImpactZ: isLast ? -0.2 : c.obsRangeImpactZ,
+          regime: isLast ? ('Consolidation' as const) : c.regime,
+        };
+      });
+
+    const mrCfg = {
+      ...STRATEGIES['mean-reversion'],
+      sleeveMode: 'live' as const,
+      confidenceThreshold: 0.25,
+      metaThreshold: 0.1,
+      useEvKellyGate: false,
+      useCzarFactor: false,
+      useLiveQuantSignals: false,
+      useBreadthFilter: false,
+      useTimeOfDayFilter: false,
+      useAdxRegimeGate: false,
+      useVwapAnchor: false,
+      useBetaResidualSpread: false,
+    };
+
+    // Selling flow with no reclaim -> blocked by ORDER_FLOW_GATE
+    const blockedMr = buildFlowSeries({ clvTail: -0.6, vwapReclaim: false });
+    const blockedDec = evaluateModel('AAPL', blockedMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(blockedDec.action).toBe('HOLD');
+    expect(blockedDec.czarAttribution?.blockedStage).toBe('ORDER_FLOW_GATE');
+
+    // Strong positive CVD turn (tilt >= +0.05) -> clears ORDER_FLOW_GATE
+    const tiltPassMr = buildFlowSeries({ clvTail: 0.9, vwapReclaim: false });
+    const tiltPassDec = evaluateModel('AAPL', tiltPassMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(tiltPassDec.czarAttribution?.blockedStage).not.toBe('ORDER_FLOW_GATE');
+
+    // Explicit VWAP reclaim bypasses negative CVD tilt -> clears ORDER_FLOW_GATE
+    const reclaimPassMr = buildFlowSeries({ clvTail: -0.6, vwapReclaim: true });
+    const reclaimPassDec = evaluateModel('AAPL', reclaimPassMr, mrCfg, getDefaultWeightsForStrategy('mean-reversion'), false, 0);
+    expect(reclaimPassDec.czarAttribution?.blockedStage).not.toBe('ORDER_FLOW_GATE');
+
+    // Trend sleeves remain untouched by ORDER_FLOW_GATE
+    const npCfg = { ...mrCfg, id: 'neural-perceptron' as const };
+    const npDec = evaluateModel('AAPL', blockedMr, npCfg, getDefaultWeightsForStrategy('neural-perceptron'), false, 0);
+    expect(npDec.czarAttribution?.blockedStage).not.toBe('ORDER_FLOW_GATE');
+
+    const ensCfg = { ...mrCfg, id: 'regime-ensemble' as const };
+    const ensDec = evaluateModel('AAPL', blockedMr, ensCfg, getDefaultWeightsForStrategy('regime-ensemble'), false, 0);
+    expect(ensDec.czarAttribution?.blockedStage).not.toBe('ORDER_FLOW_GATE');
   });
 });

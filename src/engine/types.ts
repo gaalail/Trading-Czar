@@ -90,6 +90,88 @@ export interface SpectralPortfolioContribution {
   clusterId: number;
 }
 
+export interface SpectralLedoitWolfShadow {
+  priority: 'Priority Shadow';
+  observationalOnly: true;
+  shrinkageTarget: 'identity';
+  shrinkageDelta: number;
+  avgOffDiagCorr: number;
+  rawConditionNumber: number;
+  shrunkConditionNumber: number;
+  effectiveIndependentBets: number;
+  diversificationRatio: number;
+  topEigenvalueShare: number;
+  signalEigenvalueCount: number;
+  diversificationScaleRaw: number;
+  diversificationScaleShadow: number;
+  scaleDelta: number;
+  portfolioVolBps: number;
+  signedHedgeReductionPct: number;
+}
+
+export interface CfQuadrantHorizonStats {
+  horizonBars: number;
+  horizonLabel: string;
+  sampleBars: number;
+  totalBars: number;
+  dipEventCount: number;
+  dipHedAvgBps: number | null;
+  dipRawAvgBps: number | null;
+  baseDipHedAvgBps: number | null;
+  spyAbsAvgBps: number | null;
+  baseSpyAbsAvgBps: number | null;
+  avgMfeBps: number | null;
+  avgMaeBps: number | null;
+}
+
+export interface CfCrossSectionalDecomposition {
+  priority: 'Priority Shadow';
+  observationalOnly: true;
+  shrinkageTarget: 'identity';
+  asOfTimestamp: string;
+  asOfEpochMs: number | null;
+  barIntervalLabel: string;
+  // Estimation context
+  covarianceWindowTarget: number;
+  covarianceWindowUsed: number;
+  alignedSymbols: number;
+  eligibleSymbols: number;
+  coveragePct: number;
+  shrinkageDelta: number;
+  meanCfVariance: number;
+  rawConditionNumber: number;
+  shrunkConditionNumber: number;
+  isComplete: boolean;
+  qualityWarning: string | null;
+  // Vector magnitude reference (shown for algebraic context only)
+  normSq: number;
+  // Three separate measurements (never collapsed into a single score)
+  commonModeStrain: number;       // A: (v1^T c_t)^2
+  commonModeSigned: number;       // v1^T c_t (orientation: sum(v1) >= 0)
+  commonModeShare: number;        // A / ||c_t||^2
+  topCorrModeShare: number;       // lambda_1(R_c) / N
+  orthogonalStrain: number;       // B: ||c_t - (v1^T c_t) v1||^2
+  orthogonalShare: number;        // B / ||c_t||^2
+  mahalanobisLwId: number;        // C: c_t^T ((1-delta)Sigma_c + delta I)^-1 c_t
+  mahalanobisRaw: number;         // unshrunk c_t^T Sigma_c^-1 c_t (diagnostic comparison)
+  // Pairwise Spearman independence over the causal covariance window
+  corrAB: number | null;
+  corrAC: number | null;
+  corrBC: number | null;
+  // Research quadrant hypothesis (strictly observational, frozen boundaries)
+  researchQuadrant: {
+    id: 'LOW_B_HIGH_M2';
+    label: 'Low B / High M²';
+    status: 'Shadow hypothesis';
+    boundaryMode: 'Frozen initial calibration median';
+    calibrationBars: number;
+    bThreshold: number | null;
+    m2Threshold: number | null;
+    activeOnLatestBar: boolean | null;
+    horizons: CfQuadrantHorizonStats[];
+  };
+}
+
 export interface SpectralControlSummary {
   asOfTimestamp: string;
   symbolCount: number;
@@ -120,6 +202,8 @@ export interface SpectralControlSummary {
   clusters: SpectralClusterInfo[];
   symbolMetrics: Record<SymbolId, SpectralSymbolMetrics>;
   contributions: SpectralPortfolioContribution[];
+  ledoitWolfShadow?: SpectralLedoitWolfShadow | null;
+  cfDecomposition?: CfCrossSectionalDecomposition | null;
 }
 
 export interface SymbolPermutationEntropy {
@@ -666,6 +750,7 @@ export type CzarBlockedStage =
   | 'CZAR_HARD_VETO'
   | 'EV_GATE'
   | 'BOLLINGER_GATE'
+  | 'ORDER_FLOW_GATE'
   | 'COOLDOWN_GUARD'
   | 'RISK_GATEWAY';
 
