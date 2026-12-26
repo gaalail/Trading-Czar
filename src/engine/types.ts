@@ -127,7 +127,7 @@ export interface CfQuadrantHorizonStats {
 export interface CfCrossSectionalDecomposition {
   priority: 'Priority Shadow';
   observationalOnly: true;
-  shrinkageTarget: 'identity';
+  shrinkageTarget: 'scaled-identity' | 'identity';
   asOfTimestamp: string;
   asOfEpochMs: number | null;
   barIntervalLabel: string;
@@ -152,7 +152,8 @@ export interface CfCrossSectionalDecomposition {
   topCorrModeShare: number;       // lambda_1(R_c) / N
   orthogonalStrain: number;       // B: ||c_t - (v1^T c_t) v1||^2
   orthogonalShare: number;        // B / ||c_t||^2
-  mahalanobisLwId: number;        // C: c_t^T ((1-delta)Sigma_c + delta I)^-1 c_t
+  mahalanobisLwId: number;        // C (primary, default target): M²_LW using active shrinkageTarget (μI)
+  mahalanobisLwIdentity?: number; // Historical canonical identity-target (I) comparator
   mahalanobisRaw: number;         // unshrunk c_t^T Sigma_c^-1 c_t (diagnostic comparison)
   // Pairwise Spearman independence over the causal covariance window
   corrAB: number | null;

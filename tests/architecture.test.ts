@@ -4800,7 +4800,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(cf).toBeDefined();
     expect(cf!.priority).toBe('Priority Shadow');
     expect(cf!.observationalOnly).toBe(true);
-    expect(cf!.shrinkageTarget).toBe('identity');
+    expect(cf!.shrinkageTarget).toBe('scaled-identity');
     expect(cf!.alignedSymbols).toBe(4);
     expect(cf!.eligibleSymbols).toBe(4);
     expect(cf!.coveragePct).toBeCloseTo(100, 1);
@@ -4811,6 +4811,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(cf!.commonModeStrain + cf!.orthogonalStrain).toBeCloseTo(cf!.normSq, 1);
     expect(cf!.commonModeShare + cf!.orthogonalShare).toBeCloseTo(1, 2);
     expect(cf!.mahalanobisLwId).toBeGreaterThanOrEqual(0);
+    expect(cf!.mahalanobisLwIdentity).toBeGreaterThanOrEqual(0);
     expect(cf!.mahalanobisRaw).toBeGreaterThanOrEqual(0);
     expect(cf!.researchQuadrant.id).toBe('LOW_B_HIGH_M2');
     expect(cf!.researchQuadrant.status).toBe('Shadow hypothesis');

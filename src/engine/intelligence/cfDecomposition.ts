@@ -95,18 +95,21 @@ interface CfCovFit {
   topCorrModeShare: number;
   evecsCov: number[][];
   evalsCovRaw: number[];
+  evalsCovLwMu: number[];
   evalsCovLwId: number[];
+  deltaMu: number;
   deltaId: number;
   meanVar: number;
   condRaw: number;
-  condLwId: number;
+  condLwMu: number;
 }
 
 /**
  * Fits the historical CF2 covariance matrix Sigma_c = Cov(c) and correlation matrix R_c
- * strictly causally, shrinking Sigma_c toward the literal identity matrix I_N using the
- * exact analytical Ledoit-Wolf (2004) intensity:
- *   Sigma_hat = (1 - delta) * Sigma_c + delta * I_N
+ * strictly causally, shrinking Sigma_c by default toward the scale-matched identity target
+ * mu*I_N (where mu = tr(Sigma_c)/N) using the exact analytical Ledoit-Wolf (2004) intensity:
+ *   Sigma_hat = (1 - delta) * Sigma_c + delta * mu * I_N
+ * Also tracks the historical canonical identity target I_N separately for comparison.
  */
 function fitCfCovariance(
   cf2Matrix: ReadonlyArray<ReadonlyArray<number>>,
@@ -158,14 +161,17 @@ function fitCfCovariance(
     }
   }
 
-  // Exact analytical Ledoit-Wolf (2004) intensity toward the identity matrix I_N
+  // Exact analytical Ledoit-Wolf (2004) intensity toward mu*I_N (default) and I_N (comparator)
   let bBarSq = 0;
+  let dSqMu = 0;
   let dSqId = 0;
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
       const sij = S[i][j];
-      const target = i === j ? 1 : 0;
-      dSqId += (sij - target) * (sij - target);
+      const tMu = i === j ? meanVar : 0;
+      const tId = i === j ? 1 : 0;
+      dSqMu += (sij - tMu) * (sij - tMu);
+      dSqId += (sij - tId) * (sij - tId);
       let v = 0;
       for (let k = 0; k < W; k++) {
         const diff = X[i][k] * X[j][k] - sij;
@@ -174,6 +180,7 @@ function fitCfCovariance(
       bBarSq += v / (W * W);
     }
   }
+  const deltaMu = dSqMu > 1e-12 ? clamp(Math.min(bBarSq, dSqMu) / dSqMu, 0, 1) : 1;
   const deltaId = dSqId > 1e-12 ? clamp(Math.min(bBarSq, dSqId) / dSqId, 0, 1) : 1;
 
   // Leading eigenvector v1 of the CF2 correlation matrix R_c (deterministic orientation: sum(v1) >= 0)
@@ -185,25 +192,30 @@ function fitCfCovariance(
   }
   const topCorrModeShare = Math.max(0, eigRc.eigenvalues[0] ?? 0) / Math.max(1, N);
 
-  // Eigendecomposition of Sigma_c; exact eigenvalues under identity shrinkage are (1 - delta)*lambda + delta
+  // Eigendecomposition of Sigma_c; exact eigenvalues under scaled-identity shrinkage are (1 - delta)*lambda + delta*mu
   const eigCov = eigenSolver(S);
   const evalsCovRaw = eigCov.eigenvalues.map((ev) => Math.max(1e-5, ev));
+  const evalsCovLwMu = eigCov.eigenvalues.map((ev) =>
+    Math.max(1e-5, (1 - deltaMu) * Math.max(0, ev) + deltaMu * meanVar)
+  );
   const evalsCovLwId = eigCov.eigenvalues.map((ev) =>
     Math.max(1e-5, (1 - deltaId) * Math.max(0, ev) + deltaId)
   );
   const condRaw = evalsCovRaw[0] / Math.max(1e-5, evalsCovRaw[N - 1]);
-  const condLwId = evalsCovLwId[0] / Math.max(1e-5, evalsCovLwId[N - 1]);
+  const condLwMu = evalsCovLwMu[0] / Math.max(1e-5, evalsCovLwMu[N - 1]);
 
   return {
     v1,
     topCorrModeShare,
     evecsCov: eigCov.eigenvectors,
     evalsCovRaw,
+    evalsCovLwMu,
     evalsCovLwId,
+    deltaMu,
     deltaId,
     meanVar,
     condRaw,
-    condLwId,
+    condLwMu,
   };
 }
 
@@ -216,6 +228,7 @@ function decomposeVector(
   commonStrain: number;
   orthogonalStrain: number;
   mahalanobisLwId: number;
+  mahalanobisLwIdentity: number;
   mahalanobisRaw: number;
 } {
   const N = c.length;
@@ -233,14 +246,16 @@ function decomposeVector(
   }
 
   let mahalanobisRaw = 0;
-  let mahalanobisLwId = 0;
+  let mahalanobisLwMu = 0;
+  let mahalanobisLwIdentity = 0;
   for (let k = 0; k < N; k++) {
     const vk = fit.evecsCov[k];
     let pk = 0;
     for (let i = 0; i < N; i++) pk += vk[i] * c[i];
     const p2 = pk * pk;
     mahalanobisRaw += p2 / fit.evalsCovRaw[k];
-    mahalanobisLwId += p2 / fit.evalsCovLwId[k];
+    mahalanobisLwMu += p2 / fit.evalsCovLwMu[k];
+    mahalanobisLwIdentity += p2 / fit.evalsCovLwId[k];
   }
 
   return {
@@ -248,7 +263,8 @@ function decomposeVector(
     commonSigned: proj1,
     commonStrain,
     orthogonalStrain,
-    mahalanobisLwId,
+    mahalanobisLwId: mahalanobisLwMu,
+    mahalanobisLwIdentity,
     mahalanobisRaw,
   };
 }
@@ -594,7 +610,7 @@ export function computeCfCrossSectionalDecomposition(
   return {
     priority: 'Priority Shadow',
     observationalOnly: true,
-    shrinkageTarget: 'identity',
+    shrinkageTarget: 'scaled-identity',
     asOfTimestamp: commonTs[latestIdx] ?? '--',
     asOfEpochMs: epochs[latestIdx] ?? null,
     barIntervalLabel,
@@ -603,10 +619,10 @@ export function computeCfCrossSectionalDecomposition(
     alignedSymbols: N,
     eligibleSymbols: eligibleSymbols.length,
     coveragePct,
-    shrinkageDelta: Number(currentFit.deltaId.toFixed(4)),
+    shrinkageDelta: Number(currentFit.deltaMu.toFixed(4)),
     meanCfVariance: Number(currentFit.meanVar.toFixed(3)),
     rawConditionNumber: Number(Math.min(1e6, currentFit.condRaw).toFixed(1)),
-    shrunkConditionNumber: Number(Math.min(1e6, currentFit.condLwId).toFixed(1)),
+    shrunkConditionNumber: Number(Math.min(1e6, currentFit.condLwMu).toFixed(1)),
     isComplete,
     qualityWarning: warnings.length > 0 ? warnings.join(' · ') : null,
     normSq: Number(latestDecomp.normSq.toFixed(2)),
@@ -617,6 +633,7 @@ export function computeCfCrossSectionalDecomposition(
     orthogonalStrain: Number(latestDecomp.orthogonalStrain.toFixed(2)),
     orthogonalShare: Number((latestDecomp.orthogonalStrain / safeNormSq).toFixed(4)),
     mahalanobisLwId: Number(latestDecomp.mahalanobisLwId.toFixed(2)),
+    mahalanobisLwIdentity: Number(latestDecomp.mahalanobisLwIdentity.toFixed(2)),
     mahalanobisRaw: Number(latestDecomp.mahalanobisRaw.toFixed(2)),
     corrAB: computeSpearman(histA, histB),
     corrAC: computeSpearman(histA, histC),

@@ -1005,7 +1005,7 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                         </span>
                         <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                         <span>
-                          LW δ = {cf.shrinkageDelta.toFixed(2)} (target: I)
+                          LW δ = {cf.shrinkageDelta.toFixed(2)} (target: {cf.shrinkageTarget === 'scaled-identity' ? 'μI' : 'I'})
                         </span>
                         <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                         <span>
@@ -1072,11 +1072,14 @@ export const RiskGovernanceView: React.FC<RiskGovernanceViewProps> = ({
                         <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                           M²_LW {cf.mahalanobisLwId.toFixed(1)}{' '}
                           <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-                            (raw {cf.mahalanobisRaw.toFixed(1)})
+                            (raw {cf.mahalanobisRaw.toFixed(1)}
+                            {cf.mahalanobisLwIdentity !== undefined ? ` · I ${cf.mahalanobisLwIdentity.toFixed(1)}` : ''})
                           </span>
                         </div>
                         <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          Identity-target Σ̂_c = (1−δ)Σ_c + δI
+                          {cf.shrinkageTarget === 'scaled-identity'
+                            ? 'Scale-matched Σ̂_c = (1−δ)Σ_c + δ·μI'
+                            : 'Identity-target Σ̂_c = (1−δ)Σ_c + δI'}
                         </div>
                         <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                           Ledoit–Wolf Mahalanobis distance · Market-shock association
