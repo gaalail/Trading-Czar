@@ -1,3 +1,4 @@
+import { getUsMarketCloseScheduleForTimestamp } from './data/marketCalendar';
 import { getEtMinutesFromTimestamp } from './risk';
 import type { MarketBreadthSnapshot } from './intelligence/breadth';
 import { evaluateCzarAdvisory } from './intelligence/czarHook';
@@ -432,7 +433,8 @@ export function computeSessionCensoring(
   const minsEt = getEtMinutesFromTimestamp(timestamp);
   if (minsEt === null) return 0;
   const minsCloseEt = minsEt + 15;
-  const remainingBars = Math.max(0, Math.floor((15 * 60 + 45 - minsCloseEt) / 15));
+  const { flattenMins } = getUsMarketCloseScheduleForTimestamp(timestamp);
+  const remainingBars = Math.max(0, Math.floor((flattenMins - minsCloseEt) / 15));
   if (remainingBars >= refBars) return 0;
   return Number(clampValue(1 - Math.sqrt(remainingBars / Math.max(1, refBars)), 0, 1).toFixed(4));
 }
@@ -630,9 +632,15 @@ export function computeSessionEvAndKelly(params: {
   // 15-minute bars are timestamped by bar start; add 15m so finalized bars measure time remaining from actual close
   const minsEt = getEtMinutesFromTimestamp(candle.timestamp);
   const minsCloseEt = minsEt !== null ? minsEt + 15 : null;
+  const { flattenMins } = getUsMarketCloseScheduleForTimestamp(
+    candle.timestamp,
+    typeof candle.barEpochMs === 'number' && Number.isFinite(candle.barEpochMs)
+      ? new Date(candle.barEpochMs).getUTCFullYear()
+      : undefined
+  );
   const remainingSessionBars =
     flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null
-      ? Math.max(0, Math.floor((15 * 60 + 45 - minsCloseEt) / 15))
+      ? Math.max(0, Math.floor((flattenMins - minsCloseEt) / 15))
       : effectiveMaxBars;
 
   const horizonRatio = Math.max(0.25, remainingSessionBars) / Math.max(1, effectiveMaxBars);

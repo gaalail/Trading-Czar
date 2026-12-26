@@ -1,3 +1,4 @@
+import { getUsMarketCloseScheduleForTimestamp } from '../data/marketCalendar';
 import type {
   Candle,
   CompetingRisksShadowPrediction,
@@ -129,9 +130,15 @@ export function evaluateCompetingRisksShadow(params: {
 
   const minsEt = parseEtMinutesFromTimestamp(candle.timestamp);
   const minsCloseEt = minsEt !== null ? minsEt + 15 : null;
+  const { flattenMins } = getUsMarketCloseScheduleForTimestamp(
+    candle.timestamp,
+    typeof candle.barEpochMs === 'number' && Number.isFinite(candle.barEpochMs)
+      ? new Date(candle.barEpochMs).getUTCFullYear()
+      : undefined
+  );
   const remainingMinutesToFlatten =
     flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null
-      ? Math.max(0, 15 * 60 + 45 - minsCloseEt)
+      ? Math.max(0, flattenMins - minsCloseEt)
       : Math.max(15, effectiveMaxBars * 15);
   const remainingSessionBars =
     flattenBeforeClose && candle.isRegularHours && minsCloseEt !== null

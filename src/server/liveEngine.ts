@@ -1,4 +1,7 @@
 import {
+  getUsMarketCloseScheduleForTimestamp,
+} from '../engine/data/marketCalendar';
+import {
   generateRawSeries,
   RESEARCH_EQUITY_IDS,
   RESEARCH_UNIVERSE_IDS,
@@ -168,9 +171,32 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
   let liveState: LiveDeskServerState = persistence.readLiveState();
   let liveStateVersion = 1;
   let liveSyncInFlight: Promise<LiveDeskServerState> | null = null;
+  let omsLockTail: Promise<void> = Promise.resolve();
   let schedulerTimer: ReturnType<typeof setInterval> | null = null;
   let lastStopWatchdogAtMs = 0;
   let stopWatchdogInFlight = false;
+
+  async function runWithOmsLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = omsLockTail;
+    let release!: () => void;
+    omsLockTail = new Promise<void>((res) => {
+      release = res;
+    });
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  function syncAllocatorSpectral(
+    allocator: DeskMetaAllocatorState | null | undefined,
+    spectral: SpectralControlSummary | null
+  ): DeskMetaAllocatorState | null | undefined {
+    if (!allocator || !spectral) return allocator;
+    return { ...allocator, spectralSummary: spectral };
+  }
 
   // Isolated read-only sector benchmark ETFs for passive Week 2 residual telemetry.
   const readOnlyBenchmarkBars: Record<SymbolId, RawCandle[]> = {};
@@ -757,7 +783,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     initializeOnly?: boolean;
     resetSleeves?: boolean;
   }): Promise<LiveDeskServerState> {
-    if (liveSyncInFlight) {
+    while (liveSyncInFlight) {
       if (!options?.forceStep && !options?.resetSleeves) {
         return liveSyncInFlight;
       }
@@ -861,18 +887,20 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             liveState.strategyConfigs,
             researchAnalytics.liveQuant?.symbols
           );
-          const omsStatus = await syncSleeveDeltasWithAlpaca({
-            cfg,
-            persistence,
-            sleeves,
-            adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
-            candlesBySymbol: nextCandles,
-            strategyConfigs: liveState.strategyConfigs,
-            riskLimits: liveState.riskLimits,
-            autoRouteNewFills: false,
-            syncProtectiveStops: false,
-            newlyGeneratedFills: [],
-          });
+          const omsStatus = await runWithOmsLock(() =>
+            syncSleeveDeltasWithAlpaca({
+              cfg,
+              persistence,
+              sleeves,
+              adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
+              candlesBySymbol: nextCandles,
+              strategyConfigs: liveState.strategyConfigs,
+              riskLimits: liveState.riskLimits,
+              autoRouteNewFills: false,
+              syncProtectiveStops: false,
+              newlyGeneratedFills: [],
+            })
+          );
           liveState = {
             ...liveState,
             initialized: true,
@@ -909,7 +937,16 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           if (!prevArr || prevArr.length === 0) return false;
           const prevLast = prevArr[prevArr.length - 1];
           const nextLast = nextCandles[sym]?.[nextCandles[sym].length - 1];
-          return !nextLast || prevLast.timestamp !== nextLast.timestamp;
+          if (!nextLast) return false;
+          if (
+            typeof prevLast.barEpochMs === 'number' &&
+            Number.isFinite(prevLast.barEpochMs) &&
+            typeof nextLast.barEpochMs === 'number' &&
+            Number.isFinite(nextLast.barEpochMs)
+          ) {
+            return nextLast.barEpochMs > prevLast.barEpochMs;
+          }
+          return nextLast.timestamp > prevLast.timestamp;
         });
 
         const hasChanged =
@@ -982,8 +1019,10 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
 
         const preCloseGuardActive =
           liveState.riskLimits.flattenBeforeClose && liveState.riskLimits.enforceMarketHours;
-        const inWallClockFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
-        const inWallClockEntryCutoff = etClock.isWeekday && etClock.mins >= 15 * 60 + 40;
+        const inWallClockFlattenWindow =
+          etClock.isTradingDay && etClock.mins >= etClock.flattenMins;
+        const inWallClockEntryCutoff =
+          etClock.isTradingDay && etClock.mins >= etClock.entryCutoffMins;
         const needsEodPositionFlatten = hasAnyOpenPositions(nextSleeves);
         const needsEodTelemetrySettlement =
           nextFlattenDate !== etClock.dateKey && hasAnyOpenEodTelemetry(nextSleeves);
@@ -1310,22 +1349,24 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           ? []
           : collectNewlyGeneratedFills(preStepSleevesSnapshot, nextSleeves);
 
-        const omsStatus = await syncSleeveDeltasWithAlpaca({
-          cfg,
-          persistence,
-          sleeves: nextSleeves,
-          adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
-          candlesBySymbol: nextCandles,
-          strategyConfigs: liveState.strategyConfigs,
-          riskLimits: liveState.riskLimits,
-          autoRouteNewFills: Boolean(
-            !options?.initializeOnly &&
-              liveState.autoExecuteAI &&
-              newlyGeneratedFills.length > 0
-          ),
-          syncProtectiveStops: Boolean(!options?.initializeOnly && (isNewBar || newlyGeneratedFills.length > 0)),
-          newlyGeneratedFills,
-        });
+        const omsStatus = await runWithOmsLock(() =>
+          syncSleeveDeltasWithAlpaca({
+            cfg,
+            persistence,
+            sleeves: nextSleeves,
+            adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
+            candlesBySymbol: nextCandles,
+            strategyConfigs: liveState.strategyConfigs,
+            riskLimits: liveState.riskLimits,
+            autoRouteNewFills: Boolean(
+              !options?.initializeOnly &&
+                liveState.autoExecuteAI &&
+                newlyGeneratedFills.length > 0
+            ),
+            syncProtectiveStops: Boolean(!options?.initializeOnly && (isNewBar || newlyGeneratedFills.length > 0)),
+            newlyGeneratedFills,
+          })
+        );
 
         const updatedTradeAttr = collectDeskTradesAndAttr(nextSleeves);
         const refreshedLiveQuant = researchAnalytics.liveQuant
@@ -1400,8 +1441,18 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             (liveState.liveQuant.symbols?.IBIT &&
               liveState.liveQuant.symbols.IBIT.quantScoreDelta !== 0))
       );
-      const infoTimePart = liveState.informationTheory?.asOfTimestamp?.split(' ')[1] ?? '';
-      const staleInfoTs = Boolean(infoTimePart && (infoTimePart >= '16:00' || infoTimePart < '09:30'));
+      const infoTs = liveState.informationTheory?.asOfTimestamp ?? '';
+      const infoTimePart = infoTs.split(' ')[1] ?? '';
+      const infoSched = getUsMarketCloseScheduleForTimestamp(infoTs, getCurrentEtClock().year);
+      const infoMins =
+        infoTimePart.includes(':')
+          ? Number(infoTimePart.split(':')[0]) * 60 + Number(infoTimePart.split(':')[1])
+          : null;
+      const staleInfoTs = Boolean(
+        infoMins !== null &&
+          Number.isFinite(infoMins) &&
+          (infoMins >= infoSched.closeMins || infoMins < 9 * 60 + 30)
+      );
       const missingAnalytics =
         !liveState.liveQuant ||
         staleQuant ||
@@ -1438,6 +1489,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           spectralControl: analytics.spectralControl,
           informationTheory: analytics.informationTheory,
           liveQuant: analytics.liveQuant,
+          metaAllocator: syncAllocatorSpectral(liveState.metaAllocator, analytics.spectralControl),
           decisionsByStrategy: evaluateAllDecisions(
             liveState.sleeves,
             liveState.candlesBySymbol,
@@ -1467,7 +1519,10 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       spectralControl: analytics.spectralControl,
       informationTheory: analytics.informationTheory,
       liveQuant: analytics.liveQuant,
+      metaAllocator: syncAllocatorSpectral(liveState.metaAllocator, analytics.spectralControl),
     };
+    liveStateVersion += 1;
+    persistIfReady(liveState);
     return analytics;
   }
 
@@ -1509,18 +1564,20 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         flattened[strat.id] = markToMarketAndRecord(closed, liveState.candlesBySymbol, 'NVDA');
       }
       const newlyGeneratedFills = collectNewlyGeneratedFills(prevSleeves, flattened);
-      const omsStatus = await syncSleeveDeltasWithAlpaca({
-        cfg,
-        persistence,
-        sleeves: flattened,
-        adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
-        candlesBySymbol: liveState.candlesBySymbol,
-        strategyConfigs: liveState.strategyConfigs,
-        riskLimits: liveState.riskLimits,
-        autoRouteNewFills: newlyGeneratedFills.length > 0 && liveState.autoExecuteAI,
-        syncProtectiveStops: true,
-        newlyGeneratedFills,
-      });
+      const omsStatus = await runWithOmsLock(() =>
+        syncSleeveDeltasWithAlpaca({
+          cfg,
+          persistence,
+          sleeves: flattened,
+          adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
+          candlesBySymbol: liveState.candlesBySymbol,
+          strategyConfigs: liveState.strategyConfigs,
+          riskLimits: liveState.riskLimits,
+          autoRouteNewFills: newlyGeneratedFills.length > 0 && liveState.autoExecuteAI,
+          syncProtectiveStops: true,
+          newlyGeneratedFills,
+        })
+      );
       const refreshedLiveQuant = liveState.liveQuant
         ? (() => {
             const { trades, attrRecords } = collectDeskTradesAndAttr(flattened);
@@ -1933,15 +1990,33 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     if (nextCandles) {
       delete nextCandles[symbol];
     }
+    if (!RESEARCH_UNIVERSE_IDS.includes(symbol)) {
+      delete researchCandlesCache[symbol];
+      cachedResearchAnalytics = null;
+    }
+    let nextSleeves = liveState.sleeves;
+    if (nextSleeves) {
+      const cleanedSleeves = { ...nextSleeves };
+      for (const strat of STRATEGY_LIST) {
+        const pf = cleanedSleeves[strat.id];
+        if (pf?.positions?.[symbol] && (pf.positions[symbol].quantity ?? 0) === 0) {
+          const nextPositions = { ...pf.positions };
+          delete nextPositions[symbol];
+          cleanedSleeves[strat.id] = { ...pf, positions: nextPositions };
+        }
+      }
+      nextSleeves = cleanedSleeves;
+    }
 
     liveState = {
       ...liveState,
       activeSymbols: nextActive,
       candlesBySymbol: nextCandles,
+      sleeves: nextSleeves,
       decisionsByStrategy:
-        liveState.sleeves && nextCandles
+        nextSleeves && nextCandles
           ? evaluateAllDecisions(
-              liveState.sleeves,
+              nextSleeves,
               nextCandles,
               liveState.strategyConfigs,
               liveState.liveQuant?.symbols
@@ -2048,52 +2123,56 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
   async function reconcileBrokerOms(
     syncProtectiveStops = true
   ): Promise<OmsReconciliationSnapshot> {
-    const cfg = getAlpacaPaperConfig();
-    const snapshot = await syncSleeveDeltasWithAlpaca({
-      cfg,
-      persistence,
-      sleeves: liveState.sleeves,
-      adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
-      candlesBySymbol: liveState.candlesBySymbol,
-      strategyConfigs: liveState.strategyConfigs,
-      riskLimits: liveState.riskLimits,
-      autoRouteNewFills: false,
-      syncProtectiveStops,
-      newlyGeneratedFills: [],
+    return runWithOmsLock(async () => {
+      const cfg = getAlpacaPaperConfig();
+      const snapshot = await syncSleeveDeltasWithAlpaca({
+        cfg,
+        persistence,
+        sleeves: liveState.sleeves,
+        adoptedBrokerPositions: liveState.adoptedBrokerPositions ?? [],
+        candlesBySymbol: liveState.candlesBySymbol,
+        strategyConfigs: liveState.strategyConfigs,
+        riskLimits: liveState.riskLimits,
+        autoRouteNewFills: false,
+        syncProtectiveStops,
+        newlyGeneratedFills: [],
+      });
+      liveState = {
+        ...liveState,
+        omsStatus: snapshot,
+      };
+      liveStateVersion += 1;
+      persistIfReady(liveState);
+      return snapshot;
     });
-    liveState = {
-      ...liveState,
-      omsStatus: snapshot,
-    };
-    liveStateVersion += 1;
-    persistIfReady(liveState);
-    return snapshot;
   }
 
   async function adoptOrphanPositions(options?: {
     placeGtcStops?: boolean;
     catastropheStopPct?: number;
   }) {
-    const cfg = getAlpacaPaperConfig();
-    const result = await adoptOrphanBrokerPositions({
-      cfg,
-      persistence,
-      sleeves: liveState.sleeves,
-      existingAdopted: liveState.adoptedBrokerPositions ?? [],
-      candlesBySymbol: liveState.candlesBySymbol,
-      strategyConfigs: liveState.strategyConfigs,
-      riskLimits: liveState.riskLimits,
-      placeGtcStops: options?.placeGtcStops !== false,
-      catastropheStopPct: options?.catastropheStopPct ?? 0.015,
+    return runWithOmsLock(async () => {
+      const cfg = getAlpacaPaperConfig();
+      const result = await adoptOrphanBrokerPositions({
+        cfg,
+        persistence,
+        sleeves: liveState.sleeves,
+        existingAdopted: liveState.adoptedBrokerPositions ?? [],
+        candlesBySymbol: liveState.candlesBySymbol,
+        strategyConfigs: liveState.strategyConfigs,
+        riskLimits: liveState.riskLimits,
+        placeGtcStops: options?.placeGtcStops !== false,
+        catastropheStopPct: options?.catastropheStopPct ?? 0.015,
+      });
+      liveState = {
+        ...liveState,
+        adoptedBrokerPositions: result.adoptedPositions,
+        omsStatus: result.omsStatus,
+      };
+      liveStateVersion += 1;
+      persistIfReady(liveState);
+      return result;
     });
-    liveState = {
-      ...liveState,
-      adoptedBrokerPositions: result.adoptedPositions,
-      omsStatus: result.omsStatus,
-    };
-    liveStateVersion += 1;
-    persistIfReady(liveState);
-    return result;
   }
 
   function formatLiveStateResponse(): LiveDeskServerState {
@@ -2145,7 +2224,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     const cfg = getAlpacaPaperConfig();
     if (!cfg.configured) return;
     const etClock = getCurrentEtClock();
-    const inFlattenWindow = etClock.isWeekday && etClock.mins >= 15 * 60 + 45;
+    const inFlattenWindow = etClock.isTradingDay && etClock.mins >= etClock.flattenMins;
     const needsEodFlatten =
       liveState.riskLimits.flattenBeforeClose &&
       liveState.riskLimits.enforceMarketHours &&
@@ -2163,7 +2242,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     // Paused-safe market-hours GTC stop watchdog: never opens new trades,
     // only verifies & repairs missing protective stops (e.g., MCD after open) every 5m.
     const inRegularMarketHours =
-      etClock.isWeekday && etClock.mins >= 9 * 60 + 30 && etClock.mins < 16 * 60;
+      etClock.isTradingDay && etClock.mins >= 9 * 60 + 30 && etClock.mins < etClock.closeMins;
     const adoptedCount = liveState.adoptedBrokerPositions?.length ?? 0;
     const hasTrackedPositions = adoptedCount > 0 || hasAnyOpenPositions(liveState.sleeves);
     const nowMs = Date.now();

@@ -521,6 +521,7 @@ export function App() {
   });
   const [reconcilingOms, setReconcilingOms] = useState(false);
   const liveStateVersionRef = useRef<number | null>(null);
+  const liveRequestsInFlightRef = useRef(0);
   const [macroContext, setMacroContext] = useState<MacroRegimeContext | null>(null);
   const [liveResearchState, setLiveResearchState] = useState<{
     researchEligibility: UniverseEligibilitySummary | null;
@@ -665,6 +666,12 @@ export function App() {
 
   const applyServerLiveState = useCallback((data: LiveDeskServerState) => {
     if (typeof data.stateVersion === 'number' && Number.isFinite(data.stateVersion)) {
+      if (
+        liveStateVersionRef.current !== null &&
+        data.stateVersion < liveStateVersionRef.current
+      ) {
+        return;
+      }
       liveStateVersionRef.current = data.stateVersion;
     }
     setLiveServerMeta((prev) => ({
@@ -743,6 +750,7 @@ export function App() {
       body?: unknown,
       onError?: (message: string) => void
     ): Promise<boolean> => {
+      liveRequestsInFlightRef.current += 1;
       setAlpacaSyncing(true);
       try {
         const res = await fetch(endpoint, {
@@ -766,7 +774,10 @@ export function App() {
         onError?.(msg);
         return false;
       } finally {
-        setAlpacaSyncing(false);
+        liveRequestsInFlightRef.current = Math.max(0, liveRequestsInFlightRef.current - 1);
+        if (liveRequestsInFlightRef.current === 0) {
+          setAlpacaSyncing(false);
+        }
       }
     },
     [applyServerLiveState]

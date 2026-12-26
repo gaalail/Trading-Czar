@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  getUsMarketSessionSchedule,
+  isUsRegularSessionMinute,
+} from '../src/engine/data/marketCalendar';
 import { generateRawSeries, parseHistoricalOhlcvCsv } from '../src/engine/data/marketData';
 import { enrichMarketIntelligence } from '../src/engine/intelligence/indicators';
 import { createInitialPortfolio, executeOrder } from '../src/engine/portfolio';
@@ -534,6 +538,60 @@ describe('ET Timestamp Parsing Contract & CSV Ingestion', () => {
     });
     expect(parsedNaiveUtc.rawCandles[0].timestamp).toBe('09-30 06:00');
     expect(parsedNaiveUtc.rawCandles[0].isRegularHours).toBe(false);
+  });
+
+  it('respects NYSE holidays and 13:00 ET early closes across session checks and pre-close flatten guards', () => {
+    const xmasEve = getUsMarketSessionSchedule('12-24', 2026);
+    expect(xmasEve.isTradingDay).toBe(true);
+    expect(xmasEve.isEarlyClose).toBe(true);
+    expect(xmasEve.closeMins).toBe(13 * 60);
+    expect(xmasEve.flattenMins).toBe(12 * 60 + 45);
+    expect(xmasEve.entryCutoffMins).toBe(12 * 60 + 40);
+
+    expect(getUsMarketSessionSchedule('12-25', 2026).isTradingDay).toBe(false);
+    expect(getUsMarketSessionSchedule('07-03', 2026).isTradingDay).toBe(false); // observed Jul 4
+    expect(getUsMarketSessionSchedule('11-27', 2026).isEarlyClose).toBe(true); // Black Friday
+
+    expect(isUsRegularSessionMinute('12-24', 12 * 60 + 45, 2026)).toBe(true);
+    expect(isUsRegularSessionMinute('12-24', 13 * 60, 2026)).toBe(false);
+    expect(isUsRegularSessionMinute('12-24', 13 * 60 + 45, 2026)).toBe(false);
+
+    const { rawCandles } = generateRawSeries('SPY', 4, 505);
+    const bar1230: Candle = enrichMarketIntelligence([
+      {
+        ...rawCandles[0],
+        index: 0,
+        timestamp: '12-24 12:30',
+        barEpochMs: Date.UTC(2026, 11, 24, 17, 30),
+        isRegularHours: true,
+      },
+      {
+        ...rawCandles[1],
+        index: 1,
+        timestamp: '12-24 12:45',
+        barEpochMs: Date.UTC(2026, 11, 24, 17, 45),
+        isRegularHours: true,
+      },
+    ])[0];
+    const bar1245: Candle = enrichMarketIntelligence([
+      {
+        ...rawCandles[0],
+        index: 0,
+        timestamp: '12-24 12:30',
+        barEpochMs: Date.UTC(2026, 11, 24, 17, 30),
+        isRegularHours: true,
+      },
+      {
+        ...rawCandles[1],
+        index: 1,
+        timestamp: '12-24 12:45',
+        barEpochMs: Date.UTC(2026, 11, 24, 17, 45),
+        isRegularHours: true,
+      },
+    ])[1];
+
+    expect(isPreCloseFlattenWindow(bar1230)).toBe(false);
+    expect(isPreCloseFlattenWindow(bar1245)).toBe(true);
   });
 });
 

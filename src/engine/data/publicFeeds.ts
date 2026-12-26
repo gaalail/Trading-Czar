@@ -1,3 +1,4 @@
+import { isUsRegularSessionMinute } from './marketCalendar';
 import { normalizeUsTicker } from './marketData';
 import type { MacroRegimeContext, MacroStance, RawCandle, SymbolId } from '../types';
 
@@ -26,6 +27,7 @@ const BARS_CACHE_TTL_MS = 60 * 1000;
 
 const defaultEtFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
+  year: 'numeric',
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
@@ -195,7 +197,9 @@ export function parseYahooChartBars(
       continue;
     }
 
-    const isRegularHours = mins >= 9 * 60 + 30 && mins < 16 * 60;
+    const yearNum = Number(parts.year) || d.getUTCFullYear();
+    const dateKey = `${parts.month}-${parts.day}`;
+    const isRegularHours = isUsRegularSessionMinute(dateKey, mins, yearNum);
     const cleanHigh = Math.max(h, o, c);
     const cleanLow = Math.min(l, o, c);
     const hhStr = String(hhNum).padStart(2, '0');

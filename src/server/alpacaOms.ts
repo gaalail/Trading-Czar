@@ -665,6 +665,7 @@ export async function syncSleeveDeltasWithAlpaca(params: {
 
     // 3. Maintain broker-side protective stop orders for long open broker positions
     let finalOpenOrders = snapshot.openOrders;
+    const stopErrors: string[] = [];
     if (syncProtectiveStops && !riskLimits.halted) {
       let stopsChanged = false;
       const brokerLongQtyBySym = new Map<SymbolId, number>();
@@ -733,8 +734,10 @@ export async function syncSleeveDeltasWithAlpaca(params: {
               strategyId: adopted?.originStrategyId ?? null,
             });
             stopsChanged = true;
-          } catch {
-            // Best-effort protective stop placement; surface mismatch cleanly
+          } catch (stopErr) {
+            const msg =
+              stopErr instanceof Error ? stopErr.message : `Failed to place protective stop for ${sym}.`;
+            stopErrors.push(`${sym}: ${msg}`);
           }
         }
       }
@@ -757,7 +760,10 @@ export async function syncSleeveDeltasWithAlpaca(params: {
       openBrokerOrders: finalOpenOrders,
       allRecentOrders: snapshot.allRecentOrders,
       routedOrdersCount,
-      lastSyncError: null,
+      lastSyncError:
+        stopErrors.length > 0
+          ? `Protective stop update failed: ${stopErrors.slice(0, 3).join('; ')}`
+          : null,
     });
   } catch (err) {
     return reconcileBrokerHoldings({

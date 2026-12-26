@@ -1,3 +1,4 @@
+import { getUsMarketCloseScheduleForTimestamp } from './data/marketCalendar';
 import { resolveSymbolProfile } from './data/marketData';
 import type { Candle, PortfolioState, RiskEvent, RiskLimits, SymbolId } from './types';
 
@@ -198,7 +199,13 @@ export function getEtMinutesFromTimestamp(
 export function isPreCloseFlattenWindow(candle: Candle): boolean {
   if (!candle.isRegularHours) return false;
   const mins = getEtMinutesFromTimestamp(candle.timestamp);
-  return mins !== null && mins >= 15 * 60 + 45 && mins < 16 * 60;
+  if (mins === null) return false;
+  const fallbackYear =
+    typeof candle.barEpochMs === 'number' && Number.isFinite(candle.barEpochMs)
+      ? new Date(candle.barEpochMs).getUTCFullYear()
+      : undefined;
+  const sched = getUsMarketCloseScheduleForTimestamp(candle.timestamp, fallbackYear);
+  return mins >= sched.flattenMins && mins < sched.closeMins;
 }
 
 export interface RiskCheckResult {
@@ -359,18 +366,25 @@ export function evaluateRiskGate(params: {
 
   if (limits.flattenBeforeClose) {
     const mins = getEtMinutesFromTimestamp(latestCandle.timestamp);
+    const fallbackYear =
+      typeof latestCandle.barEpochMs === 'number' && Number.isFinite(latestCandle.barEpochMs)
+        ? new Date(latestCandle.barEpochMs).getUTCFullYear()
+        : undefined;
+    const sched = getUsMarketCloseScheduleForTimestamp(latestCandle.timestamp, fallbackYear);
     const effectiveMins =
       mins !== null && typeof latestCandle.barEpochMs === 'number' ? mins + 15 : mins;
     if (
       mins !== null &&
       effectiveMins !== null &&
-      ((mins >= 15 * 60 + 40 && mins < 16 * 60) ||
-        (effectiveMins >= 15 * 60 + 40 && mins < 16 * 60))
+      ((mins >= sched.entryCutoffMins && mins < sched.closeMins) ||
+        (effectiveMins >= sched.entryCutoffMins && mins < sched.closeMins))
     ) {
+      const hh = String(Math.floor(sched.entryCutoffMins / 60)).padStart(2, '0');
+      const mm = String(sched.entryCutoffMins % 60).padStart(2, '0');
       return {
         approved: false,
         rule: 'PRE_CLOSE_ENTRY_CUTOFF',
-        detail: `Order rejected at ${latestCandle.timestamp} ET: pre-close flatten guard blocks new entries once bar close reaches 15:40 ET.`,
+        detail: `Order rejected at ${latestCandle.timestamp} ET: pre-close flatten guard blocks new entries once bar close reaches ${hh}:${mm} ET.`,
       };
     }
   }

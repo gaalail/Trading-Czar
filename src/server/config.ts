@@ -3,6 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import {
+  getUsMarketSessionSchedule,
+  isUsRegularSessionMinute,
+} from '../engine/data/marketCalendar';
+import {
   CORE_SYMBOL_IDS,
   normalizeUsTicker,
   RESEARCH_EQUITY_IDS,
@@ -64,11 +68,17 @@ export interface AlpacaPaperConfig {
 }
 
 export interface EtClockSnapshot {
+  year: number;
   dateKey: string;
   hh: number;
   mm: number;
   mins: number;
   isWeekday: boolean;
+  isTradingDay: boolean;
+  isEarlyClose: boolean;
+  closeMins: number;
+  flattenMins: number;
+  entryCutoffMins: number;
   formatted: string;
 }
 
@@ -113,6 +123,7 @@ export function getAlpacaPaperConfig(): AlpacaPaperConfig {
 
 export const etFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
+  year: 'numeric',
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
@@ -123,6 +134,7 @@ export const etFormatter = new Intl.DateTimeFormat('en-US', {
 const etClockFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
   weekday: 'short',
+  year: 'numeric',
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
@@ -134,17 +146,26 @@ export function getCurrentEtClock(): EtClockSnapshot {
   const parts = Object.fromEntries(
     etClockFormatter.formatToParts(new Date()).map((p) => [p.type, p.value])
   );
+  const year = Number(parts.year) || new Date().getUTCFullYear();
   const hh = Number(parts.hour === '24' ? '00' : parts.hour);
   const mm = Number(parts.minute);
+  const dateKey = `${parts.month}-${parts.day}`;
   const weekday = parts.weekday ?? '';
   const isWeekday = !['Sat', 'Sun'].includes(weekday);
+  const sched = getUsMarketSessionSchedule(dateKey, year);
   return {
-    dateKey: `${parts.month}-${parts.day}`,
+    year,
+    dateKey,
     hh,
     mm,
     mins: hh * 60 + mm,
     isWeekday,
-    formatted: `${parts.month}-${parts.day} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} ET`,
+    isTradingDay: sched.isTradingDay,
+    isEarlyClose: sched.isEarlyClose,
+    closeMins: sched.closeMins,
+    flattenMins: sched.flattenMins,
+    entryCutoffMins: sched.entryCutoffMins,
+    formatted: `${dateKey} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} ET`,
   };
 }
 
@@ -224,15 +245,17 @@ export function mapAlpacaRawBars(
     const parts = Object.fromEntries(
       etFormatter.formatToParts(d).map((p) => [p.type, p.value])
     );
+    const yearNum = Number(parts.year) || d.getUTCFullYear();
+    const dateKey = `${parts.month}-${parts.day}`;
     const hhNum = Number(parts.hour === '24' ? '00' : parts.hour);
     const minNum = Number(parts.minute);
     const mins = hhNum * 60 + minNum;
-    const isRegularHours = mins >= 9 * 60 + 30 && mins < 16 * 60;
+    const isRegularHours = isUsRegularSessionMinute(dateKey, mins, yearNum);
     const hhStr = String(hhNum).padStart(2, '0');
     const minStr = String(minNum).padStart(2, '0');
     return {
       index: idx,
-      timestamp: `${parts.month}-${parts.day} ${hhStr}:${minStr}`,
+      timestamp: `${dateKey} ${hhStr}:${minStr}`,
       barEpochMs: d.getTime(),
       isRegularHours,
       open: b.o,
