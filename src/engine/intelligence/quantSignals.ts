@@ -210,7 +210,68 @@ export interface QuantSignalBarPoint {
   eps1BarBps: number;
   logRelDv: number;
   trendDelta: number;
+  isRegularHours: boolean;
   quantEligible: boolean;
+}
+
+/**
+ * Selects the majority (mode) session day across candidate timestamps, breaking ties
+ * in favor of the latest calendar day. Prevents a stale benchmark (e.g., lagged SPY)
+ * from anchoring cross-sectional z-scores against an outdated session.
+ */
+function resolveMajorityLatestDay(days: ReadonlyArray<string | null | undefined>): string | null {
+  const counts = new Map<string, number>();
+  for (const d of days) {
+    if (!d) continue;
+    counts.set(d, (counts.get(d) ?? 0) + 1);
+  }
+  let bestDay: string | null = null;
+  let bestCount = -1;
+  for (const [day, count] of counts.entries()) {
+    if (count > bestCount || (count === bestCount && (bestDay === null || day > bestDay))) {
+      bestDay = day;
+      bestCount = count;
+    }
+  }
+  return bestDay;
+}
+
+/**
+ * Picks the anchor session day across a cross-section while staying resilient to both failure modes:
+ * 1) A live SPY + peer cluster (e.g. 20 live symbols on 12-24) is never outvoted by stale symbols on 12-11.
+ * 2) An isolated/lagging SPY with < minCluster peers cannot drag the cross-section onto an empty/old day.
+ */
+function resolveAnchorSessionDay(
+  days: ReadonlyArray<string | null | undefined>,
+  spyDay: string | null | undefined
+): string | null {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const d of days) {
+    if (!d) continue;
+    total += 1;
+    counts.set(d, (counts.get(d) ?? 0) + 1);
+  }
+  const minCluster = Math.min(4, total);
+  if (spyDay && (counts.get(spyDay) ?? 0) >= minCluster) {
+    return spyDay;
+  }
+  return resolveMajorityLatestDay(days);
+}
+
+/**
+ * Picks the latest regular-hours point in a symbol's series (falling back to the final bar
+ * when fewer than 1 RTH bar exists) while preserving full 1:1 barPos indexing in seriesBySymbol.
+ */
+function pickLatestRthPoint(series: ReadonlyArray<QuantSignalBarPoint> | undefined): QuantSignalBarPoint | undefined {
+  if (!series || series.length === 0) return undefined;
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (series[i].isRegularHours && series[i].quantEligible) return series[i];
+  }
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (series[i].isRegularHours) return series[i];
+  }
+  return series[series.length - 1];
 }
 
 export interface QuantPanelSeriesResult {
@@ -254,6 +315,7 @@ export function computeCausalQuantSeriesForPanel(
 
   const spySeries = factorLookup['SPY'];
   const spyRetMap = extractAlignedReturnMap(spySeries);
+  const hasSpyBenchmark = spyRetMap.size > 0;
 
   // Pre-build sector ETF return maps orthogonalized strictly causally against SPY
   const sectorOrthCache = new Map<string, Map<string, number>>();
@@ -354,9 +416,57 @@ export function computeCausalQuantSeriesForPanel(
     const peerBasketMktHistory: number[] = [];
     const peerBasketRawHistory: number[] = [];
 
+    // Determine whether this symbol has enough RTH history to strictly exclude extended hours.
+    const rthCount = series.reduce((acc, b) => acc + (b.isRegularHours !== false ? 1 : 0), 0);
+    const enforceRth = rthCount >= MIN_RESIDUAL_WINDOW_BARS + 2;
+    let lastValidPt: {
+      rleRaw: number;
+      rleCumulativeResBps: number;
+      rlePersistence: number;
+      rleInfoRatio: number;
+      rleMarketBeta: number;
+      rleSectorBeta: number;
+      laaRaw: number;
+      vtpScore: number;
+      compRatio: number;
+      isSqueezeRelease: boolean;
+      epsBar: number;
+      logRelDv: number;
+    } | null = null;
+    let prevRthBar: Candle | null = null;
+
     for (let i = 0; i < series.length; i++) {
       const bar = series[i];
-      const prev = i > 0 ? series[i - 1] : null;
+      const isRth = bar.isRegularHours !== false;
+
+      // On extended-hours bars (thin un-overlaid tape), freeze rolling state & mark ineligible
+      // while preserving exact 1:1 barPos parity with callers like walk-forward backtests.
+      if (enforceRth && !isRth) {
+        points[i] = {
+          barIndex: bar.index,
+          timestamp: bar.timestamp,
+          close: bar.close,
+          rleRaw: lastValidPt?.rleRaw ?? 0,
+          rleCumulativeResBps: lastValidPt?.rleCumulativeResBps ?? 0,
+          rlePersistence: lastValidPt?.rlePersistence ?? 0,
+          rleInfoRatio: lastValidPt?.rleInfoRatio ?? 0,
+          rleMarketBeta: lastValidPt?.rleMarketBeta ?? (sym === 'SPY' ? 1.0 : 0),
+          rleSectorBeta: lastValidPt?.rleSectorBeta ?? 0,
+          rleSectorSource: sectorSource,
+          laaRaw: lastValidPt?.laaRaw ?? 0,
+          vtpScore: lastValidPt?.vtpScore ?? 0,
+          vtpCompressionRatio: lastValidPt?.compRatio ?? 1,
+          isSqueezeRelease: false,
+          eps1BarBps: lastValidPt ? Number((lastValidPt.epsBar * 10000).toFixed(2)) : 0,
+          logRelDv: lastValidPt?.logRelDv ?? 0,
+          trendDelta: Number((bar.czarTrendDelta ?? 0).toFixed(4)),
+          isRegularHours: false,
+          quantEligible: false,
+        };
+        continue;
+      }
+
+      const prev = enforceRth ? prevRthBar : (i > 0 ? series[i - 1] : null);
       const impact = impactSeries[i];
 
       // Causal True Range & BB width history
@@ -400,7 +510,6 @@ export function computeCausalQuantSeriesForPanel(
         const compStrength = clamp((1.0 - minComp) * 2.2, 0, 1.4);
         const expandStrength = clamp((trExpansion - 1.0) * 1.15, 0, 1.8);
         const baselineRelease = compStrength * expandStrength + (isSqueezeRelease ? 0.45 : 0);
-        // Subtle expansion tension if trExpansion > 1.15 even without tight squeeze
         const rawVtp =
           dirSign * (baselineRelease > 0.05 ? baselineRelease : clamp(trExpansion - 1.15, 0, 0.9) * 0.65);
         vtpScore = Number(clamp(rawVtp, -3, 3).toFixed(4));
@@ -417,101 +526,111 @@ export function computeCausalQuantSeriesForPanel(
         causalClockDvs.push(clockDv);
       }
 
-      // Compute causal 2-factor orthogonalized residual return if consecutive same-session bar
-      let rleMarketBeta = sym === 'SPY' ? 1.0 : 1.0;
+      // Compute causal 2-factor orthogonalized residual return if consecutive same-session bar.
+      // When a SPY benchmark exists, never silently substitute rMkt = 0 on unaligned timestamps.
+      let rleMarketBeta = sym === 'SPY' ? 1.0 : 0;
       let rleSectorBeta = 0;
       let epsBar = 0;
       let hasValidStep = false;
+      let spyMatched = sym === 'SPY' || !hasSpyBenchmark;
 
       if (prev && isSameSessionConsecutive(prev, bar) && prev.close > 0 && bar.close > 0) {
-        hasValidStep = true;
         const rStock = (bar.close - prev.close) / prev.close;
         const mktEntry = spyRetMap.get(bar.timestamp);
-        const rMkt = sym === 'SPY' || !mktEntry ? 0 : mktEntry.ret;
-
-        let rSecOrth = 0;
-        if (sym !== 'SPY') {
-          if (sectorEtfMap) {
-            rSecOrth = sectorEtfMap.get(bar.timestamp) ?? 0;
-          } else if (peerList.length >= 2) {
-            let sumPeer = 0;
-            let cntPeer = 0;
-            for (const p of peerList) {
-              const pr = p.map.get(bar.timestamp);
-              if (typeof pr === 'number' && Number.isFinite(pr)) {
-                sumPeer += pr;
-                cntPeer++;
-              }
-            }
-            if (cntPeer >= 2) {
-              const rawBasketRet = sumPeer / cntPeer;
-              const startB = Math.max(0, peerBasketMktHistory.length - lookbackBetaBars);
-              const gammaBasket = shrunkOlsBetaRange(
-                peerBasketMktHistory,
-                peerBasketRawHistory,
-                startB,
-                peerBasketMktHistory.length,
-                1.0,
-                12,
-                -0.5,
-                2.5
-              );
-              rSecOrth = rawBasketRet - gammaBasket * rMkt;
-              peerBasketMktHistory.push(rMkt);
-              peerBasketRawHistory.push(rawBasketRet);
-            }
-          }
-        }
-
-        if (sym === 'SPY') {
-          rleMarketBeta = 1.0;
-          rleSectorBeta = 0;
-          epsBar = 0;
+        if (sym !== 'SPY' && hasSpyBenchmark && !mktEntry) {
+          // Unaligned against SPY: keep absorption history updated but skip residual beta update
+          // so raw un-hedged market returns cannot leak into RLE / CIS as fake idiosyncratic alpha.
+          spyMatched = false;
         } else {
-          const bStart = Math.max(0, priorMktRets.length - lookbackBetaBars);
-          const bEnd = priorMktRets.length;
-          rleMarketBeta = mktEntry
-            ? shrunkOlsBetaRange(priorMktRets, priorStockRets, bStart, bEnd, 1.0, 14, -0.5, 3.0)
-            : 0;
+          spyMatched = true;
+          hasValidStep = true;
+          const rMkt = sym === 'SPY' || !mktEntry ? 0 : mktEntry.ret;
 
-          if (sectorEtfMap || peerList.length >= 2) {
-            const nReg = bEnd - bStart;
-            if (nReg >= MIN_PRIOR_BETA_BARS) {
-              let sumS = 0;
-              let sumM = 0;
-              for (let k = bStart; k < bEnd; k++) {
-                sumS += priorSecOrthRets[k];
-                sumM += priorStockRets[k] - rleMarketBeta * priorMktRets[k];
+          let rSecOrth = 0;
+          if (sym !== 'SPY') {
+            if (sectorEtfMap) {
+              rSecOrth = sectorEtfMap.get(bar.timestamp) ?? 0;
+            } else if (peerList.length >= 2) {
+              let sumPeer = 0;
+              let cntPeer = 0;
+              for (const p of peerList) {
+                const pr = p.map.get(bar.timestamp);
+                if (typeof pr === 'number' && Number.isFinite(pr)) {
+                  sumPeer += pr;
+                  cntPeer++;
+                }
               }
-              const ms = sumS / nReg;
-              const my = sumM / nReg;
-              let cov = 0;
-              let varS = 0;
-              for (let k = bStart; k < bEnd; k++) {
-                const ds = priorSecOrthRets[k] - ms;
-                const dy = priorStockRets[k] - rleMarketBeta * priorMktRets[k] - my;
-                cov += ds * dy;
-                varS += ds * ds;
+              if (cntPeer >= 2) {
+                const rawBasketRet = sumPeer / cntPeer;
+                const startB = Math.max(0, peerBasketMktHistory.length - lookbackBetaBars);
+                const gammaBasket = shrunkOlsBetaRange(
+                  peerBasketMktHistory,
+                  peerBasketRawHistory,
+                  startB,
+                  peerBasketMktHistory.length,
+                  1.0,
+                  12,
+                  -0.5,
+                  2.5
+                );
+                rSecOrth = rawBasketRet - gammaBasket * rMkt;
+                peerBasketMktHistory.push(rMkt);
+                peerBasketRawHistory.push(rawBasketRet);
               }
-              const rawSecBeta = varS > 1e-12 ? cov / varS : 0.35;
-              const wSec = nReg / (nReg + 16);
-              rleSectorBeta = clamp(wSec * rawSecBeta + (1 - wSec) * 0.35, -1.0, 2.5);
-            } else {
-              rleSectorBeta = 0.35;
             }
-          } else {
-            rleSectorBeta = 0;
           }
 
-          epsBar = rStock - rleMarketBeta * rMkt - rleSectorBeta * rSecOrth;
+          if (sym === 'SPY') {
+            rleMarketBeta = 1.0;
+            rleSectorBeta = 0;
+            epsBar = 0;
+          } else {
+            const bStart = Math.max(0, priorMktRets.length - lookbackBetaBars);
+            const bEnd = priorMktRets.length;
+            rleMarketBeta = mktEntry
+              ? shrunkOlsBetaRange(priorMktRets, priorStockRets, bStart, bEnd, 1.0, 14, -0.5, 3.0)
+              : 0;
 
-          // Push strictly AFTER evaluating bar i (strict causality)
-          priorMktRets.push(rMkt);
-          priorSecOrthRets.push(rSecOrth);
-          priorStockRets.push(rStock);
+            if (sectorEtfMap || peerList.length >= 2) {
+              const nReg = bEnd - bStart;
+              if (nReg >= MIN_PRIOR_BETA_BARS) {
+                let sumS = 0;
+                let sumM = 0;
+                for (let k = bStart; k < bEnd; k++) {
+                  sumS += priorSecOrthRets[k];
+                  sumM += priorStockRets[k] - rleMarketBeta * priorMktRets[k];
+                }
+                const ms = sumS / nReg;
+                const my = sumM / nReg;
+                let cov = 0;
+                let varS = 0;
+                for (let k = bStart; k < bEnd; k++) {
+                  const ds = priorSecOrthRets[k] - ms;
+                  const dy = priorStockRets[k] - rleMarketBeta * priorMktRets[k] - my;
+                  cov += ds * dy;
+                  varS += ds * ds;
+                }
+                const rawSecBeta = varS > 1e-12 ? cov / varS : 0.35;
+                const wSec = nReg / (nReg + 16);
+                rleSectorBeta = clamp(wSec * rawSecBeta + (1 - wSec) * 0.35, -1.0, 2.5);
+              } else {
+                rleSectorBeta = 0.35;
+              }
+            } else {
+              rleSectorBeta = 0;
+            }
+
+            epsBar = rStock - rleMarketBeta * rMkt - rleSectorBeta * rSecOrth;
+
+            // Push strictly AFTER evaluating bar i (strict causality)
+            priorMktRets.push(rMkt);
+            priorSecOrthRets.push(rSecOrth);
+            priorStockRets.push(rStock);
+          }
+
+          causalResiduals.push(epsBar);
         }
 
-        causalResiduals.push(epsBar);
         const hlSpan = bar.high - bar.low;
         const clv =
           typeof bar.clv === 'number' && Number.isFinite(bar.clv)
@@ -529,7 +648,7 @@ export function computeCausalQuantSeriesForPanel(
       let rleInfoRatio = 0;
       let quantEligible = false;
 
-      if (causalResiduals.length >= MIN_RESIDUAL_WINDOW_BARS && sym !== 'SPY') {
+      if (spyMatched && causalResiduals.length >= MIN_RESIDUAL_WINDOW_BARS && sym !== 'SPY') {
         const resWin = causalResiduals.slice(-windowBars);
         const nWin = resWin.length;
         const sumRes = resWin.reduce((s, r) => s + r, 0);
@@ -538,7 +657,6 @@ export function computeCausalQuantSeriesForPanel(
         rleCumulativeResBps = sumRes * 10000;
 
         // Prior idiosyncratic residual volatility strictly BEFORE the active window (or robust MAD fallback)
-        // Guarantees scale invariance & prevents low-ATR defensives from dominating!
         const priorEnd = Math.max(0, causalResiduals.length - nWin);
         const priorStart = Math.max(0, priorEnd - 32);
         const priorSlice =
@@ -555,8 +673,7 @@ export function computeCausalQuantSeriesForPanel(
         quantEligible = hasValidStep && causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS;
       }
 
-      // Compute LAA (Liquidity-Adjusted Absorption) over trailing valid same-session bars:
-      // Volume-weighted close-location flow rewards heavy relative dollar volume supporting closes without thin-tape spikes
+      // Compute LAA (Liquidity-Adjusted Absorption) over trailing valid same-session bars
       let laaRaw = 0;
       if (causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS) {
         const laaWin = causalValidReturns.slice(-windowBars);
@@ -579,6 +696,9 @@ export function computeCausalQuantSeriesForPanel(
         laaRaw = clamp(flowBalance + fragilityAdj, -1, 1);
       }
 
+      const ptEligible =
+        spyMatched && (quantEligible || (sym === 'SPY' && causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS));
+
       points[i] = {
         barIndex: bar.index,
         timestamp: bar.timestamp,
@@ -597,29 +717,55 @@ export function computeCausalQuantSeriesForPanel(
         eps1BarBps: Number((epsBar * 10000).toFixed(2)),
         logRelDv: Number(logRelDv.toFixed(4)),
         trendDelta: Number((bar.czarTrendDelta ?? 0).toFixed(4)),
-        quantEligible: quantEligible || causalValidReturns.length >= MIN_RESIDUAL_WINDOW_BARS,
+        isRegularHours: isRth,
+        quantEligible: ptEligible,
       };
+
+      lastValidPt = {
+        rleRaw: points[i].rleRaw,
+        rleCumulativeResBps: points[i].rleCumulativeResBps,
+        rlePersistence: points[i].rlePersistence,
+        rleInfoRatio: points[i].rleInfoRatio,
+        rleMarketBeta: points[i].rleMarketBeta,
+        rleSectorBeta: points[i].rleSectorBeta,
+        laaRaw: points[i].laaRaw,
+        vtpScore: points[i].vtpScore,
+        compRatio: points[i].vtpCompressionRatio,
+        isSqueezeRelease: points[i].isSqueezeRelease,
+        epsBar,
+        logRelDv: points[i].logRelDv,
+      };
+      if (isRth) prevRthBar = bar;
     }
 
     seriesBySymbol[sym] = points;
   }
 
-  // Cross-sectional standardization on latest bar across live universe
+  // Cross-sectional standardization anchored to the majority latest RTH equity session
+  // (never blindly trusts a lagging SPY benchmark when most equities are on a newer day).
   const peerSymbols = symbols.filter((sym) => resolveSymbolProfile(sym).assetClass === 'Equity');
   const rawNormSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
-  const spyLatestDay = spySeries && spySeries.length > 0 ? spySeries[spySeries.length - 1].timestamp.split(' ')[0] : null;
-  const alignedNormSymbols = spyLatestDay
+  const latestPtBySym = new Map<string, QuantSignalBarPoint>();
+  for (const sym of symbols) {
+    const pt = pickLatestRthPoint(seriesBySymbol[sym]);
+    if (pt) latestPtBySym.set(sym, pt);
+  }
+  const spyAnchorDay = latestPtBySym.get('SPY')?.timestamp.split(' ')[0] ?? null;
+  const majorityDay = resolveAnchorSessionDay(
+    rawNormSymbols.map((sym) => latestPtBySym.get(sym)?.timestamp.split(' ')[0] ?? null),
+    spyAnchorDay
+  );
+  const alignedNormSymbols = majorityDay
     ? rawNormSymbols.filter((sym) => {
-        const sArr = seriesBySymbol[sym];
-        const sDay = sArr && sArr.length > 0 ? sArr[sArr.length - 1].timestamp.split(' ')[0] : null;
-        return sDay === spyLatestDay;
+        const pt = latestPtBySym.get(sym);
+        return pt?.timestamp.split(' ')[0] === majorityDay;
       })
     : rawNormSymbols;
   const normSymbols = alignedNormSymbols.length >= 4 ? alignedNormSymbols : rawNormSymbols;
   const alignedSet = new Set(normSymbols);
 
   const latestPoints = normSymbols
-    .map((sym) => ({ sym, pt: seriesBySymbol[sym]?.[seriesBySymbol[sym].length - 1] }))
+    .map((sym) => ({ sym, pt: latestPtBySym.get(sym) }))
     .filter((x): x is { sym: string; pt: QuantSignalBarPoint } => Boolean(x.pt));
 
   const rleStats = robustLocationScale(latestPoints.map((x) => x.pt.rleRaw));
@@ -638,10 +784,12 @@ export function computeCausalQuantSeriesForPanel(
   const snapshotBySymbol: Record<SymbolId, QuantSignalSnapshot> = {};
   for (const sym of symbols) {
     const arr = seriesBySymbol[sym];
-    const pt = arr[arr.length - 1];
+    const pt = latestPtBySym.get(sym);
     if (!pt) continue;
     const profile = resolveSymbolProfile(sym);
-    const isPeerAligned = profile.assetClass !== 'Equity' || alignedSet.has(sym);
+    // Benchmark ETFs / non-equities never receive cross-sectional equity overlay nudges.
+    const isPeerAligned =
+      profile.assetClass === 'Equity' && alignedSet.has(sym) && pt.quantEligible;
 
     const rleZ = Number(clamp((pt.rleRaw - rleStats.med) / rleStats.scale, -3.5, 3.5).toFixed(3));
     const laaZ = Number(clamp((pt.laaRaw - laaStats.med) / laaStats.scale, -3.5, 3.5).toFixed(3));
@@ -841,10 +989,13 @@ export function extractQuantSnapshotsAtBarPos(
   );
   const peerSymbols = symbols.filter((s) => resolveSymbolProfile(s).assetClass === 'Equity');
   const rawNormSymbols = peerSymbols.length >= 4 ? peerSymbols : symbols;
-  const spyPt = seriesBySymbol['SPY']?.[barPos];
-  const spyDay = spyPt ? spyPt.timestamp.split(' ')[0] : null;
-  const alignedNorm = spyDay
-    ? rawNormSymbols.filter((s) => seriesBySymbol[s]?.[barPos]?.timestamp.split(' ')[0] === spyDay)
+  const spyBarDay = seriesBySymbol['SPY']?.[barPos]?.timestamp.split(' ')[0] ?? null;
+  const majorityDay = resolveAnchorSessionDay(
+    rawNormSymbols.map((s) => seriesBySymbol[s]?.[barPos]?.timestamp.split(' ')[0] ?? null),
+    spyBarDay
+  );
+  const alignedNorm = majorityDay
+    ? rawNormSymbols.filter((s) => seriesBySymbol[s]?.[barPos]?.timestamp.split(' ')[0] === majorityDay)
     : rawNormSymbols;
   const normSymbols = alignedNorm.length >= 4 ? alignedNorm : rawNormSymbols;
   const alignedSet = new Set(normSymbols);
@@ -867,7 +1018,8 @@ export function extractQuantSnapshotsAtBarPos(
   for (const sym of symbols) {
     const pt = seriesBySymbol[sym][barPos];
     const profile = resolveSymbolProfile(sym);
-    const isPeerAligned = profile.assetClass !== 'Equity' || alignedSet.has(sym);
+    const isPeerAligned =
+      profile.assetClass === 'Equity' && alignedSet.has(sym) && pt.quantEligible;
     const rleZ = Number(clamp((pt.rleRaw - rleStats.med) / rleStats.scale, -3.5, 3.5).toFixed(3));
     const laaZ = Number(clamp((pt.laaRaw - laaStats.med) / laaStats.scale, -3.5, 3.5).toFixed(3));
     const uEps = clamp((pt.eps1BarBps - epsStats.med) / epsStats.scale, -4, 4);
@@ -1138,6 +1290,9 @@ export function summarizeLiveQuantOutcomes(
   const samples = tradeSamples.length > 0 ? tradeSamples : attrSamples;
   const usingRealized = tradeSamples.length > 0;
 
+  const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const proxyPrefix = usingRealized ? '' : 'Attribution proxy: ';
+
   const bucketDefs: Array<{
     id: string;
     label: string;
@@ -1146,35 +1301,33 @@ export function summarizeLiveQuantOutcomes(
   }> = [
     {
       id: 'leader-aligned',
-      label: 'Confirmed Leaders (RLE Z ≥ +0.5 & LAA ≥ 0)',
-      note: usingRealized
-        ? 'Persistent idiosyncratic drift + clean upside absorption'
-        : 'Attribution proxy: strong RLE leadership without churn',
-      match: (s) => (s.rleZ ?? 0) >= 0.5 && (s.laaScore ?? 0) >= 0,
+      label: 'High RLE + Positive LAA (RLE Z ≥ +0.5 & LAA ≥ 0)',
+      note: `${proxyPrefix}extended residual strength (overlay fades > +0.85 Z; non-market-neutral LAA)`,
+      match: (s) => isNum(s.rleZ) && isNum(s.laaScore) && s.rleZ >= 0.5 && s.laaScore >= 0,
     },
     {
       id: 'squeeze-breakout',
       label: 'Volatility Release (VTP Release ≥ +0.65)',
-      note: 'Compression resolving into directional expansion',
-      match: (s) => (s.vtpScore ?? 0) >= 0.65,
+      note: `${proxyPrefix}compression resolving into directional expansion`,
+      match: (s) => isNum(s.vtpScore) && s.vtpScore >= 0.65,
     },
     {
       id: 'weak-rle-laggard',
-      label: 'Weak / Negative RLE Laggard (RLE Z ≤ −0.35)',
-      note: 'Diagnostic failure mode: lacked independent residual persistence',
-      match: (s) => (s.rleZ ?? 0) <= -0.35,
+      label: 'Weak / Negative RLE (RLE Z ≤ −0.35)',
+      note: `${proxyPrefix}negative residual stretch (potential dip-reversion zone when aligned)`,
+      match: (s) => isNum(s.rleZ) && s.rleZ <= -0.35,
     },
     {
       id: 'negative-laa-absorbed',
-      label: 'Heavy Absorption / Churn (LAA < −0.10)',
-      note: 'Diagnostic failure mode: upside volume absorbed by overhead supply',
-      match: (s) => (s.laaScore ?? 0) < -0.1,
+      label: 'Negative Absorption / Selling (LAA < −0.10)',
+      note: `${proxyPrefix}weak close-location flow (includes broad market selloffs; not beta-neutralized)`,
+      match: (s) => isNum(s.laaScore) && s.laaScore < -0.1,
     },
     {
       id: 'high-cis-chase',
       label: 'Outlier Spike Entry (|CIS| ≥ 1.60)',
-      note: 'Diagnostic check: peer-outlier spike entries (leadership vs climax)',
-      match: (s) => Math.abs(s.cisScore ?? 0) >= 1.6,
+      note: `${proxyPrefix}peer-outlier spike entries (fade-damped above 0.95)`,
+      match: (s) => isNum(s.cisScore) && Math.abs(s.cisScore) >= 1.6,
     },
   ];
 
@@ -1230,14 +1383,29 @@ export function computeCrossSectionalQuantSignals(
   const equitySnapshots = allSnapshots.filter(
     (s) => resolveSymbolProfile(s.symbol).assetClass === 'Equity'
   );
-  const rankPool = equitySnapshots.length >= 4 ? equitySnapshots : allSnapshots;
+  const spySnapDay = snapshotBySymbol['SPY']?.timestamp.split(' ')[0] ?? null;
+  const majorityEqDay = resolveAnchorSessionDay(
+    equitySnapshots.map((s) => s.timestamp.split(' ')[0] ?? null),
+    spySnapDay
+  );
+  const alignedEquitySnapshots = majorityEqDay
+    ? equitySnapshots.filter((s) => s.timestamp.split(' ')[0] === majorityEqDay)
+    : equitySnapshots;
+  const rankPool =
+    alignedEquitySnapshots.length >= 4
+      ? alignedEquitySnapshots
+      : equitySnapshots.length >= 4
+        ? equitySnapshots
+        : allSnapshots;
 
   const sortedByRle = [...rankPool].sort((a, b) => b.rleRaw - a.rleRaw);
   const topLeaders = sortedByRle.slice(0, 6);
   const weakestLaggards = [...sortedByRle].reverse().slice(0, 5);
 
   const asOfTimestamp =
-    allSnapshots[0]?.timestamp ?? new Date().toISOString().slice(11, 16);
+    resolveMajorityLatestDay(rankPool.map((s) => s.timestamp)) ??
+    allSnapshots[0]?.timestamp ??
+    new Date().toISOString().slice(11, 16);
 
   const meanRle =
     rankPool.length > 0

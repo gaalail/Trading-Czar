@@ -350,13 +350,12 @@ export function computeInformationTheoryDiagnostics(params: {
       });
     }
 
-    const lastBar = bars[bars.length - 1];
-    if (lastBar?.timestamp && (latestTs === '--' || lastBar.timestamp > latestTs)) {
-      latestTs = lastBar.timestamp;
-    }
-
     // Build same-session RTH return sequence for Permutation Entropy
     const rthBars = bars.filter((b) => b.isRegularHours);
+    const lastRthBar = rthBars[rthBars.length - 1];
+    if (lastRthBar?.timestamp && (latestTs === '--' || lastRthBar.timestamp > latestTs)) {
+      latestTs = lastRthBar.timestamp;
+    }
     const peSeq: number[] = [];
     for (let i = 1; i < rthBars.length; i++) {
       const prev = rthBars[i - 1];

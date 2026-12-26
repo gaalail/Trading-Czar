@@ -5166,6 +5166,178 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(breakoutEval.shadowScoreDelta).toBeLessThanOrEqual(0);
   });
 
+  it('guards quant signals against lagged SPY, extended-hours bars, ETF overlays, and partial bucket coercion', () => {
+    const baseSpy = generateRawSeries('SPY', 45, 901).rawCandles.map((b) => ({
+      ...b,
+      isRegularHours: true,
+    }));
+    const spyWithAfterHours = enrichMarketIntelligence([
+      ...baseSpy,
+      {
+        ...baseSpy[baseSpy.length - 1],
+        index: baseSpy.length,
+        timestamp: `${baseSpy[baseSpy.length - 1].timestamp.split(' ')[0]} 16:30`,
+        isRegularHours: false,
+        close: baseSpy[baseSpy.length - 1].close * 0.98,
+        low: baseSpy[baseSpy.length - 1].close * 0.979,
+        high: baseSpy[baseSpy.length - 1].close * 0.985,
+      },
+    ]);
+
+    const makePeer = (sym: string, seed: number, dropNextDay: boolean) => {
+      const raw = generateRawSeries(sym, 45, seed).rawCandles.map((b, i) => ({
+        ...b,
+        timestamp: baseSpy[i].timestamp,
+        barEpochMs: baseSpy[i].barEpochMs,
+        isRegularHours: true,
+      }));
+      if (dropNextDay) {
+        const last = raw[raw.length - 1];
+        const nextDay = '12-99';
+        raw.push({
+          ...last,
+          index: raw.length,
+          timestamp: `${nextDay} 15:30`,
+          barEpochMs: (last.barEpochMs ?? 0) + 86_400_000,
+          close: last.close * 0.95,
+          open: last.close,
+          high: last.close,
+          low: last.close * 0.949,
+          isRegularHours: true,
+        });
+        raw.push({
+          ...raw[raw.length - 1],
+          index: raw.length,
+          timestamp: `${nextDay} 15:45`,
+          barEpochMs: (raw[raw.length - 1].barEpochMs ?? 0) + 900_000,
+          close: raw[raw.length - 1].close * 0.95,
+          open: raw[raw.length - 1].close,
+          high: raw[raw.length - 1].close,
+          low: raw[raw.length - 1].close * 0.949,
+          isRegularHours: true,
+        });
+      }
+      return enrichMarketIntelligence(raw);
+    };
+
+    const panel: Record<string, Candle[]> = {
+      SPY: spyWithAfterHours,
+      AAPL: makePeer('AAPL', 11, true),
+      MSFT: makePeer('MSFT', 12, true),
+      GOOGL: makePeer('GOOGL', 13, true),
+      META: makePeer('META', 14, true),
+      AMZN: makePeer('AMZN', 15, true),
+    };
+
+    const seriesOut = computeCausalQuantSeriesForPanel(panel);
+    // 1:1 barPos parity preserved, while after-hours SPY bar and unaligned next-day equity bars are ineligible
+    expect(seriesOut.seriesBySymbol.SPY.length).toBe(panel.SPY.length);
+    expect(seriesOut.seriesBySymbol.SPY[seriesOut.seriesBySymbol.SPY.length - 1].quantEligible).toBe(false);
+    expect(seriesOut.seriesBySymbol.AAPL.length).toBe(panel.AAPL.length);
+    expect(seriesOut.seriesBySymbol.AAPL[seriesOut.seriesBySymbol.AAPL.length - 1].quantEligible).toBe(false);
+
+    const summary = computeCrossSectionalQuantSignals(panel, { skipHorizonValidation: true });
+    // Benchmark ETF stays strictly neutral
+    expect(summary.symbols.SPY.quantScoreDelta).toBe(0);
+    expect(summary.symbols.SPY.quantSizeScale).toBe(1);
+    // Snapshot snaps back to last SPY-matched RTH bar (never the un-hedged 12-99 drop)
+    expect(summary.symbols.AAPL.timestamp.startsWith('12-99')).toBe(false);
+    expect(summary.symbols.AAPL.rleMarketBeta).toBeGreaterThan(0);
+
+    // Null-safe outcome bucket matching + consistent Attribution proxy prefix across all 5 buckets
+    const buckets = summarizeLiveQuantOutcomes(
+      [],
+      [
+        {
+          id: 'partial-rec',
+          strategyId: 'neural-perceptron',
+          symbol: 'AAPL',
+          timestamp: '12-10 14:00',
+          candleIndex: 10,
+          status: 'RESOLVED',
+          entryReason: 'test',
+          preCzarBuyProb: 0.6,
+          postCzarBuyProb: 0.6,
+          metaThreshold: 0.5,
+          outcomeLabel: 1,
+          virtualNetPnlPct: 0.4,
+          rleZ: 1.2, // missing laaScore must NOT falsely match High RLE + Positive LAA
+        } as unknown as CzarAttributionRecord,
+      ]
+    );
+    expect(buckets.find((b) => b.id === 'leader-aligned')?.tradeCount).toBe(0);
+    for (const b of buckets) {
+      expect(b.diagnosticNote.startsWith('Attribution proxy: ')).toBe(true);
+    }
+
+    // Non-equity ETFs like IBIT must never enter equity overlays
+    expect(resolveSymbolProfile('IBIT').assetClass).toBe('Index ETF');
+    const panelWithIbit: Record<string, Candle[]> = {
+      ...panel,
+      IBIT: makePeer('IBIT', 99, false),
+    };
+    const ibitSummary = computeCrossSectionalQuantSignals(panelWithIbit, { skipHorizonValidation: true });
+    expect(ibitSummary.symbols.IBIT.quantScoreDelta).toBe(0);
+    expect(ibitSummary.symbols.IBIT.quantSizeScale).toBe(1);
+
+    // Information Theory asOfTimestamp ignores extended-hours tail bars
+    const infoOut = computeInformationTheoryDiagnostics({
+      marketBySymbol: panel,
+      maxBarsPerSymbol: 100,
+    });
+    expect(infoOut).not.toBeNull();
+    expect(infoOut!.asOfTimestamp.endsWith('16:30')).toBe(false);
+
+    // Live SPY + 4 equities on newer day (12-24) must beat 6 stale equities stuck on older day
+    const makeDayPeer = (sym: string, seed: number, targetDay: string) => {
+      const raw = generateRawSeries(sym, 45, seed).rawCandles.map((b, i) => ({
+        ...b,
+        timestamp: baseSpy[i].timestamp,
+        barEpochMs: baseSpy[i].barEpochMs,
+        isRegularHours: true,
+      }));
+      if (targetDay === '12-24') {
+        const last = raw[raw.length - 1];
+        raw.push(
+          {
+            ...last,
+            index: raw.length,
+            timestamp: '12-24 12:30',
+            barEpochMs: (last.barEpochMs ?? 0) + 86_400_000,
+            isRegularHours: true,
+          },
+          {
+            ...last,
+            index: raw.length + 1,
+            timestamp: '12-24 12:45',
+            barEpochMs: (last.barEpochMs ?? 0) + 86_400_000 + 900_000,
+            isRegularHours: true,
+          }
+        );
+      }
+      return enrichMarketIntelligence(raw);
+    };
+    const splitLivePanel: Record<string, Candle[]> = {
+      SPY: makeDayPeer('SPY', 901, '12-24'),
+      AAPL: makeDayPeer('AAPL', 11, '12-24'),
+      MSFT: makeDayPeer('MSFT', 12, '12-24'),
+      GOOGL: makeDayPeer('GOOGL', 13, '12-24'),
+      META: makeDayPeer('META', 14, '12-24'),
+      CB: makeDayPeer('CB', 21, 'old'),
+      JNJ: makeDayPeer('JNJ', 22, 'old'),
+      UNH: makeDayPeer('UNH', 23, 'old'),
+      KO: makeDayPeer('KO', 24, 'old'),
+      MCD: makeDayPeer('MCD', 25, 'old'),
+      PG: makeDayPeer('PG', 26, 'old'),
+    };
+    const splitLiveSummary = computeCrossSectionalQuantSignals(splitLivePanel, {
+      skipHorizonValidation: true,
+    });
+    expect(splitLiveSummary.asOfTimestamp).toBe('12-24 12:45');
+    expect(splitLiveSummary.symbols.SPY.quantScoreDelta).toBe(0);
+    expect(splitLiveSummary.symbols.AAPL.timestamp).toBe('12-24 12:45');
+  });
+
   it('parses WFO Shadow Diagnostic CSVs, surfaces gate inversion & feature separation, and replays counterfactual filters cleanly', () => {
     const header = [
       'Scope',

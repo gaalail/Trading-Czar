@@ -970,13 +970,24 @@ export function resolveSymbolProfile(symbol: SymbolId): SymbolProfile {
   const baseVolatility = Number((0.009 + ((hash % 9) * 0.0011)).toFixed(4));
   const annualDrift = Number((0.08 + ((hash % 12) * 0.01)).toFixed(2));
 
+  const nonEquityIndexEtfs = new Set([
+    'SPY', 'QQQ', 'IWM', 'DIA', 'IBIT', 'FBTC', 'BITO', 'ETHA',
+    'GLD', 'SLV', 'GDX', 'USO', 'UNG', 'TLT', 'IEF', 'SHY',
+    'HYG', 'LQD', 'EEM', 'EFA', 'UVXY', 'VIXY', 'SQQQ', 'TQQQ',
+    'SOXL', 'SOXS',
+  ]);
+  const inferredAssetClass: SymbolProfile['assetClass'] =
+    clean.startsWith('XL') || clean === 'SMH'
+      ? 'Sector ETF'
+      : nonEquityIndexEtfs.has(clean)
+        ? 'Index ETF'
+        : 'Equity';
+
   return {
     id: clean,
-    name: `${clean} US Equity`,
-    assetClass: clean.startsWith('XL') || ['SPY', 'QQQ', 'IWM', 'DIA', 'SMH'].includes(clean)
-      ? 'Sector ETF'
-      : 'Equity',
-    sector: 'Custom / Discovery',
+    name: inferredAssetClass === 'Equity' ? `${clean} US Equity` : `${clean} ETF`,
+    assetClass: inferredAssetClass,
+    sector: inferredAssetClass === 'Equity' ? 'Custom / Discovery' : 'ETF Benchmark',
     industry: 'US Listed',
     marketCapTier: 'Large',
     volatilityTier: baseVolatility >= 0.013 ? 'High' : baseVolatility <= 0.0085 ? 'Low' : 'Moderate',

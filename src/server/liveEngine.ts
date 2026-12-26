@@ -402,12 +402,34 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     sleeves: Record<StrategyId, PortfolioState> | null,
     forceRefresh = false
   ): Promise<ResearchAnalyticsBundle> {
-    const hasMissingResearch = RESEARCH_UNIVERSE_IDS.some(
-      (sym) => !researchCandlesCache[sym] || researchCandlesCache[sym].length < 60
+    const getLatestPanelDay = (map: Record<SymbolId, ReadonlyArray<Candle>>): string | null => {
+      let latestDay: string | null = null;
+      for (const arr of Object.values(map)) {
+        const ts = arr?.[arr.length - 1]?.timestamp;
+        const day = ts ? ts.split(' ')[0] : null;
+        if (day && (latestDay === null || day > latestDay)) {
+          latestDay = day;
+        }
+      }
+      return latestDay;
+    };
+
+    const targetLatestDay = getLatestPanelDay(activeCandles);
+    const isSymbolStale = (arr: ReadonlyArray<Candle> | undefined, minBars: number): boolean => {
+      if (!arr || arr.length < minBars) return true;
+      if (!targetLatestDay) return false;
+      const day = arr[arr.length - 1]?.timestamp?.split(' ')[0];
+      return Boolean(day && day < targetLatestDay);
+    };
+
+    const hasMissingOrStaleResearch = RESEARCH_UNIVERSE_IDS.some(
+      (sym) =>
+        isSymbolStale(researchCandlesCache[sym], 60) &&
+        isSymbolStale(activeCandles[sym], 60)
     );
     const needsFetch =
       forceRefresh ||
-      hasMissingResearch ||
+      hasMissingOrStaleResearch ||
       (barTimestamp !== null && barTimestamp !== lastResearchRefreshBarTs);
 
     if (needsFetch) {
@@ -416,12 +438,13 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
           researchCandlesCache[sym] = arr;
         }
       }
-      const missingSyms = RESEARCH_UNIVERSE_IDS.filter(
-        (sym) => !activeCandles[sym] || activeCandles[sym].length < 60
+      const fetchSyms = RESEARCH_UNIVERSE_IDS.filter((sym) =>
+        isSymbolStale(activeCandles[sym], 60)
       );
-      if (cfg.configured && missingSyms.length > 0) {
-        try {
-          const fetchedMulti = await fetchMultiSymbolBars(missingSyms, 140, cfg);
+      if (cfg.configured && fetchSyms.length > 0) {
+        const fetchAndCache = async (symsToFetch: SymbolId[]): Promise<void> => {
+          if (symsToFetch.length === 0) return;
+          const fetchedMulti = await fetchMultiSymbolBars(symsToFetch, 140, cfg);
           let consolidated = fetchedMulti;
           if (cfg.feed === 'iex' && Object.keys(fetchedMulti).length > 0) {
             const overlay = await enrichUniverseWithConsolidatedVolume(fetchedMulti).catch(() => ({
@@ -435,11 +458,33 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
               researchCandlesCache[sym] = enrichMarketIntelligence(rawBars);
             }
           }
+        };
+
+        try {
+          await fetchAndCache(fetchSyms);
+          // If the fetched batch brought in a newer live session (e.g. 12-24 ahead of 12-11),
+          // pull all remaining stale symbols (including active non-research tickers like IBIT)
+          // in one follow-up pass so cross-sectional panels never split across disjoint days.
+          const postFetchLatestDay = getLatestPanelDay(researchCandlesCache);
+          if (postFetchLatestDay && targetLatestDay && postFetchLatestDay > targetLatestDay) {
+            const allTrackedSyms = Array.from(
+              new Set([...RESEARCH_UNIVERSE_IDS, ...Object.keys(activeCandles)])
+            );
+            const remainingStale = allTrackedSyms.filter((sym) => {
+              const arr = researchCandlesCache[sym];
+              if (!arr || arr.length < 60) return true;
+              const day = arr[arr.length - 1]?.timestamp?.split(' ')[0];
+              return Boolean(day && day < postFetchLatestDay);
+            });
+            if (remainingStale.length > 0) {
+              await fetchAndCache(remainingStale);
+            }
+          }
         } catch {
           // Non-fatal
         }
       } else if (!cfg.configured) {
-        for (const sym of missingSyms) {
+        for (const sym of fetchSyms) {
           if (!researchCandlesCache[sym] || researchCandlesCache[sym].length === 0) {
             researchCandlesCache[sym] = enrichMarketIntelligence(
               generateRawSeries(sym, 160).rawCandles
@@ -469,10 +514,13 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
 
     const { trades, attrRecords } = collectDeskTradesAndAttr(sleeves);
     const { positions, totalEquity } = aggregateDeskHoldings(sleeves, panel);
-    const panelSyms = Object.keys(panel);
+    // Hash ALL panel symbols (not just the first 6) so lag in SPY or promoted equities invalidates cache.
+    const panelSyms = Object.keys(panel).sort();
     const latestTsKey = panelSyms
-      .slice(0, 6)
-      .map((s) => `${s}:${panel[s]?.[panel[s].length - 1]?.timestamp ?? ''}`)
+      .map((s) => {
+        const arr = panel[s];
+        return `${s}:${arr?.length ?? 0}:${arr?.[arr.length - 1]?.timestamp ?? ''}`;
+      })
       .join(',');
     const analyticsCacheKey = [
       panelSyms.length,
@@ -494,11 +542,19 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
     }
 
     const researchEligibility = evaluateUniverseEligibility(panel);
-    const spectralControl = computeSpectralControlSummary(panel, {
+    const computedSpectral = computeSpectralControlSummary(panel, {
       lookbackBars: 120,
       positions,
       totalEquity,
     });
+    const distinctLatestDays = new Set<string>();
+    for (const arr of Object.values(panel)) {
+      const day = arr?.[arr.length - 1]?.timestamp?.split(' ')[0];
+      if (day) distinctLatestDays.add(day);
+    }
+    const spectralControl =
+      computedSpectral ??
+      (distinctLatestDays.size > 1 ? liveState.spectralControl ?? null : null);
     const informationTheory = computeInformationTheoryDiagnostics({
       marketBySymbol: panel,
       attributionRecords: attrRecords,
@@ -516,7 +572,9 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       informationTheory,
       liveQuant,
     };
-    cachedResearchAnalytics = { key: analyticsCacheKey, result };
+    if (computedSpectral !== null || distinctLatestDays.size <= 1) {
+      cachedResearchAnalytics = { key: analyticsCacheKey, result };
+    }
     return result;
   }
 
@@ -1332,8 +1390,22 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
       await syncAndStepLiveServer({ initializeOnly: true });
     }
     if (liveState.candlesBySymbol && liveState.sleeves) {
+      const staleQuant = Boolean(
+        liveState.liveQuant &&
+          (liveState.liveQuant.liveOutcomeAttribution?.some(
+            (b) => b.id === 'leader-aligned' && b.label.startsWith('Confirmed Leaders')
+          ) ||
+            (liveState.liveQuant.symbols?.SPY &&
+              liveState.liveQuant.symbols.SPY.quantScoreDelta !== 0) ||
+            (liveState.liveQuant.symbols?.IBIT &&
+              liveState.liveQuant.symbols.IBIT.quantScoreDelta !== 0))
+      );
+      const infoTimePart = liveState.informationTheory?.asOfTimestamp?.split(' ')[1] ?? '';
+      const staleInfoTs = Boolean(infoTimePart && (infoTimePart >= '16:00' || infoTimePart < '09:30'));
       const missingAnalytics =
         !liveState.liveQuant ||
+        staleQuant ||
+        staleInfoTs ||
         !liveState.spectralControl ||
         liveState.spectralControl.ledoitWolfShadow === undefined ||
         liveState.spectralControl.cfDecomposition === undefined ||
@@ -1694,20 +1766,35 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
 
     if (liveState.candlesBySymbol && liveState.sleeves) {
       const nextCandles: Record<SymbolId, Candle[]> = { ...liveState.candlesBySymbol };
-      const missingFetch: SymbolId[] = [];
+      let latestKnownDay: string | null = null;
       for (const sym of targetSymbols) {
-        if (nextCandles[sym]?.length >= 30) continue;
+        const arr = nextCandles[sym] ?? researchCandlesCache[sym];
+        const day = arr?.[arr.length - 1]?.timestamp?.split(' ')[0];
+        if (day && (latestKnownDay === null || day > latestKnownDay)) {
+          latestKnownDay = day;
+        }
+      }
+      const missingOrStaleFetch: SymbolId[] = [];
+      for (const sym of targetSymbols) {
+        const existing = nextCandles[sym];
         const cached = researchCandlesCache[sym];
-        if (cached && cached.length >= 30) {
+        const existingDay = existing?.[existing.length - 1]?.timestamp?.split(' ')[0];
+        const cachedDay = cached?.[cached.length - 1]?.timestamp?.split(' ')[0];
+        const existingFresh =
+          existing && existing.length >= 30 && (!latestKnownDay || !existingDay || existingDay >= latestKnownDay);
+        const cachedFresh =
+          cached && cached.length >= 30 && (!latestKnownDay || !cachedDay || cachedDay >= latestKnownDay);
+        if (existingFresh) continue;
+        if (cachedFresh) {
           nextCandles[sym] = cached;
         } else {
-          missingFetch.push(sym);
+          missingOrStaleFetch.push(sym);
         }
       }
 
-      if (missingFetch.length > 0) {
+      if (missingOrStaleFetch.length > 0) {
         if (cfg.configured) {
-          const fetchedMulti = await fetchMultiSymbolBars(missingFetch, 140, cfg);
+          const fetchedMulti = await fetchMultiSymbolBars(missingOrStaleFetch, 140, cfg);
           let consolidated = fetchedMulti;
           if (cfg.feed === 'iex' && Object.keys(fetchedMulti).length > 0) {
             const overlay = await enrichUniverseWithConsolidatedVolume(fetchedMulti).catch(() => ({
@@ -1724,10 +1811,12 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
             }
           }
         } else {
-          for (const sym of missingFetch) {
-            const enriched = enrichMarketIntelligence(generateRawSeries(sym, 160).rawCandles);
-            nextCandles[sym] = enriched;
-            researchCandlesCache[sym] = enriched;
+          for (const sym of missingOrStaleFetch) {
+            if (!nextCandles[sym] || nextCandles[sym].length < 30) {
+              const enriched = enrichMarketIntelligence(generateRawSeries(sym, 160).rawCandles);
+              nextCandles[sym] = enriched;
+              researchCandlesCache[sym] = enriched;
+            }
           }
         }
       }
@@ -1764,10 +1853,15 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         }
       }
 
+      const promotedAnchor = pickLatestBarSymbol(nextCandles);
+      const promotedBarTs =
+        nextCandles[promotedAnchor]?.[nextCandles[promotedAnchor].length - 1]?.timestamp ??
+        liveState.lastNewBarTimestamp;
+
       const analytics = await refreshResearchUniverseAnalytics(
         nextCandles,
         cfg,
-        liveState.lastNewBarTimestamp,
+        promotedBarTs,
         nextSleeves,
         false
       );
@@ -1782,6 +1876,7 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         liveQuant: analytics.liveQuant,
         candlesBySymbol: nextCandles,
         sleeves: nextSleeves,
+        lastNewBarTimestamp: promotedBarTs,
         decisionsByStrategy: evaluateAllDecisions(
           nextSleeves,
           nextCandles,
