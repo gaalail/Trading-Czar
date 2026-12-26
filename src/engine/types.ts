@@ -128,6 +128,7 @@ export interface CfCrossSectionalDecomposition {
   priority: 'Priority Shadow';
   observationalOnly: true;
   shrinkageTarget: 'scaled-identity' | 'identity';
+  coordinateBasis?: 'covariance-centered';
   asOfTimestamp: string;
   asOfEpochMs: number | null;
   barIntervalLabel: string;
@@ -143,18 +144,19 @@ export interface CfCrossSectionalDecomposition {
   shrunkConditionNumber: number;
   isComplete: boolean;
   qualityWarning: string | null;
-  // Vector magnitude reference (shown for algebraic context only)
+  // Vector magnitude reference (centered c̃_t = c_t − μ_c, algebraic context only)
   normSq: number;
   // Three separate measurements (never collapsed into a single score)
-  commonModeStrain: number;       // A: (v1^T c_t)^2
-  commonModeSigned: number;       // v1^T c_t (orientation: sum(v1) >= 0)
-  commonModeShare: number;        // A / ||c_t||^2
-  topCorrModeShare: number;       // lambda_1(R_c) / N
-  orthogonalStrain: number;       // B: ||c_t - (v1^T c_t) v1||^2
-  orthogonalShare: number;        // B / ||c_t||^2
-  mahalanobisLwId: number;        // C (primary, default target): M²_LW using active shrinkageTarget (μI)
+  commonModeStrain: number;       // A: (v₁ᵀ c̃_t)² using leading eigenvector v₁ of Σ_c
+  commonModeSigned: number;       // v₁ᵀ c̃_t (orientation: sum(v₁) >= 0)
+  commonModeShare: number;        // A / ||c̃_t||²
+  topCovModeShare?: number;       // λ₁(Σ_c) / tr(Σ_c)
+  topCorrModeShare: number;       // λ₁(R_c) / N (reference comparator)
+  orthogonalStrain: number;       // B: ||c̃_t - (v₁ᵀ c̃_t) v₁||²
+  orthogonalShare: number;        // B / ||c̃_t||²
+  mahalanobisLwId: number;        // C (primary, default target): c̃_tᵀ Σ̂_c⁻¹ c̃_t using active shrinkageTarget (μI)
   mahalanobisLwIdentity?: number; // Historical canonical identity-target (I) comparator
-  mahalanobisRaw: number;         // unshrunk c_t^T Sigma_c^-1 c_t (diagnostic comparison)
+  mahalanobisRaw: number;         // unshrunk c̃_tᵀ Σ_c⁻¹ c̃_t (diagnostic comparison)
   // Pairwise Spearman independence over the causal covariance window
   corrAB: number | null;
   corrAC: number | null;

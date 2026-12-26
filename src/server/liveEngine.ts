@@ -1337,6 +1337,8 @@ export function createLiveDeskEngine(persistence: SqlitePersistence): LiveDeskEn
         !liveState.spectralControl ||
         liveState.spectralControl.ledoitWolfShadow === undefined ||
         liveState.spectralControl.cfDecomposition === undefined ||
+        (liveState.spectralControl.cfDecomposition !== null &&
+          liveState.spectralControl.cfDecomposition.coordinateBasis !== 'covariance-centered') ||
         !liveState.informationTheory ||
         !liveState.researchEligibility;
       const missingDecisionQuant =

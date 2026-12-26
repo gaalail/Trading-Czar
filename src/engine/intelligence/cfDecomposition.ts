@@ -91,7 +91,9 @@ function inferBarIntervalLabel(epochs: ReadonlyArray<number | undefined>, timest
 }
 
 interface CfCovFit {
-  v1: number[];
+  mu: number[];
+  v1Cov: number[];
+  topCovModeShare: number;
   topCorrModeShare: number;
   evecsCov: number[][];
   evalsCovRaw: number[];
@@ -121,21 +123,28 @@ function fitCfCovariance(
 ): CfCovFit {
   const N = cf2Matrix.length;
   const W = windowIndices.length;
-  const X: number[][] = Array.from({ length: N }, (_, i) =>
-    windowIndices.map((t) => {
-      const v = cf2Matrix[i][t];
-      return Number.isFinite(v) ? v : 0;
-    })
-  );
 
+  // Compute finite-only per-symbol mean mu_c and center finite entries; missing entries
+  // map to c̃ = 0 (mean-imputed) so they do not inject -mu_c bias and S = XX^T/(W-1) stays PSD.
+  const mu = new Array<number>(N).fill(0);
+  const X: number[][] = Array.from({ length: N }, () => new Array<number>(W).fill(0));
   const vars = new Array<number>(N).fill(0);
   for (let i = 0; i < N; i++) {
     let sum = 0;
-    for (let k = 0; k < W; k++) sum += X[i][k];
-    const mean = sum / W;
+    let count = 0;
+    for (let k = 0; k < W; k++) {
+      const v = cf2Matrix[i][windowIndices[k]];
+      if (Number.isFinite(v)) {
+        sum += v;
+        count += 1;
+      }
+    }
+    const mean = count > 0 ? sum / count : 0;
+    mu[i] = mean;
     let ss = 0;
     for (let k = 0; k < W; k++) {
-      const d = X[i][k] - mean;
+      const v = cf2Matrix[i][windowIndices[k]];
+      const d = Number.isFinite(v) ? v - mean : 0;
       X[i][k] = d;
       ss += d * d;
     }
@@ -183,17 +192,23 @@ function fitCfCovariance(
   const deltaMu = dSqMu > 1e-12 ? clamp(Math.min(bBarSq, dSqMu) / dSqMu, 0, 1) : 1;
   const deltaId = dSqId > 1e-12 ? clamp(Math.min(bBarSq, dSqId) / dSqId, 0, 1) : 1;
 
-  // Leading eigenvector v1 of the CF2 correlation matrix R_c (deterministic orientation: sum(v1) >= 0)
+  // Reference leading correlation mode share λ₁(R_c) / N (informational comparator only)
   const eigRc = eigenSolver(Rc);
-  const v1 = (eigRc.eigenvectors[0] ?? new Array<number>(N).fill(1 / Math.sqrt(N))).slice();
-  const sumV1 = v1.reduce((s, x) => s + x, 0);
-  if (sumV1 < 0) {
-    for (let i = 0; i < N; i++) v1[i] = -v1[i];
-  }
   const topCorrModeShare = Math.max(0, eigRc.eigenvalues[0] ?? 0) / Math.max(1, N);
 
-  // Eigendecomposition of Sigma_c; exact eigenvalues under scaled-identity shrinkage are (1 - delta)*lambda + delta*mu
+  // Eigendecomposition of centered Sigma_c — used consistently for A, B, and M²_LW (Cov(c̃) + μI).
+  // Exact eigenvalues under scaled-identity shrinkage are (1 - delta)*lambda + delta*mu.
   const eigCov = eigenSolver(S);
+  const v1Cov = (eigCov.eigenvectors[0] ?? new Array<number>(N).fill(1 / Math.sqrt(N))).slice();
+  const sumV1 = v1Cov.reduce((s, x) => s + x, 0);
+  if (sumV1 < 0) {
+    for (let i = 0; i < N; i++) v1Cov[i] = -v1Cov[i];
+  }
+  const traceCovPos = Math.max(
+    1e-9,
+    eigCov.eigenvalues.reduce((s, ev) => s + Math.max(0, ev), 0)
+  );
+  const topCovModeShare = Math.max(0, eigCov.eigenvalues[0] ?? 0) / traceCovPos;
   const evalsCovRaw = eigCov.eigenvalues.map((ev) => Math.max(1e-5, ev));
   const evalsCovLwMu = eigCov.eigenvalues.map((ev) =>
     Math.max(1e-5, (1 - deltaMu) * Math.max(0, ev) + deltaMu * meanVar)
@@ -205,7 +220,9 @@ function fitCfCovariance(
   const condLwMu = evalsCovLwMu[0] / Math.max(1e-5, evalsCovLwMu[N - 1]);
 
   return {
-    v1,
+    mu,
+    v1Cov,
+    topCovModeShare,
     topCorrModeShare,
     evecsCov: eigCov.eigenvectors,
     evalsCovRaw,
@@ -232,16 +249,22 @@ function decomposeVector(
   mahalanobisRaw: number;
 } {
   const N = c.length;
+  // Project centered observation c̃_t = c_t − μ_c consistently onto Σ_c eigenbasis.
+  // Missing (non-finite) entries impute to μ_c,i so c̃_i = 0.
+  const cTilde = new Array<number>(N);
   let proj1 = 0;
   let normSq = 0;
   for (let i = 0; i < N; i++) {
-    proj1 += fit.v1[i] * c[i];
-    normSq += c[i] * c[i];
+    const val = c[i];
+    const centered = Number.isFinite(val) ? val - fit.mu[i] : 0;
+    cTilde[i] = centered;
+    proj1 += fit.v1Cov[i] * centered;
+    normSq += centered * centered;
   }
   const commonStrain = proj1 * proj1;
   let orthogonalStrain = 0;
   for (let i = 0; i < N; i++) {
-    const perp = c[i] - proj1 * fit.v1[i];
+    const perp = cTilde[i] - proj1 * fit.v1Cov[i];
     orthogonalStrain += perp * perp;
   }
 
@@ -251,7 +274,7 @@ function decomposeVector(
   for (let k = 0; k < N; k++) {
     const vk = fit.evecsCov[k];
     let pk = 0;
-    for (let i = 0; i < N; i++) pk += vk[i] * c[i];
+    for (let i = 0; i < N; i++) pk += vk[i] * cTilde[i];
     const p2 = pk * pk;
     mahalanobisRaw += p2 / fit.evalsCovRaw[k];
     mahalanobisLwMu += p2 / fit.evalsCovLwMu[k];
@@ -304,12 +327,13 @@ function toEnrichedMap(rawBars: ReadonlyArray<RawCandle>): Map<string, Candle> {
  * Computes strictly observational CF2 Cross-Sectional Decomposition telemetry
  * (Priority Shadow). Never alters live sizing, clusters, or admission gates.
  *
- * Separates three distinct measurements on the cross-sectional CF2 vector c_t:
- *  - A: Common-mode strain (v1^T c_t)^2 using leading eigenvector v1 of R_c
- *  - B: Orthogonal strain ||c_t - (v1^T c_t) v1||^2
- *  - C: Covariance-adjusted unusualness M_t^2 = c_t^T ((1-delta)Sigma_c + delta I)^-1 c_t
+ * Uses a single self-consistent centered covariance coordinate system:
+ *   c̃_t = c_t − μ_c,  Σ_c = Cov(c̃),  Σ̂_c = (1 − δ)Σ_c + δ·μI  (μ = tr(Σ_c)/N)
+ *  - A: Common-mode strain (v₁ᵀ c̃_t)² using leading eigenvector v₁ of Σ_c
+ *  - B: Orthogonal strain ‖c̃_t − (v₁ᵀ c̃_t) v₁‖²
+ *  - C: Covariance-adjusted unusualness M_t² = c̃_tᵀ Σ̂_c⁻¹ c̃_t
  *
- * Research quadrant (Low B / High M^2) uses frozen medians from the initial
+ * Research quadrant (Low B / High M²) uses frozen medians from the initial
  * calibration window and never re-optimizes thresholds against forward outcomes.
  */
 export function computeCfCrossSectionalDecomposition(
@@ -432,7 +456,7 @@ export function computeCfCrossSectionalDecomposition(
   if (latestWinIndices.length < Math.min(minObs, 12)) return null;
 
   const currentFit = fitCfCovariance(cf2Matrix, latestWinIndices, eigenSolver);
-  const latestC = new Array<number>(N).fill(0);
+  const latestC = new Array<number>(N).fill(NaN);
   let latestActive = 0;
   for (let s = 0; s < N; s++) {
     const v = cf2Matrix[s][latestIdx];
@@ -450,7 +474,7 @@ export function computeCfCrossSectionalDecomposition(
   const histB: number[] = [];
   const histC: number[] = [];
   for (const t of latestWinIndices) {
-    const ct = new Array<number>(N).fill(0);
+    const ct = new Array<number>(N).fill(NaN);
     for (let s = 0; s < N; s++) {
       const v = cf2Matrix[s][t];
       if (Number.isFinite(v)) ct[s] = v;
@@ -479,7 +503,7 @@ export function computeCfCrossSectionalDecomposition(
     const calB: number[] = [];
     const calM2: number[] = [];
     for (const t of calIndices) {
-      const ct = new Array<number>(N).fill(0);
+      const ct = new Array<number>(N).fill(NaN);
       for (let s = 0; s < N; s++) {
         const v = cf2Matrix[s][t];
         if (Number.isFinite(v)) ct[s] = v;
@@ -515,7 +539,7 @@ export function computeCfCrossSectionalDecomposition(
 
         for (let t = calEnd; t < T - h; t++) {
           if (sessions[t + h] !== sessions[t]) continue;
-          const ct = new Array<number>(N).fill(0);
+          const ct = new Array<number>(N).fill(NaN);
           let okCount = 0;
           for (let s = 0; s < N; s++) {
             const v = cf2Matrix[s][t];
@@ -611,6 +635,7 @@ export function computeCfCrossSectionalDecomposition(
     priority: 'Priority Shadow',
     observationalOnly: true,
     shrinkageTarget: 'scaled-identity',
+    coordinateBasis: 'covariance-centered',
     asOfTimestamp: commonTs[latestIdx] ?? '--',
     asOfEpochMs: epochs[latestIdx] ?? null,
     barIntervalLabel,
@@ -629,6 +654,7 @@ export function computeCfCrossSectionalDecomposition(
     commonModeStrain: Number(latestDecomp.commonStrain.toFixed(2)),
     commonModeSigned: Number(latestDecomp.commonSigned.toFixed(2)),
     commonModeShare: Number((latestDecomp.commonStrain / safeNormSq).toFixed(4)),
+    topCovModeShare: Number(currentFit.topCovModeShare.toFixed(4)),
     topCorrModeShare: Number(currentFit.topCorrModeShare.toFixed(4)),
     orthogonalStrain: Number(latestDecomp.orthogonalStrain.toFixed(2)),
     orthogonalShare: Number((latestDecomp.orthogonalStrain / safeNormSq).toFixed(4)),

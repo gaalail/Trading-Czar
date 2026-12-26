@@ -4801,13 +4801,16 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(cf!.priority).toBe('Priority Shadow');
     expect(cf!.observationalOnly).toBe(true);
     expect(cf!.shrinkageTarget).toBe('scaled-identity');
+    expect(cf!.coordinateBasis).toBe('covariance-centered');
+    expect(cf!.topCovModeShare).toBeGreaterThan(0);
+    expect(cf!.topCovModeShare!).toBeLessThanOrEqual(1.0001);
     expect(cf!.alignedSymbols).toBe(4);
     expect(cf!.eligibleSymbols).toBe(4);
     expect(cf!.coveragePct).toBeCloseTo(100, 1);
     expect(cf!.shrinkageDelta).toBeGreaterThanOrEqual(0);
     expect(cf!.shrinkageDelta).toBeLessThanOrEqual(1);
     expect(cf!.shrunkConditionNumber).toBeLessThanOrEqual(cf!.rawConditionNumber + 0.1);
-    // Exact Pythagorean decomposition: C_common + ||c_perp||^2 == ||c||^2
+    // Exact Pythagorean decomposition: C_common + ||c̃_perp||^2 == ||c̃||^2
     expect(cf!.commonModeStrain + cf!.orthogonalStrain).toBeCloseTo(cf!.normSq, 1);
     expect(cf!.commonModeShare + cf!.orthogonalShare).toBeCloseTo(1, 2);
     expect(cf!.mahalanobisLwId).toBeGreaterThanOrEqual(0);
@@ -4816,6 +4819,27 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(cf!.researchQuadrant.id).toBe('LOW_B_HIGH_M2');
     expect(cf!.researchQuadrant.status).toBe('Shadow hypothesis');
     expect(cf!.researchQuadrant.boundaryMode).toBe('Frozen initial calibration median');
+
+    // Coordinate-system invariance: shifting every symbol's CF2 series by a constant offset
+    // must leave centered A, B, ||c̃||², and M²_LW strictly unchanged.
+    const shiftedMarket: typeof market = {};
+    for (const [sym, bars] of Object.entries(market)) {
+      const offset = sym === 'NVDA' ? 3.5 : -2.25;
+      shiftedMarket[sym] = enrichMarketIntelligence(bars.slice()).map((b) => ({
+        ...b,
+        czarFactor: typeof b.czarFactor === 'number' && Number.isFinite(b.czarFactor)
+          ? b.czarFactor + offset
+          : b.czarFactor,
+      }));
+    }
+    const spectralShifted = computeSpectralControlSummary(shiftedMarket, {
+      lookbackBars: 100,
+    });
+    expect(spectralShifted?.cfDecomposition?.coordinateBasis).toBe('covariance-centered');
+    expect(spectralShifted!.cfDecomposition!.commonModeStrain).toBeCloseTo(cf!.commonModeStrain, 2);
+    expect(spectralShifted!.cfDecomposition!.orthogonalStrain).toBeCloseTo(cf!.orthogonalStrain, 2);
+    expect(spectralShifted!.cfDecomposition!.normSq).toBeCloseTo(cf!.normSq, 2);
+    expect(spectralShifted!.cfDecomposition!.mahalanobisLwId).toBeCloseTo(cf!.mahalanobisLwId, 2);
 
     const adjDiv = computeSpectralOrderAdjustments(
       spectral!,

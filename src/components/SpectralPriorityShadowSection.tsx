@@ -146,6 +146,10 @@ export const SpectralPriorityShadowSection: React.FC<{
                 <span>
                   Mean Var(CF₂) {cf.meanCfVariance.toFixed(2)}
                 </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span>
+                  Basis: Cov(c̃) + {cf.shrinkageTarget === 'scaled-identity' ? 'μI' : 'I'}
+                </span>
               </div>
               <div className={isStale || !cf.isComplete ? 'text-amber-600 dark:text-amber-400 font-medium' : ''}>
                 As of {cf.asOfTimestamp} ({freshnessLabel}){!cf.isComplete ? ' · Incomplete' : ''}
@@ -170,10 +174,10 @@ export const SpectralPriorityShadowSection: React.FC<{
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  v₁ᵀc {cf.commonModeSigned >= 0 ? '+' : ''}{cf.commonModeSigned.toFixed(2)} · λ₁(R_c) {(cf.topCorrModeShare * 100).toFixed(1)}%
+                  v₁ᵀc̃ {cf.commonModeSigned >= 0 ? '+' : ''}{cf.commonModeSigned.toFixed(2)} · λ₁(Σ_c) {((cf.topCovModeShare ?? cf.topCorrModeShare) * 100).toFixed(1)}%
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  Shared cross-sectional strain · Dip-reversion association
+                  Shared deviation around μ_c · 1h dip-reversion assoc. (weak on 15m)
                 </div>
               </div>
 
@@ -188,7 +192,7 @@ export const SpectralPriorityShadowSection: React.FC<{
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  ‖c⊥‖² · total ‖c‖² = {cf.normSq.toFixed(2)}
+                  ‖c̃⊥‖² · total ‖c̃‖² = {cf.normSq.toFixed(2)}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   Independent cross-sectional movement · Dispersion association
@@ -207,9 +211,9 @@ export const SpectralPriorityShadowSection: React.FC<{
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {cf.shrinkageTarget === 'scaled-identity'
-                    ? 'Scale-matched Σ̂_c = (1−δ)Σ_c + δ·μI'
-                    : 'Identity-target Σ̂_c = (1−δ)Σ_c + δI'}
+                  c̃_t = c_t − μ_c · {cf.shrinkageTarget === 'scaled-identity'
+                    ? 'Σ̂_c = (1−δ)Σ_c + δ·μI'
+                    : 'Σ̂_c = (1−δ)Σ_c + δI'}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   Ledoit–Wolf Mahalanobis distance · Market-shock association
