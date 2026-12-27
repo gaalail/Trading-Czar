@@ -19,14 +19,14 @@ const SLEEVE_COLORS: Record<
   { stroke: string; dot: string; hex: string }
 > = {
   'neural-perceptron': {
+    stroke: 'stroke-amber-600 dark:stroke-amber-400',
+    dot: 'bg-amber-600 dark:bg-amber-400',
+    hex: '#fbbf24',
+  },
+  'mean-reversion': {
     stroke: 'stroke-sky-500 dark:stroke-sky-400',
     dot: 'bg-sky-500 dark:bg-sky-400',
     hex: '#38bdf8',
-  },
-  'mean-reversion': {
-    stroke: 'stroke-amber-500 dark:stroke-amber-400',
-    dot: 'bg-amber-500 dark:bg-amber-400',
-    hex: '#fbbf24',
   },
   'regime-ensemble': {
     stroke: 'stroke-emerald-500 dark:stroke-emerald-400',
@@ -199,7 +199,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
           tabIndex={0}
           onKeyDown={handleChartKeyDown}
           onBlur={() => setHoverIdx(null)}
-          className="w-full h-[212px] select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
+          className="w-full h-[212px] select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45"
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
@@ -301,7 +301,7 @@ export const EquityChart: React.FC<EquityChartProps> = ({
                     y1={padT}
                     x2={cx}
                     y2={padT + chartH}
-                    className="stroke-sky-500/45 dark:stroke-sky-400/45"
+                    className="stroke-amber-500/55 dark:stroke-amber-400/55"
                     strokeDasharray="3 3"
                     strokeWidth={1}
                   />

@@ -544,7 +544,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
           onKeyDown={handleChartKeyDown}
           onBlur={() => setHoverIndex(null)}
           className={cn(
-            'w-full select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45',
+            'w-full select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45',
             showCzar ? 'h-[362px] sm:h-[424px]' : 'h-[300px] sm:h-[344px]'
           )}
           onMouseLeave={() => setHoverIndex(null)}
@@ -714,7 +714,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y1={padTop}
                 x2={hoverCx}
                 y2={showCzar ? czarBottom : padTop + chartH}
-                className="stroke-sky-500/45 dark:stroke-sky-400/45"
+                className="stroke-amber-500/50 dark:stroke-amber-400/50"
                 strokeDasharray="3 3"
                 strokeWidth={1}
               />
@@ -723,7 +723,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y1={hoverCy}
                 x2={width - padRight}
                 y2={hoverCy}
-                className="stroke-sky-500/35 dark:stroke-sky-400/35"
+                className="stroke-amber-500/40 dark:stroke-amber-400/40"
                 strokeDasharray="3 3"
                 strokeWidth={1}
               />
@@ -970,7 +970,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 cx={hoverCx}
                 cy={hoverCy}
                 r={3.5}
-                className="fill-white dark:fill-[#0B111C] stroke-sky-500 dark:stroke-sky-400"
+                className="fill-white dark:fill-[#05070B] stroke-amber-600 dark:stroke-amber-400"
                 strokeWidth={1.8}
               />
               <rect
@@ -978,8 +978,8 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, trades, symbol 
                 y={hoverCy - 9}
                 width={padRight - 7}
                 height={18}
-                rx={3}
-                className="fill-slate-800 dark:fill-sky-500"
+                rx={2}
+                className="fill-amber-600 dark:fill-amber-500"
               />
               <text
                 x={width - padRight + 8}

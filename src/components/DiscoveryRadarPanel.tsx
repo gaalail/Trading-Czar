@@ -4,6 +4,7 @@ import type { RankedDiscoveryMover } from '../engine/intelligence/discovery';
 import { Button } from './ui/Button';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Surface, SurfaceDescription, SurfaceHeader, SurfaceTitle } from './ui/Surface';
+import { playHudPing } from '../lib/hudAudio';
 
 type RadarFilter = 'passed' | 'momentum' | 'mean-revert' | 'high-rvol' | 'all';
 
@@ -187,10 +188,100 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
           </Button>
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400 desk-surface-muted">
+        <div className="flex flex-col xl:flex-row">
+          {/* Interactive tactical radar sweep plotting real filtered discovery candidates */}
+          <div className="xl:w-64 shrink-0 border-b xl:border-b-0 xl:border-r border-stone-200/80 dark:border-amber-500/15 p-4 flex flex-col items-center justify-center desk-surface-muted">
+            <div className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-[0.14em] text-amber-700 dark:text-amber-400 mb-2">
+              <span>Live Sweep</span>
+              <span className="tabular-nums">{filteredMovers.length} blips</span>
+            </div>
+            <svg
+              viewBox="0 0 200 200"
+              role="img"
+              aria-label={`Discovery radar plotting ${Math.min(24, filteredMovers.length)} external movers by score and momentum`}
+              className="w-44 h-44 shrink-0"
+            >
+              <defs>
+                <radialGradient id="tc-radar-bg" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="rgba(245, 158, 11, 0.14)" />
+                  <stop offset="100%" stopColor="rgba(5, 7, 11, 0)" />
+                </radialGradient>
+                <linearGradient id="tc-radar-cone" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="rgba(251, 191, 36, 0)" />
+                  <stop offset="100%" stopColor="rgba(251, 191, 36, 0.34)" />
+                </linearGradient>
+              </defs>
+              <circle cx="100" cy="100" r="88" fill="url(#tc-radar-bg)" className="stroke-amber-500/35" strokeWidth="1" />
+              <circle cx="100" cy="100" r="62" fill="none" className="stroke-amber-500/20" strokeWidth="0.8" strokeDasharray="3 3" />
+              <circle cx="100" cy="100" r="36" fill="none" className="stroke-amber-500/20" strokeWidth="0.8" strokeDasharray="3 3" />
+              <line x1="12" y1="100" x2="188" y2="100" className="stroke-amber-500/18" strokeWidth="0.7" />
+              <line x1="100" y1="12" x2="100" y2="188" className="stroke-amber-500/18" strokeWidth="0.7" />
+
+              {/* Animated sweep wedge */}
+              <g className="tc-radar-sweep">
+                <path
+                  d="M100,100 L100,12 A88,88 0 0,1 162.2,37.8 Z"
+                  fill="url(#tc-radar-cone)"
+                />
+                <line x1="100" y1="100" x2="100" y2="12" className="stroke-amber-500 dark:stroke-amber-400" strokeWidth="1.2" />
+              </g>
+
+              {/* Real mover blips: radius inversely proportional to discoveryScore (higher score = closer to center) */}
+              {filteredMovers.slice(0, 24).map((m, idx) => {
+                const hashAngle = ((idx * 137.5) % 360) * (Math.PI / 180);
+                const normScore = Math.max(0, Math.min(100, m.discoveryScore));
+                const rad = 16 + (1 - normScore / 100) * 66;
+                const bx = 100 + Math.cos(hashAngle) * rad;
+                const by = 100 + Math.sin(hashAngle) * rad;
+                const isSel = inspectedSymbol === m.symbol;
+                const colorClass =
+                  m.strategyFit === 'Momentum'
+                    ? 'fill-emerald-500 dark:fill-emerald-400'
+                    : m.strategyFit === 'Mean-Revert'
+                      ? 'fill-amber-500 dark:fill-amber-400'
+                      : 'fill-stone-400 dark:fill-stone-500';
+                return (
+                  <g
+                    key={`blip-${m.symbol}`}
+                    onClick={() => {
+                      playHudPing();
+                      onInspectTicker(m);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <title>{`${m.symbol}: Score ${m.discoveryScore.toFixed(1)}, ${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(2)}%`}</title>
+                    {isSel && (
+                      <circle
+                        cx={bx}
+                        cy={by}
+                        r={8}
+                        fill="none"
+                        className="stroke-amber-400"
+                        strokeWidth={1.2}
+                      />
+                    )}
+                    <circle cx={bx} cy={by} r={isSel ? 4.5 : 3.2} className={colorClass} />
+                  </g>
+                );
+              })}
+            </svg>
+            <div className="mt-2 flex items-center gap-3 text-[10px] font-mono text-stone-500 dark:text-stone-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                Mom
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
+                Rev
+              </span>
+              <span>Inner = Higher Score</span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto flex-1 min-w-0">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-stone-200 dark:border-amber-500/15 text-[11px] font-medium text-stone-500 dark:text-stone-400 desk-surface-muted">
                 <th scope="col" className="py-2.5 px-4">Ticker</th>
                 <th scope="col" className="py-2.5 px-4">Discovery Source</th>
                 <th scope="col" className="py-2.5 px-4 text-right">Last Price</th>
@@ -221,8 +312,8 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                     onClick={() => onInspectTicker(row)}
                     className={`cursor-pointer transition-colors ${
                       isInspected
-                        ? 'bg-sky-500/8 dark:bg-sky-400/10'
-                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                        ? 'bg-amber-500/10 dark:bg-amber-400/12'
+                        : 'hover:bg-stone-50/80 dark:hover:bg-amber-500/[0.04]'
                     }`}
                   >
                     <td className="py-2.5 px-4 whitespace-nowrap">
@@ -309,9 +400,9 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       <div className="inline-flex items-center gap-2 justify-end">
-                        <div className="w-12 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden hidden sm:block">
+                        <div className="w-12 h-1.5 rounded-[1px] bg-stone-200/80 dark:bg-amber-500/15 overflow-hidden hidden sm:block">
                           <div
-                            className="h-full bg-sky-500 dark:bg-sky-400 rounded-full"
+                            className="h-full bg-amber-600 dark:bg-amber-400 rounded-[1px]"
                             style={{ width: `${Math.max(4, Math.min(100, row.discoveryScore))}%` }}
                           />
                         </div>
@@ -327,7 +418,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
                             e.stopPropagation();
                             onInspectTicker(row);
                           }}
-                          className="font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 rounded"
+                          className="font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45 rounded"
                         >
                           {isInspected
                             ? inspectingLoading
@@ -357,6 +448,7 @@ export const DiscoveryRadarPanel: React.FC<DiscoveryRadarPanelProps> = ({
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </Surface>

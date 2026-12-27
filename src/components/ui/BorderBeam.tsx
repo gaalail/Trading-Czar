@@ -20,9 +20,9 @@ export const BorderBeam: React.FC<BorderBeamProps> = ({ active = false, classNam
     >
       <defs>
         <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="rgba(56, 189, 248, 0)" />
-          <stop offset="50%" stopColor="rgba(56, 189, 248, 0.72)" />
-          <stop offset="100%" stopColor="rgba(56, 189, 248, 0)" />
+          <stop offset="0%" stopColor="rgba(251, 191, 36, 0)" />
+          <stop offset="50%" stopColor="rgba(251, 191, 36, 0.88)" />
+          <stop offset="100%" stopColor="rgba(245, 158, 11, 0)" />
         </linearGradient>
       </defs>
       <rect
@@ -30,10 +30,10 @@ export const BorderBeam: React.FC<BorderBeamProps> = ({ active = false, classNam
         y="0.5"
         width="calc(100% - 1px)"
         height="calc(100% - 1px)"
-        rx="7.5"
+        rx="2"
         fill="none"
         stroke={`url(#${gradId})`}
-        strokeWidth="1.25"
+        strokeWidth="1.5"
         pathLength="100"
         strokeDasharray="24 76"
         className="tc-beam-stroke"

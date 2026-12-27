@@ -17,13 +17,24 @@ import {
   Sliders,
   StepForward,
   Sun,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import { MotionConfig } from 'framer-motion';
 import { BacktestMatrixView } from './components/BacktestMatrixView';
+import { CommandBootSequence } from './components/CommandBootSequence';
 import { DiscoveryRadarPanel } from './components/DiscoveryRadarPanel';
 import { EquityChart } from './components/EquityChart';
 import { ExperimentRegistryView } from './components/ExperimentRegistryView';
 import { PriceChart } from './components/PriceChart';
+import { SpectralConstellation3D } from './components/SpectralConstellation3D';
+import { TelemetryCoreRing } from './components/TelemetryCoreRing';
+import {
+  isHudSoundEnabled,
+  playHudClick,
+  setHudSoundEnabled,
+} from './lib/hudAudio';
 import {
   RiskGovernanceView,
   type AlpacaBridgeStatus,
@@ -483,6 +494,8 @@ export function App() {
   const initialSession = initialSessionRef.current;
 
   const [darkMode, setDarkMode] = useState(true);
+  const [hudSoundOn, setHudSoundOn] = useState<boolean>(() => isHudSoundEnabled());
+  const [bootReplayToken, setBootReplayToken] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<NavTab>('desk');
   const [activeSymbol, setActiveSymbol] = useState<SymbolId>(initialSession.activeSymbol);
   const [activeStrategyId, setActiveStrategyId] = useState<StrategyId>(
@@ -2217,15 +2230,21 @@ export function App() {
 
   const SidebarContent = (
     <div className="flex flex-col h-full">
-      <div className="px-5 h-14 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
-        <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-          Trading-Czar
-        </span>
+      <div className="px-5 h-14 flex items-center justify-between border-b border-stone-200/90 dark:border-amber-500/15 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            aria-hidden="true"
+            className="w-2.5 h-2.5 rotate-45 border border-amber-600 dark:border-amber-400 bg-amber-500/20 shrink-0"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-stone-900 dark:text-amber-50 whitespace-nowrap">
+            Trading-Czar
+          </span>
+        </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
           aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45"
+          className="lg:hidden p-1.5 rounded-[2px] text-stone-500 hover:text-stone-900 dark:hover:text-amber-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45"
         >
           <X className="w-4 h-4" />
         </button>
@@ -2233,7 +2252,7 @@ export function App() {
 
       <nav
         aria-label="Primary navigation"
-        className="p-3 space-y-1 border-b border-slate-200/80 dark:border-slate-800/80 shrink-0"
+        className="p-3 space-y-1 border-b border-stone-200/90 dark:border-amber-500/15 shrink-0"
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;
@@ -2243,13 +2262,14 @@ export function App() {
               type="button"
               aria-current={active ? 'page' : undefined}
               onClick={() => {
+                playHudClick();
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}
-              className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/45 ${
+              className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-[2px] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45 ${
                 active
-                  ? 'bg-slate-900 text-white dark:bg-sky-500/15 dark:text-sky-300 dark:ring-1 dark:ring-sky-400/30'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? 'bg-amber-600 text-white dark:bg-amber-500/16 dark:text-amber-300 dark:ring-1 dark:ring-amber-400/40'
+                  : 'text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-amber-500/8 hover:text-stone-900 dark:hover:text-amber-100'
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -2377,10 +2397,10 @@ export function App() {
               return (
                 <div
                   key={profile.id}
-                  className={`group flex items-center justify-between px-2.5 py-2 rounded-md text-left transition-colors ${
+                  className={`group flex items-center justify-between px-2.5 py-2 rounded-[2px] text-left transition-colors ${
                     isSelected
-                      ? 'bg-slate-100/90 text-slate-900 ring-1 ring-slate-300/80 dark:bg-sky-500/10 dark:text-slate-100 dark:ring-sky-400/25'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-300'
+                      ? 'bg-amber-500/12 text-stone-900 ring-1 ring-amber-600/35 dark:bg-amber-500/12 dark:text-amber-50 dark:ring-amber-400/40'
+                      : 'hover:bg-stone-50 dark:hover:bg-amber-500/[0.06] text-stone-700 dark:text-stone-300'
                   }`}
                 >
                   <button
@@ -2490,31 +2510,44 @@ export function App() {
   );
 
   return (
-    <div className="min-h-screen flex desk-canvas-bg text-slate-900 dark:text-slate-100">
+    <MotionConfig reducedMotion="user">
+    <div className="min-h-screen flex desk-canvas-bg text-stone-900 dark:text-stone-100">
+      <CommandBootSequence
+        universeCount={universeSymbols.length}
+        sleeveCount={STRATEGY_LIST.length}
+        feedLabel={
+          feedMode === 'alpaca'
+            ? `Alpaca ${alpacaStatus.feed.toUpperCase()} Live`
+            : 'Simulated Desk'
+        }
+        brokerConnected={Boolean(liveServerMeta.omsStatus?.brokerConnected)}
+        paperLocked={liveServerMeta.omsStatus?.paperOnlyLocked ?? alpacaStatus.paperOnlyLocked}
+        replayToken={bootReplayToken}
+      />
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2.5 focus:left-2.5 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-slate-900 focus:text-white dark:focus:bg-sky-500 dark:focus:text-slate-950 focus:text-xs focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-sky-400"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2.5 focus:left-2.5 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-[2px] focus:bg-amber-600 focus:text-white dark:focus:bg-amber-500 dark:focus:text-slate-950 focus:text-xs focus:font-medium focus:shadow-md focus:outline-none focus:ring-2 focus:ring-amber-400"
       >
         Skip to main content
       </a>
-      <aside className="hidden lg:block w-68 shrink-0 bg-white/95 dark:bg-[#080D16]/95 border-r border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md">
+      <aside className="hidden lg:block w-68 shrink-0 bg-white/95 dark:bg-[#05070B]/95 border-r border-stone-200/90 dark:border-amber-500/15 backdrop-blur-md">
         <div className="sticky top-0 h-screen">{SidebarContent}</div>
       </aside>
 
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 w-68 max-w-[82vw] bg-white dark:bg-[#080D16] border-r border-slate-200/80 dark:border-slate-800/80 h-full">
+          <aside className="relative z-10 w-68 max-w-[82vw] bg-white dark:bg-[#05070B] border-r border-stone-200/90 dark:border-amber-500/20 h-full">
             {SidebarContent}
           </aside>
         </div>
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 bg-white/90 dark:bg-[#080D16]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 flex items-center justify-between gap-8">
+        <header className="sticky top-0 z-30 h-14 bg-white/92 dark:bg-[#05070B]/92 backdrop-blur-md border-b border-stone-200/90 dark:border-amber-500/18 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <Button
               variant="outline"
@@ -2525,20 +2558,20 @@ export function App() {
             >
               <Menu className="w-4 h-4" />
             </Button>
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-              <span className="font-display font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 truncate">
+              <span className="font-display font-semibold text-stone-900 dark:text-amber-50 whitespace-nowrap">
                 Trading-Czar
               </span>
-              <span aria-hidden="true">/</span>
+              <span aria-hidden="true" className="text-amber-600/50 dark:text-amber-500/40">/</span>
               <span className="whitespace-nowrap">{activeTabLabel}</span>
-              <span aria-hidden="true">/</span>
-              <span className="whitespace-nowrap text-slate-700 dark:text-slate-200">
+              <span aria-hidden="true" className="text-amber-600/50 dark:text-amber-500/40">/</span>
+              <span className="whitespace-nowrap text-stone-700 dark:text-stone-200">
                 {currentStrategyConfig.name}
               </span>
               {activeTab === 'desk' && (
                 <>
-                  <span aria-hidden="true">/</span>
-                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  <span aria-hidden="true" className="text-amber-600/50 dark:text-amber-500/40">/</span>
+                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap">
                     {displayedSymbol}
                   </span>
                 </>
@@ -2546,11 +2579,14 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <Button
               variant={isRunning ? 'destructive' : 'primary'}
               size="sm"
-              onClick={handleToggleStartPause}
+              onClick={() => {
+                playHudClick();
+                handleToggleStartPause();
+              }}
             >
               {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               {isRunning ? 'Pause AI' : 'Start AI'}
@@ -2558,8 +2594,40 @@ export function App() {
 
             <Button
               variant="outline"
+              size="sm"
+              onClick={() => setBootReplayToken((n) => n + 1)}
+              title="Replay initialization sequence"
+              className="hidden sm:inline-flex font-mono text-[11px]"
+            >
+              Boot
+            </Button>
+
+            <Button
+              variant="outline"
               size="icon"
-              onClick={() => setDarkMode((d) => !d)}
+              onClick={() => {
+                const next = !hudSoundOn;
+                setHudSoundEnabled(next);
+                setHudSoundOn(next);
+                if (next) playHudClick();
+              }}
+              aria-label={hudSoundOn ? 'Mute HUD audio cues' : 'Enable HUD audio cues'}
+              title={hudSoundOn ? 'Audio cues On (click to mute)' : 'Audio cues Off (click to enable)'}
+            >
+              {hudSoundOn ? (
+                <Volume2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => {
+                playHudClick();
+                setDarkMode((d) => !d);
+              }}
               aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
             >
               {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -2748,8 +2816,49 @@ export function App() {
             )}
           </Surface>
 
+          <TelemetryCoreRing
+            equity={
+              liveServerMeta.omsStatus?.brokerConnected &&
+              typeof liveServerMeta.omsStatus.brokerEquity === 'number'
+                ? liveServerMeta.omsStatus.brokerEquity
+                : totalEquity
+            }
+            investedPct={investedPct}
+            dayOrReturnPct={
+              liveServerMeta.omsStatus?.brokerConnected &&
+              typeof liveServerMeta.omsStatus.brokerDayPnlPct === 'number'
+                ? liveServerMeta.omsStatus.brokerDayPnlPct * 100
+                : stats.totalReturnPct
+            }
+            dayOrReturnLabel={
+              liveServerMeta.omsStatus?.brokerConnected &&
+              typeof liveServerMeta.omsStatus.brokerDayPnlPct === 'number'
+                ? 'Broker Day'
+                : 'Sleeve Return'
+            }
+            isRunning={isRunning}
+            autoExecuteAI={autoExecuteAI}
+            openPositions={openPositions.length}
+            stopOrdersCount={liveServerMeta.omsStatus?.openStopCount ?? null}
+            discrepancyCount={liveServerMeta.omsStatus?.discrepancyCount ?? 0}
+            brokerConnected={Boolean(liveServerMeta.omsStatus?.brokerConnected)}
+            paperLocked={liveServerMeta.omsStatus?.paperOnlyLocked ?? alpacaStatus.paperOnlyLocked}
+            macroStance={macroContext?.macroStance ?? null}
+            effectiveBets={activeSpectralSummary?.effectiveIndependentBets ?? null}
+            symbolCount={activeSpectralSummary?.symbolCount ?? null}
+            strategyName={currentStrategyConfig.name}
+            onToggleRun={() => {
+              playHudClick();
+              handleToggleStartPause();
+            }}
+            onJumpToRisk={() => {
+              playHudClick();
+              setActiveTab('risk');
+            }}
+          />
+
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="relative desk-surface rounded-lg px-5 py-4 overflow-hidden">
+            <div className="relative desk-surface hud-brackets rounded-[2px] px-5 py-4 overflow-hidden">
               <BorderBeam active={isRunning} />
               <div className="text-xs text-slate-500 dark:text-slate-400">
                 Sleeve Net Equity · {currentStrategyConfig.name}
@@ -2889,9 +2998,9 @@ export function App() {
                       key={item.strategy.id}
                       type="button"
                       onClick={() => handleSelectStrategy(item.strategy.id)}
-                      className={`text-left px-4 py-3.5 rounded-lg transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 ${
+                      className={`text-left px-4 py-3.5 rounded-[2px] transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45 ${
                         selected
-                          ? 'desk-surface ring-1 ring-slate-900 dark:ring-sky-400/55 dark:bg-sky-500/[0.06]'
+                          ? 'desk-surface hud-brackets ring-1 ring-amber-600/50 dark:ring-amber-400/55 dark:bg-amber-500/[0.06]'
                           : 'desk-surface opacity-85 hover:opacity-100'
                       }`}
                     >
@@ -3536,6 +3645,18 @@ export function App() {
                 </Surface>
               </section>
 
+              <SpectralConstellation3D
+                spectralControl={activeSpectralSummary ?? null}
+                activeSymbol={resolvedActiveSymbol}
+                onSelectSymbol={(sym) => {
+                  if (workspace.candlesBySymbol[sym]) {
+                    setInspectedTicker(null);
+                    setActiveSymbol(sym);
+                  }
+                }}
+                darkMode={darkMode}
+              />
+
               {activeLiveQuant && (
                 <Surface as="section">
                   <SurfaceHeader className="py-3.5">
@@ -3937,8 +4058,8 @@ export function App() {
                               }}
                               className={`cursor-pointer transition-colors ${
                                 isSelected
-                                  ? 'bg-sky-500/8 dark:bg-sky-400/10'
-                                  : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                                  ? 'bg-amber-500/10 dark:bg-amber-400/12'
+                                  : 'hover:bg-stone-50/80 dark:hover:bg-amber-500/[0.04]'
                               }`}
                             >
                               <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -4013,9 +4134,9 @@ export function App() {
                               </td>
                               <td className="py-2.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                                 <div className="inline-flex items-center gap-2 justify-end">
-                                  <div className="w-12 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden hidden sm:block">
+                                  <div className="w-12 h-1.5 rounded-[1px] bg-stone-200/80 dark:bg-amber-500/15 overflow-hidden hidden sm:block">
                                     <div
-                                      className="h-full bg-sky-500 dark:bg-sky-400 rounded-full"
+                                      className="h-full bg-amber-600 dark:bg-amber-400 rounded-[1px]"
                                       style={{
                                         width: `${Math.max(4, Math.min(100, row.opportunityScore))}%`,
                                       }}
@@ -4213,6 +4334,7 @@ export function App() {
         </main>
       </div>
     </div>
+    </MotionConfig>
   );
 }
 

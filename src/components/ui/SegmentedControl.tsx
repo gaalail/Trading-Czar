@@ -27,7 +27,7 @@ export function SegmentedControl<T extends string | number>({
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex items-center gap-0.5 p-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-100/90 dark:bg-[#070B12]',
+        'inline-flex items-center gap-0.5 p-0.5 rounded-[2px] border border-stone-300/80 dark:border-amber-500/20 bg-stone-100/90 dark:bg-[#05070B]',
         className
       )}
     >
@@ -40,13 +40,13 @@ export function SegmentedControl<T extends string | number>({
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'px-2.5 py-1 text-xs font-medium rounded-[5px] whitespace-nowrap shrink-0 cursor-pointer',
+              'px-2.5 py-1 text-xs font-medium rounded-[1px] whitespace-nowrap shrink-0 cursor-pointer',
               'transition-[background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/45',
               mono && 'font-mono tabular-nums',
               active
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800/95 dark:text-sky-300'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                ? 'bg-white text-amber-800 shadow-xs ring-1 ring-amber-600/25 dark:bg-amber-500/18 dark:text-amber-300 dark:ring-amber-400/35'
+                : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-amber-100'
             )}
           >
             {opt.label}

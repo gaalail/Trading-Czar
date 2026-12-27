@@ -3,17 +3,23 @@ import { cn } from '../../lib/utils';
 
 interface SurfaceProps extends React.HTMLAttributes<HTMLDivElement> {
   as?: 'div' | 'section' | 'article';
+  bracketed?: boolean;
 }
 
 export const Surface: React.FC<SurfaceProps> = ({
   as: Component = 'div',
+  bracketed = true,
   className,
   children,
   ...props
 }) => {
   return (
     <Component
-      className={cn('desk-surface rounded-lg overflow-hidden', className)}
+      className={cn(
+        'desk-surface rounded-[2px]',
+        bracketed && 'hud-brackets',
+        className
+      )}
       {...props}
     >
       {children}
@@ -28,7 +34,7 @@ export const SurfaceHeader: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
 }) => (
   <div
     className={cn(
-      'px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3',
+      'px-5 py-3.5 border-b border-stone-200/90 dark:border-amber-500/15 flex flex-wrap items-center justify-between gap-3',
       className
     )}
     {...props}
@@ -44,7 +50,7 @@ export const SurfaceTitle: React.FC<React.HTMLAttributes<HTMLHeadingElement>> = 
 }) => (
   <h2
     className={cn(
-      'text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight',
+      'font-display text-sm font-semibold text-stone-900 dark:text-amber-50 tracking-tight',
       className
     )}
     {...props}
@@ -59,7 +65,7 @@ export const SurfaceDescription: React.FC<React.HTMLAttributes<HTMLParagraphElem
   ...props
 }) => (
   <p
-    className={cn('text-xs text-slate-500 dark:text-slate-400 mt-0.5', className)}
+    className={cn('text-xs text-stone-500 dark:text-stone-400 mt-0.5', className)}
     {...props}
   >
     {children}
