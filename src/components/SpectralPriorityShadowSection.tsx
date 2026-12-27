@@ -245,9 +245,21 @@ export const SpectralPriorityShadowSection: React.FC<{
                 </span>
               </div>
 
-              <div className="px-5 py-2 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200/60 dark:border-slate-800/60 font-mono tabular-nums">
-                {rq.boundaryMode}: B &lt; {rq.bThreshold !== null ? rq.bThreshold.toFixed(2) : '—'} &amp; M²_LW ≥{' '}
-                {rq.m2Threshold !== null ? rq.m2Threshold.toFixed(2) : '—'} (cal n={rq.calibrationBars} bars) · No automated action · Not a validated trading filter
+              <div className="px-5 py-2 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200/60 dark:border-slate-800/60 font-mono tabular-nums space-y-1">
+                {cf.causalRankTelemetry && (
+                  <div className="text-slate-700 dark:text-slate-300">
+                    Causal rolling ranks (W={cf.causalRankTelemetry.windowUsed}/{cf.causalRankTelemetry.windowTarget}, zero lookahead):{' '}
+                    P(A)={cf.causalRankTelemetry.pA !== null ? `${(cf.causalRankTelemetry.pA * 100).toFixed(0)}%` : '—'} ·{' '}
+                    P(B)={cf.causalRankTelemetry.pB !== null ? `${(cf.causalRankTelemetry.pB * 100).toFixed(0)}%` : '—'} ·{' '}
+                    P(M²)={cf.causalRankTelemetry.pM2 !== null ? `${(cf.causalRankTelemetry.pM2 * 100).toFixed(0)}%` : '—'} ·{' '}
+                    Cell={cf.causalRankTelemetry.rankQuadrant ?? '—'} ·{' '}
+                    M² share: Mode1 {cf.causalRankTelemetry.mode1M2Share !== null ? `${(cf.causalRankTelemetry.mode1M2Share * 100).toFixed(1)}%` : '—'} / Tail-Half {cf.causalRankTelemetry.tailHalfM2Share !== null ? `${(cf.causalRankTelemetry.tailHalfM2Share * 100).toFixed(1)}%` : '—'}
+                  </div>
+                )}
+                <div>
+                  Legacy {rq.boundaryMode}: B &lt; {rq.bThreshold !== null ? rq.bThreshold.toFixed(2) : '—'} &amp; M²_LW ≥{' '}
+                  {rq.m2Threshold !== null ? rq.m2Threshold.toFixed(2) : '—'} (cal n={rq.calibrationBars} bars; note: frozen boundaries drift OOS) · No automated action
+                </div>
               </div>
 
               {rq.horizons.length === 0 ? (

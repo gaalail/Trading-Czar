@@ -176,8 +176,8 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                       <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         <th scope="col" className="py-1.5 px-4">Target</th>
                         <th scope="col" className="py-1.5 px-3 text-right">Base Rate</th>
-                        <th scope="col" className="py-1.5 px-3 text-right">Meta Brier</th>
-                        <th scope="col" className="py-1.5 px-3 text-right">Const Brier</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Meta Brier (Rec.)</th>
+                        <th scope="col" className="py-1.5 px-3 text-right">Const / BSS</th>
                         <th scope="col" className="py-1.5 px-4 text-right">AUC</th>
                       </tr>
                     </thead>
@@ -197,10 +197,13 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                                 : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            {t.brier.toFixed(4)}
+                            {t.brier.toFixed(4)} <span className="font-normal text-slate-500">({t.recenteredBrier.toFixed(4)})</span>
                           </td>
                           <td className="py-1.5 px-3 text-right text-slate-500 dark:text-slate-400">
-                            {t.constBrier.toFixed(4)}
+                            {t.constBrier.toFixed(4)}{' '}
+                            <span className={t.bssPct > 0 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600 dark:text-amber-400'}>
+                              ({t.bssPct >= 0 ? '+' : ''}{t.bssPct.toFixed(1)}%)
+                            </span>
                           </td>
                           <td className="py-1.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100">
                             {fmtNum(t.auc, 3)}
@@ -477,7 +480,8 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <th scope="col" className="py-2 px-4">Window</th>
                   <th scope="col" className="py-2 px-3 text-right">N</th>
-                  <th scope="col" className="py-2 px-3 text-right">CR Brier (Const)</th>
+                  <th scope="col" className="py-2 px-3 text-right">Pred / WR (Gap)</th>
+                  <th scope="col" className="py-2 px-3 text-right">CR Brier (Rec. / Const / BSS)</th>
                   <th scope="col" className="py-2 px-3 text-right">AUC(P_Win)</th>
                   <th scope="col" className="py-2 px-3 text-right">r(EV, PnL)</th>
                   <th scope="col" className="py-2 px-3 text-right">EV &gt; 0 (N / WR / Avg)</th>
@@ -493,6 +497,12 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                     <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
                       {r.count}
                     </td>
+                    <td className="py-1.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                      {fmtPct(r.avgPredPct, 1)} / {fmtPct(r.actualWrPct, 1)}{' '}
+                      <span className={pnlTone(r.gapPp !== null ? -Math.abs(r.gapPp) : null)}>
+                        ({r.gapPp !== null ? `${r.gapPp >= 0 ? '+' : ''}${r.gapPp.toFixed(1)}pp` : '—'})
+                      </span>
+                    </td>
                     <td
                       className={`py-1.5 px-3 text-right font-semibold ${
                         r.brier !== null && r.constBrier !== null && r.brier <= r.constBrier
@@ -500,7 +510,11 @@ export const ShadowLabsPanel: React.FC<{ rows: ReadonlyArray<WfoShadowRow> }> = 
                           : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      {fmtNum(r.brier, 4)} ({fmtNum(r.constBrier, 4)})
+                      {fmtNum(r.brier, 4)}{' '}
+                      <span className="font-normal text-slate-500">
+                        ({fmtNum(r.recenteredBrier, 4)} / {fmtNum(r.constBrier, 4)} /{' '}
+                        {r.bssPct !== null ? `${r.bssPct >= 0 ? '+' : ''}${r.bssPct.toFixed(1)}%` : '—'})
+                      </span>
                     </td>
                     <td className="py-1.5 px-3 text-right text-slate-800 dark:text-slate-200">
                       {fmtNum(r.aucPWin, 3)}

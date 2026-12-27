@@ -161,7 +161,7 @@ export interface CfCrossSectionalDecomposition {
   corrAB: number | null;
   corrAC: number | null;
   corrBC: number | null;
-  // Research quadrant hypothesis (strictly observational, frozen boundaries)
+  // Research quadrant hypothesis (strictly observational, frozen boundaries — kept for compatibility)
   researchQuadrant: {
     id: 'LOW_B_HIGH_M2';
     label: 'Low B / High M²';
@@ -172,6 +172,21 @@ export interface CfCrossSectionalDecomposition {
     m2Threshold: number | null;
     activeOnLatestBar: boolean | null;
     horizons: CfQuadrantHorizonStats[];
+  };
+  // Eigenvalue-mode share of M²_LW (diagnoses Mode 1 vs orthogonal tail-mode drivers)
+  mode1M2Share?: number;
+  tailHalfM2Share?: number;
+  // Causal rolling percentile ranks P_t(X) = PercentileRank(X_t | X_{t-W}..X_{t-1}) — zero lookahead
+  causalRankTelemetry?: {
+    windowTarget: number;
+    windowUsed: number;
+    pA: number | null;
+    pB: number | null;
+    pM2: number | null;
+    rankQuadrant: 'LB_LM' | 'LB_HM' | 'HB_LM' | 'HB_HM' | null;
+    lowBHighM2Active: boolean | null;
+    mode1M2Share: number | null;
+    tailHalfM2Share: number | null;
   };
 }
 
@@ -853,6 +868,7 @@ export interface CompetingRisksShadowPrediction {
   horizonBars: number;
   remainingMinutesToFlatten: number;
   truncationMode: 'EOD' | 'VERTICAL';
+  sessionWindow?: 'MORNING' | 'MIDDAY' | 'LATE';
   pTpBeforeSl: number;
   pSlBeforeTp: number;
   survivalProbH: number;
@@ -878,6 +894,11 @@ export interface CompetingRisksShadowState {
   eodLossMagEma: number;
   vertWinMagEma: number;
   vertLossMagEma: number;
+  /** Strictly shadow TOD-conditioned empirical-Bayes TR calibration (Morning/Midday/Late). */
+  todCounts?: { MORNING: number; MIDDAY: number; LATE: number };
+  todPosEma?: { MORNING: number; MIDDAY: number; LATE: number };
+  todWinMagEma?: { MORNING: number; MIDDAY: number; LATE: number };
+  todLossMagEma?: { MORNING: number; MIDDAY: number; LATE: number };
 }
 
 export type QuantAdmissionEffect =

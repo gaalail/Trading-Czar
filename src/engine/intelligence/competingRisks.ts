@@ -42,6 +42,13 @@ function normalCdf(z: number): number {
   return 0.5 * (1 + sign * erf);
 }
 
+function classifySessionWindow(minsEt: number | null): 'MORNING' | 'MIDDAY' | 'LATE' {
+  if (minsEt === null) return 'MIDDAY';
+  if (minsEt < 11 * 60) return 'MORNING';
+  if (minsEt >= 14 * 60 + 30) return 'LATE';
+  return 'MIDDAY';
+}
+
 export function createInitialCompetingRisksState(): CompetingRisksShadowState {
   return {
     betaTp: [0, 0, 0, 0, 0],
@@ -57,6 +64,10 @@ export function createInitialCompetingRisksState(): CompetingRisksShadowState {
     eodLossMagEma: 0.0025,
     vertWinMagEma: 0.0045,
     vertLossMagEma: 0.0035,
+    todCounts: { MORNING: 0, MIDDAY: 0, LATE: 0 },
+    todPosEma: { MORNING: 0.5, MIDDAY: 0.5, LATE: 0.5 },
+    todWinMagEma: { MORNING: 0.003, MIDDAY: 0.0028, LATE: 0.0022 },
+    todLossMagEma: { MORNING: 0.003, MIDDAY: 0.0026, LATE: 0.0024 },
   };
 }
 
@@ -238,16 +249,29 @@ export function evaluateCompetingRisksShadow(params: {
   const pSlBeforeTp = clamp(probSl / Math.max(1e-9, totalMass), 0, 1);
   const survivalProbH = clamp(1 - pTpBeforeSl - pSlBeforeTp, 0, 1);
 
-  // Truncated terminal outcome probability centered on running EMA base rate (not inflated 0.58 entry score)
-  const truncPrior = truncationMode === 'EOD' ? state.eodPosEma : state.vertPosEma;
+  const sessionWindow = classifySessionWindow(minsEt);
+  // Empirical-Bayes TOD-conditioned TR prior anchored at neutral 0.50 (fixes static 0.42/0.66 bias
+  // that inflated Morning/VERTICAL P(Win) and under-predicted EOD/Late timeouts).
+  const modePrior = truncationMode === 'EOD' ? state.eodPosEma : state.vertPosEma;
+  const modeCount = truncationMode === 'EOD' ? state.eodTruncCount : state.vertTruncCount;
+  const modeWeight = modeCount / (modeCount + 16);
+  const neutralBlendedMode = (1 - modeWeight) * 0.5 + modeWeight * modePrior;
+
+  const todCount = state.todCounts?.[sessionWindow] ?? 0;
+  const todPos = state.todPosEma?.[sessionWindow] ?? 0.5;
+  // Strong empirical-Bayes shrinkage (pseudo-count 80) + slow EMA prevents chasing 12-trade noise
+  // (CPCV C(6,2) on 5,856 trades showed fast pseudo-count 12 inflated OOS Brier 0.250 -> 0.280).
+  const todWeight = todCount / (todCount + 80);
+  const truncPrior = (1 - todWeight) * neutralBlendedMode + todWeight * todPos;
+
   const truncBeta = truncationMode === 'EOD' ? state.betaEodPos : state.betaVertPos;
   const priorLogit = Math.log(clamp(truncPrior, 0.08, 0.92) / (1 - clamp(truncPrior, 0.08, 0.92)));
   const shortEodPenalty =
-    truncationMode === 'EOD' && horizonBars <= 4
-      ? -clamp((5 - horizonBars) * 0.14, 0, 0.55)
+    truncationMode === 'EOD' && horizonBars <= 4 && todCount < 8
+      ? -clamp((5 - horizonBars) * 0.08, 0, 0.32)
       : 0;
   const pTruncPositive = clamp(
-    sigmoid(priorLogit + 0.55 * dot(truncBeta, x) + 0.15 * (postCzarBuyProb - 0.5) * 2 + shortEodPenalty),
+    sigmoid(priorLogit + 0.45 * dot(truncBeta, x) + 0.1 * (postCzarBuyProb - 0.5) * 2 + shortEodPenalty),
     0.05,
     0.95
   );
@@ -255,8 +279,12 @@ export function evaluateCompetingRisksShadow(params: {
   const pWin = clamp(pTpBeforeSl + survivalProbH * pTruncPositive, 0, 1);
   const pLoss = clamp(1 - pWin, 0, 1);
 
-  const truncWinMag = truncationMode === 'EOD' ? state.eodWinMagEma : state.vertWinMagEma;
-  const truncLossMag = truncationMode === 'EOD' ? state.eodLossMagEma : state.vertLossMagEma;
+  const modeWinMag = truncationMode === 'EOD' ? state.eodWinMagEma : state.vertWinMagEma;
+  const modeLossMag = truncationMode === 'EOD' ? state.eodLossMagEma : state.vertLossMagEma;
+  const todWinMag = state.todWinMagEma?.[sessionWindow] ?? modeWinMag;
+  const todLossMag = state.todLossMagEma?.[sessionWindow] ?? modeLossMag;
+  const truncWinMag = (1 - todWeight) * modeWinMag + todWeight * todWinMag;
+  const truncLossMag = (1 - todWeight) * modeLossMag + todWeight * todLossMag;
   const truncExpectedReturn =
     pTruncPositive * truncWinMag - (1 - pTruncPositive) * truncLossMag;
 
@@ -270,6 +298,7 @@ export function evaluateCompetingRisksShadow(params: {
     horizonBars,
     remainingMinutesToFlatten,
     truncationMode,
+    sessionWindow,
     pTpBeforeSl: Number(pTpBeforeSl.toFixed(4)),
     pSlBeforeTp: Number(pSlBeforeTp.toFixed(4)),
     survivalProbH: Number(survivalProbH.toFixed(4)),
@@ -328,10 +357,41 @@ export function updateCompetingRisksShadowState(
   let vertWinMagEma = prev.vertWinMagEma;
   let vertLossMagEma = prev.vertLossMagEma;
 
+  const todCounts = {
+    MORNING: prev.todCounts?.MORNING ?? 0,
+    MIDDAY: prev.todCounts?.MIDDAY ?? 0,
+    LATE: prev.todCounts?.LATE ?? 0,
+  };
+  const todPosEma = {
+    MORNING: prev.todPosEma?.MORNING ?? 0.5,
+    MIDDAY: prev.todPosEma?.MIDDAY ?? 0.5,
+    LATE: prev.todPosEma?.LATE ?? 0.5,
+  };
+  const todWinMagEma = {
+    MORNING: prev.todWinMagEma?.MORNING ?? 0.003,
+    MIDDAY: prev.todWinMagEma?.MIDDAY ?? 0.0028,
+    LATE: prev.todWinMagEma?.LATE ?? 0.0022,
+  };
+  const todLossMagEma = {
+    MORNING: prev.todLossMagEma?.MORNING ?? 0.003,
+    MIDDAY: prev.todLossMagEma?.MIDDAY ?? 0.0026,
+    LATE: prev.todLossMagEma?.LATE ?? 0.0024,
+  };
+
   if (isTrunc) {
     const netRet = typeof resolved.virtualNetPnlPct === 'number' ? resolved.virtualNetPnlPct / 100 : 0;
     const magAlpha = 0.08;
     const posErr = label - pred.pTruncPositive;
+    const sw = pred.sessionWindow ?? classifySessionWindow(parseEtMinutesFromTimestamp(resolved.openedAtTimestamp));
+
+    const todAlpha = 0.015;
+    todCounts[sw] += 1;
+    todPosEma[sw] = Number(clamp((1 - todAlpha) * todPosEma[sw] + todAlpha * label, 0.1, 0.9).toFixed(4));
+    if (netRet > 0) {
+      todWinMagEma[sw] = Number(clamp((1 - magAlpha) * todWinMagEma[sw] + magAlpha * netRet, 0.0005, 0.04).toFixed(5));
+    } else {
+      todLossMagEma[sw] = Number(clamp((1 - magAlpha) * todLossMagEma[sw] + magAlpha * Math.abs(netRet), 0.0005, 0.04).toFixed(5));
+    }
 
     if (resolved.exitReason === 'EOD') {
       eodTruncCount += 1;
@@ -372,6 +432,10 @@ export function updateCompetingRisksShadowState(
     eodLossMagEma,
     vertWinMagEma,
     vertLossMagEma,
+    todCounts,
+    todPosEma,
+    todWinMagEma,
+    todLossMagEma,
   };
 }
 

@@ -10,6 +10,8 @@ export interface MetaTargetBenchmarkRow {
   ratePct: number;
   brier: number;
   constBrier: number;
+  bssPct: number;
+  recenteredBrier: number;
   auc: number | null;
 }
 
@@ -112,8 +114,13 @@ export interface CrSessionSplitRow {
   windowKey: 'ALL' | 'MORNING' | 'MIDDAY' | 'LATE';
   windowLabel: string;
   count: number;
+  avgPredPct: number | null;
+  actualWrPct: number | null;
+  gapPp: number | null;
   brier: number | null;
   constBrier: number | null;
+  bssPct: number | null;
+  recenteredBrier: number | null;
   aucPWin: number | null;
   corrEvPnl: number | null;
   evPosCount: number;
@@ -374,18 +381,32 @@ function computeMetaSlice(
   const uncensoredAuc = computeAuc(pts.map((x) => ({ x: x.pUncensored, y: x.y })));
   const auc = computeAuc(pts.map((x) => ({ x: x.p, y: x.y })));
 
-  // Parallel win-magnitude targets
+  // Parallel win-magnitude targets (with BSS & intercept-recentered Brier for target-alignment clarity)
   const targets: MetaTargetBenchmarkRow[] = [0.0, 0.1, 0.2, 0.3].map((thr) => {
     const yArr: Array<0 | 1> = pts.map((x) => (x.pnl > thr ? 1 : 0));
     const rate = yArr.reduce<number>((s, v) => s + v, 0) / n;
+    const constB = rate * (1 - rate);
     const tBrier = pts.reduce((s, x, i) => s + (x.p - yArr[i]) ** 2, 0) / n;
+    let rLo = -5;
+    let rHi = 5;
+    for (let k = 0; k < 40; k++) {
+      const mid = (rLo + rHi) / 2;
+      const m = logits.reduce((s, l) => s + sigmoid(l + mid), 0) / n;
+      if (m < rate) rLo = mid;
+      else rHi = mid;
+    }
+    const shift = (rLo + rHi) / 2;
+    const recB = pts.reduce((s, _, i) => s + (sigmoid(logits[i] + shift) - yArr[i]) ** 2, 0) / n;
+    const bss = constB > 1e-6 ? (1 - tBrier / constB) * 100 : 0;
     const tAuc = computeAuc(pts.map((x, i) => ({ x: x.p, y: yArr[i] })));
     return {
       label: `net > ${thr.toFixed(1)}%`,
       thresholdPct: thr,
       ratePct: Number((rate * 100).toFixed(1)),
       brier: Number(tBrier.toFixed(4)),
-      constBrier: Number((rate * (1 - rate)).toFixed(4)),
+      constBrier: Number(constB.toFixed(4)),
+      bssPct: Number(bss.toFixed(1)),
+      recenteredBrier: Number(recB.toFixed(4)),
       auc: tAuc !== null ? Number(tAuc.toFixed(3)) : null,
     };
   });
@@ -763,7 +784,22 @@ export function computeCompetingRisksSessionSplit(
       const evPos = evRows.filter((r) => (r.crNetEvBps ?? 0) > 0);
       const evNeg = evRows.filter((r) => (r.crNetEvBps ?? 0) <= 0);
       const oBar = mean(ys)!;
+      const pBar = mean(pWins)!;
+      const constB = oBar * (1 - oBar);
       const brier = mean(sub.map((r, i) => (r.crPWin! - ys[i]) ** 2));
+      const bssPct = brier !== null && constB > 1e-6 ? (1 - brier / constB) * 100 : null;
+      const crLogits = pWins.map(safeLogit);
+      let rLo = -5;
+      let rHi = 5;
+      for (let k = 0; k < 40; k++) {
+        const mid = (rLo + rHi) / 2;
+        const m = crLogits.reduce((s, l) => s + sigmoid(l + mid), 0) / crLogits.length;
+        if (m < oBar) rLo = mid;
+        else rHi = mid;
+      }
+      const shift = (rLo + rHi) / 2;
+      const recenteredBrier =
+        crLogits.reduce((s, l, i) => s + (sigmoid(l + shift) - ys[i]) ** 2, 0) / crLogits.length;
       const aucPWin = computeAuc(pWins.map((x, i) => ({ x, y: ys[i] })));
       const corrEvPnl = computeCorr(
         evRows.map((r) => r.crNetEvBps!),
@@ -774,8 +810,13 @@ export function computeCompetingRisksSessionSplit(
         windowKey: w.key,
         windowLabel: w.label,
         count: sub.length,
+        avgPredPct: Number((pBar * 100).toFixed(1)),
+        actualWrPct: Number((oBar * 100).toFixed(1)),
+        gapPp: Number(((pBar - oBar) * 100).toFixed(1)),
         brier: brier !== null ? Number(brier.toFixed(4)) : null,
-        constBrier: Number((oBar * (1 - oBar)).toFixed(4)),
+        constBrier: Number(constB.toFixed(4)),
+        bssPct: bssPct !== null ? Number(bssPct.toFixed(1)) : null,
+        recenteredBrier: Number(recenteredBrier.toFixed(4)),
         aucPWin: aucPWin !== null ? Number(aucPWin.toFixed(3)) : null,
         corrEvPnl: corrEvPnl !== null ? Number(corrEvPnl.toFixed(3)) : null,
         evPosCount: evPos.length,

@@ -247,6 +247,8 @@ function decomposeVector(
   mahalanobisLwId: number;
   mahalanobisLwIdentity: number;
   mahalanobisRaw: number;
+  mode1M2Share: number;
+  tailHalfM2Share: number;
 } {
   const N = c.length;
   // Project centered observation c̃_t = c_t − μ_c consistently onto Σ_c eigenbasis.
@@ -271,16 +273,23 @@ function decomposeVector(
   let mahalanobisRaw = 0;
   let mahalanobisLwMu = 0;
   let mahalanobisLwIdentity = 0;
+  let m2Mode1 = 0;
+  let m2TailHalf = 0;
+  const tailStart = Math.floor(N / 2);
   for (let k = 0; k < N; k++) {
     const vk = fit.evecsCov[k];
     let pk = 0;
     for (let i = 0; i < N; i++) pk += vk[i] * cTilde[i];
     const p2 = pk * pk;
     mahalanobisRaw += p2 / fit.evalsCovRaw[k];
-    mahalanobisLwMu += p2 / fit.evalsCovLwMu[k];
+    const contribMu = p2 / fit.evalsCovLwMu[k];
+    mahalanobisLwMu += contribMu;
+    if (k === 0) m2Mode1 = contribMu;
+    if (k >= tailStart) m2TailHalf += contribMu;
     mahalanobisLwIdentity += p2 / fit.evalsCovLwId[k];
   }
 
+  const safeM2 = Math.max(1e-9, mahalanobisLwMu);
   return {
     normSq,
     commonSigned: proj1,
@@ -289,6 +298,8 @@ function decomposeVector(
     mahalanobisLwId: mahalanobisLwMu,
     mahalanobisLwIdentity,
     mahalanobisRaw,
+    mode1M2Share: m2Mode1 / safeM2,
+    tailHalfM2Share: m2TailHalf / safeM2,
   };
 }
 
@@ -631,6 +642,32 @@ export function computeCfCrossSectionalDecomposition(
   }
   const isComplete = warnings.length === 0;
 
+  // Causal rolling percentile ranks P_t(X) = PercentileRank(X_t | X_{t-W}..X_{t-1}) — zero lookahead
+  const rankWindowTarget = 60;
+  const rankSliceA = histA.slice(-rankWindowTarget);
+  const rankSliceB = histB.slice(-rankWindowTarget);
+  const rankSliceC = histC.slice(-rankWindowTarget);
+  const causalRankUsed = rankSliceC.length;
+  const pctRank = (x: number, win: ReadonlyArray<number>): number | null => {
+    if (win.length < 12 || !Number.isFinite(x)) return null;
+    let le = 0;
+    for (let i = 0; i < win.length; i++) if (win[i] <= x) le += 1;
+    return Number((le / win.length).toFixed(3));
+  };
+  const pA = pctRank(latestDecomp.commonStrain, rankSliceA);
+  const pB = pctRank(latestDecomp.orthogonalStrain, rankSliceB);
+  const pM2 = pctRank(latestDecomp.mahalanobisLwId, rankSliceC);
+  const rankQuadrant: 'LB_LM' | 'LB_HM' | 'HB_LM' | 'HB_HM' | null =
+    pB !== null && pM2 !== null
+      ? pB < 0.5
+        ? pM2 >= 0.5
+          ? 'LB_HM'
+          : 'LB_LM'
+        : pM2 >= 0.5
+          ? 'HB_HM'
+          : 'HB_LM'
+      : null;
+
   return {
     priority: 'Priority Shadow',
     observationalOnly: true,
@@ -664,6 +701,19 @@ export function computeCfCrossSectionalDecomposition(
     corrAB: computeSpearman(histA, histB),
     corrAC: computeSpearman(histA, histC),
     corrBC: computeSpearman(histB, histC),
+    mode1M2Share: Number(latestDecomp.mode1M2Share.toFixed(4)),
+    tailHalfM2Share: Number(latestDecomp.tailHalfM2Share.toFixed(4)),
+    causalRankTelemetry: {
+      windowTarget: rankWindowTarget,
+      windowUsed: causalRankUsed,
+      pA,
+      pB,
+      pM2,
+      rankQuadrant,
+      lowBHighM2Active: rankQuadrant !== null ? rankQuadrant === 'LB_HM' : null,
+      mode1M2Share: Number(latestDecomp.mode1M2Share.toFixed(4)),
+      tailHalfM2Share: Number(latestDecomp.tailHalfM2Share.toFixed(4)),
+    },
     researchQuadrant: {
       id: 'LOW_B_HIGH_M2',
       label: 'Low B / High M²',
