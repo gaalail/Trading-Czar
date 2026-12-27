@@ -1084,6 +1084,48 @@ export function extractQuantSnapshotsAtBarPos(
 }
 
 /**
+ * Extracts cross-sectional QuantSignalSnapshot aligned strictly by exact bar timestamp
+ * across all symbols (prevents cross-day or intraday offset leakage on sparse/real feeds like Alpaca IEX).
+ */
+export function extractQuantSnapshotsAtTimestamp(
+  seriesBySymbol: Record<SymbolId, QuantSignalBarPoint[]>,
+  targetTimestamp: string,
+  indexBySymbol?: Map<string, Map<string, number>>
+): Record<SymbolId, QuantSignalSnapshot> {
+  const alignedSeries: Record<SymbolId, QuantSignalBarPoint[]> = {};
+  const sampleBarsBySym = new Map<string, number>();
+
+  for (const sym of Object.keys(seriesBySymbol)) {
+    const pts = seriesBySymbol[sym];
+    if (!pts || pts.length === 0) continue;
+    let idx: number | undefined;
+    if (indexBySymbol) {
+      idx = indexBySymbol.get(sym)?.get(targetTimestamp);
+    } else {
+      for (let k = pts.length - 1; k >= 0; k--) {
+        if (pts[k].timestamp === targetTimestamp) {
+          idx = k;
+          break;
+        }
+      }
+    }
+    if (idx !== undefined && idx >= 0 && idx < pts.length) {
+      alignedSeries[sym] = [pts[idx]];
+      sampleBarsBySym.set(sym, idx + 1);
+    }
+  }
+
+  const out = extractQuantSnapshotsAtBarPos(alignedSeries, 0);
+  for (const [sym, snap] of Object.entries(out)) {
+    const realBars = sampleBarsBySym.get(sym);
+    if (realBars !== undefined) {
+      out[sym] = { ...snap, sampleBars: realBars };
+    }
+  }
+  return out;
+}
+
+/**
  * Computes strictly session-safe, non-overlapping forward return IC (Spearman) and
  * Top-vs-Bottom RLE quintile net-of-cost spreads across horizons 1, 2, 4, 8 bars on the live panel.
  */

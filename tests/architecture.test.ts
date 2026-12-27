@@ -84,6 +84,7 @@ import {
   computeCausalQuantSeriesForPanel,
   computeCrossSectionalQuantSignals,
   extractQuantSnapshotsAtBarPos,
+  extractQuantSnapshotsAtTimestamp,
   summarizeLiveQuantOutcomes,
 } from '../src/engine/intelligence/quantSignals';
 import { rankMarketOpportunities } from '../src/engine/intelligence/scanner';
@@ -8161,3 +8162,100 @@ describe('WFO/CPCV-verified Bollinger admission guards', () => {
     expect(ensDec.czarAttribution?.blockedStage).not.toBe('ORDER_FLOW_GATE');
   });
 });
+
+describe('Timestamp-aligned WFO, quant snapshot parity, and sleeve exit/routing fixes', () => {
+  it('aligns cross-sectional quant snapshots strictly by exact timestamp when symbol histories start on different offsets', () => {
+    const spyRaw = generateRawSeries('SPY', 90, 71).rawCandles;
+    const nvdaRaw = generateRawSeries('NVDA', 90, 72).rawCandles;
+    const aaplRaw = generateRawSeries('AAPL', 90, 73).rawCandles;
+    // Offset NVDA start by 12 bars so array index 50 points to a different timestamp than SPY
+    const panel = {
+      SPY: enrichMarketIntelligence(spyRaw),
+      NVDA: enrichMarketIntelligence(nvdaRaw.slice(12)),
+      AAPL: enrichMarketIntelligence(aaplRaw),
+    };
+    const { seriesBySymbol } = computeCausalQuantSeriesForPanel(panel, { maxTailBars: 100 });
+    const targetTs = spyRaw[55].timestamp;
+    const aligned = extractQuantSnapshotsAtTimestamp(seriesBySymbol, targetTs);
+    expect(aligned.SPY?.timestamp).toBe(targetTs);
+    expect(aligned.NVDA?.timestamp).toBe(targetTs);
+    expect(aligned.AAPL?.timestamp).toBe(targetTs);
+    // NVDA started 12 bars later so its causal history depth at targetTs is 12 bars shorter
+    expect(aligned.NVDA.sampleBars).toBe(aligned.SPY.sampleBars - 12);
+  });
+
+  it('prevents lookahead and cross-timestamp slippage corruption when symbols in runPortfolioWalkForward are misaligned', () => {
+    const spyRaw = generateRawSeries('SPY', 120, 211).rawCandles;
+    const nvdaRaw = generateRawSeries('NVDA', 120, 212).rawCandles;
+    const msftRaw = generateRawSeries('MSFT', 120, 213).rawCandles;
+    // Inject shifted start offset on NVDA and post-close extended-hours tail bar
+    const nvdaShifted = [
+      ...nvdaRaw.slice(10),
+      {
+        ...nvdaRaw[nvdaRaw.length - 1],
+        index: 110,
+        timestamp: '12-24 13:45',
+        isRegularHours: false,
+        volume: 150,
+      },
+    ];
+    const customDs = {
+      SPY: { rawCandles: spyRaw, fingerprint: 'test-spy' },
+      NVDA: { rawCandles: nvdaShifted, fingerprint: 'test-nvda' },
+      MSFT: { rawCandles: msftRaw, fingerprint: 'test-msft' },
+    };
+    const summaries = runPortfolioWalkForward(
+      100000,
+      120,
+      65,
+      2,
+      customDs,
+      undefined,
+      DEFAULT_RISK_LIMITS,
+      ['SPY', 'NVDA', 'MSFT']
+    );
+    expect(summaries.length).toBe(3);
+    for (const s of summaries) {
+      // Aligned RTH timeline strips extended-hours bars and keeps common timestamps finite
+      expect(s.horizonBars).toBeLessThan(120);
+      expect(Number.isFinite(s.oosSlippage)).toBe(true);
+      expect(s.oosSlippage).toBeGreaterThanOrEqual(-5);
+    }
+  });
+
+  it('keeps regime-ensemble Czar 2.1 observational by default and prevents elasticRallyLock from clipping sub-0.6% mean-reversion winners', () => {
+    expect(STRATEGIES['regime-ensemble'].czarIntegrationMode).toBe('observational');
+    expect(STRATEGIES['regime-ensemble'].useCzarFactor).toBe(true);
+    expect(STRATEGIES['regime-ensemble'].useLiveQuantSignals).toBe(true);
+    expect(STRATEGIES['neural-perceptron'].czarIntegrationMode).toBe('active');
+    expect(STRATEGIES['mean-reversion'].czarIntegrationMode).toBe('active');
+
+    const base = enrichMarketIntelligence(generateRawSeries('AAPL', 80, 95).rawCandles);
+    const stalled = base.map((b, idx) =>
+      idx === base.length - 1
+        ? {
+            ...b,
+            zScore20: -0.2,
+            czarFactor: 1.4,
+            czarYield: 0.02,
+            czarFracturePower: -0.15,
+            czarElasticEnergy: 2.2,
+          }
+        : b
+    );
+    const lastClose = stalled[stalled.length - 1].close;
+    // +0.30% unrealized profit should NOT trigger premature elasticRallyLock exit (old 0.002 floor)
+    const holdDec = evaluateModel(
+      'AAPL',
+      stalled,
+      STRATEGIES['mean-reversion'],
+      getDefaultWeightsForStrategy('mean-reversion'),
+      true,
+      0.003,
+      undefined,
+      { barsHeld: 3, avgEntryPrice: lastClose / 1.003, highWaterPrice: lastClose }
+    );
+    expect(holdDec.action).toBe('HOLD');
+  });
+});
+

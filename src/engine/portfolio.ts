@@ -26,6 +26,7 @@ import {
   computeCausalQuantSeriesForPanel,
   computeCrossSectionalQuantSignals,
   extractQuantSnapshotsAtBarPos,
+  extractQuantSnapshotsAtTimestamp,
 } from './intelligence/quantSignals';
 import {
   computeSpectralControlSummary,
@@ -3214,17 +3215,175 @@ function executePortfolioWalkForward(
     Math.min(maxSplit, Math.floor((effectiveBars * inSamplePct) / 100))
   );
 
+  const clockSymbol = symbols.includes('SPY') ? 'SPY' : symbols[0];
+
+  // Detect real multi-symbol timestamp misalignment or extended-hours contamination (e.g. Alpaca IEX).
+  // When aligned (synthetic series / uniform bars), keep the fast index path; otherwise enforce strict
+  // causal timestamp alignment (<= clockTimestamp, RTH-only) so symbols never leak future bars.
+  let hasTimestampMismatch = false;
+  if (symbols.length >= 2) {
+    const refSeries = enrichedBySymbol[clockSymbol] ?? [];
+    for (const sym of symbols) {
+      if (sym === clockSymbol) continue;
+      const s = enrichedBySymbol[sym] ?? [];
+      if (s.length !== refSeries.length) {
+        hasTimestampMismatch = true;
+        break;
+      }
+      for (let k = 0; k < refSeries.length; k++) {
+        if (s[k]?.timestamp !== refSeries[k]?.timestamp) {
+          hasTimestampMismatch = true;
+          break;
+        }
+      }
+      if (hasTimestampMismatch) break;
+    }
+  }
+
+  // Build strict timestamp lookup maps per symbol (used for causal alignment AND accurate oosSlippage)
+  const symTsIndexMap = new Map<SymbolId, Map<string, number>>();
+  for (const sym of symbols) {
+    const arr = hasTimestampMismatch
+      ? (enrichedBySymbol[sym] ?? []).filter((b) => b.isRegularHours !== false)
+      : (enrichedBySymbol[sym] ?? []);
+    if (hasTimestampMismatch && arr.length >= 2) {
+      enrichedBySymbol[sym] = enrichMarketIntelligence(arr);
+    }
+    const m = new Map<string, number>();
+    const finalArr = enrichedBySymbol[sym] ?? [];
+    for (let k = 0; k < finalArr.length; k++) {
+      m.set(finalArr[k].timestamp, k);
+    }
+    symTsIndexMap.set(sym, m);
+  }
+
+  // Build aligned clock timeline when symbols are misaligned
+  let alignedClockTimestamps: string[] | null = null;
+  const epochByClockTs = new Map<string, number>();
+  if (hasTimestampMismatch) {
+    const tsCounts = new Map<string, number>();
+    for (const sym of symbols) {
+      for (const b of enrichedBySymbol[sym] ?? []) {
+        tsCounts.set(b.timestamp, (tsCounts.get(b.timestamp) ?? 0) + 1);
+        if (typeof b.barEpochMs === 'number' && Number.isFinite(b.barEpochMs)) {
+          epochByClockTs.set(b.timestamp, b.barEpochMs);
+        }
+      }
+    }
+    const minCoverage = Math.max(2, Math.floor(symbols.length * 0.8));
+    const refBars = enrichedBySymbol[clockSymbol] ?? [];
+    const candidateClock = refBars
+      .filter((b) => (tsCounts.get(b.timestamp) ?? 0) >= minCoverage)
+      .map((b) => b.timestamp);
+    if (candidateClock.length > warmup + 4) {
+      alignedClockTimestamps = candidateClock;
+    } else {
+      const majCoverage = Math.max(2, Math.floor(symbols.length * 0.5));
+      const majClock = refBars
+        .filter((b) => (tsCounts.get(b.timestamp) ?? 0) >= majCoverage)
+        .map((b) => b.timestamp);
+      if (majClock.length > warmup + 4) {
+        alignedClockTimestamps = majClock;
+      }
+    }
+  }
+
+  const timelineBars = alignedClockTimestamps ? alignedClockTimestamps.length : effectiveBars;
+  const availAligned = timelineBars - warmup;
+  const alignedMargin = Math.min(15, Math.max(2, Math.floor(availAligned / 2)));
+  const effectiveSplitIndex = alignedClockTimestamps
+    ? Math.max(
+        Math.min(timelineBars - 2, warmup + alignedMargin),
+        Math.min(
+          Math.max(Math.min(timelineBars - 2, warmup + alignedMargin), timelineBars - alignedMargin),
+          Math.floor((timelineBars * inSamplePct) / 100)
+        )
+      )
+    : splitIndex;
+
+  const buildCausalPrefixAtStep = (stepIdx: number): Record<SymbolId, Candle[]> => {
+    const pfx = {} as Record<SymbolId, Candle[]>;
+    if (!alignedClockTimestamps) {
+      for (const sym of symbols) {
+        pfx[sym] = enrichedBySymbol[sym].slice(0, stepIdx + 1);
+      }
+      return pfx;
+    }
+    const clockTs = alignedClockTimestamps[stepIdx];
+    const clockEpoch = epochByClockTs.get(clockTs);
+    for (const sym of symbols) {
+      const arr = enrichedBySymbol[sym] ?? [];
+      const exactIdx = symTsIndexMap.get(sym)?.get(clockTs);
+      if (exactIdx !== undefined) {
+        pfx[sym] = arr.slice(0, exactIdx + 1);
+        continue;
+      }
+      if (typeof clockEpoch === 'number' && Number.isFinite(clockEpoch)) {
+        let lo = 0;
+        let hi = arr.length - 1;
+        let best = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const e = arr[mid].barEpochMs;
+          if (typeof e === 'number' && e <= clockEpoch) {
+            best = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (best >= 0) {
+          pfx[sym] = arr.slice(0, best + 1);
+          continue;
+        }
+      }
+      let bestTsIdx = -1;
+      for (let k = arr.length - 1; k >= 0; k--) {
+        if (arr[k].timestamp <= clockTs) {
+          bestTsIdx = k;
+          break;
+        }
+      }
+      if (bestTsIdx >= 0) {
+        pfx[sym] = arr.slice(0, bestTsIdx + 1);
+      }
+    }
+    return pfx;
+  };
+
   const allAttributionRecords: CzarAttributionRecord[] = [];
   const allTrades: TradeFill[] = [];
   const anyUsesQuant = activeStrategies.some((s) => s.useLiveQuantSignals !== false);
+  const maxSymLen = Math.max(
+    effectiveBars,
+    ...symbols.map((s) => enrichedBySymbol[s]?.length ?? 0)
+  );
   const sharedQuantSeries =
     anyUsesQuant && symbols.length >= 2
-      ? computeCausalQuantSeriesForPanel(enrichedBySymbol, { maxTailBars: effectiveBars + 10 }).seriesBySymbol
+      ? computeCausalQuantSeriesForPanel(enrichedBySymbol, { maxTailBars: maxSymLen + 10 }).seriesBySymbol
       : null;
+  const quantTsIndexMap = new Map<string, Map<string, number>>();
+  if (sharedQuantSeries && alignedClockTimestamps) {
+    for (const sym of symbols) {
+      const m = new Map<string, number>();
+      const pts = sharedQuantSeries[sym] ?? [];
+      for (let k = 0; k < pts.length; k++) {
+        m.set(pts[k].timestamp, k);
+      }
+      quantTsIndexMap.set(sym, m);
+    }
+  }
   const quantSnapshotsByBar = new Map<number, Record<SymbolId, QuantSignalSnapshot>>();
   if (sharedQuantSeries) {
-    for (let i = warmup; i < effectiveBars; i++) {
-      quantSnapshotsByBar.set(i, extractQuantSnapshotsAtBarPos(sharedQuantSeries, i));
+    for (let i = warmup; i < timelineBars; i++) {
+      if (alignedClockTimestamps) {
+        quantSnapshotsByBar.set(
+          i,
+          extractQuantSnapshotsAtTimestamp(sharedQuantSeries, alignedClockTimestamps[i], quantTsIndexMap)
+        );
+      } else {
+        quantSnapshotsByBar.set(i, extractQuantSnapshotsAtBarPos(sharedQuantSeries, i));
+      }
     }
   }
   const spectralSummaryByBar = new Map<number, SpectralControlSummary | null>();
@@ -3233,34 +3392,33 @@ function executePortfolioWalkForward(
     const effectiveFeeBps = feeBpsOverride ?? strategy.feeBps;
     const effectiveConfig: StrategyConfig = { ...strategy, feeBps: effectiveFeeBps };
 
-    const initPrefix = {} as Record<SymbolId, Candle[]>;
-    for (const sym of symbols) {
-      initPrefix[sym] = enrichedBySymbol[sym].slice(0, warmup + 1);
-    }
+    const initPrefix = buildCausalPrefixAtStep(warmup);
     let portfolio = createInitialPortfolio(effectiveConfig.id, initialCapital, initPrefix);
     const isEquitySeries: number[] = [];
     const oosEquitySeries: number[] = [];
     const oosTimestamps: string[] = [];
     const totalTimestamps: string[] = [];
-    const clockSymbol = symbols.includes('SPY') ? 'SPY' : symbols[0];
     let oosStartEquity = initialCapital;
 
-    const benchOosReturns = symbols.map((sym) => {
-      const series = enrichedBySymbol[sym];
-      const startPx = series[splitIndex].close;
-      const endPx = series[effectiveBars - 1].close;
-      return ((endPx - startPx) / Math.max(0.01, startPx)) * 100;
-    });
+    const splitPrefixForBench = buildCausalPrefixAtStep(effectiveSplitIndex);
+    const endPrefixForBench = buildCausalPrefixAtStep(timelineBars - 1);
+    const benchOosReturns = symbols
+      .map((sym) => {
+        const startArr = splitPrefixForBench[sym];
+        const endArr = endPrefixForBench[sym];
+        if (!startArr?.length || !endArr?.length) return null;
+        const startPx = startArr[startArr.length - 1].close;
+        const endPx = endArr[endArr.length - 1].close;
+        return ((endPx - startPx) / Math.max(0.01, startPx)) * 100;
+      })
+      .filter((v): v is number => v !== null && Number.isFinite(v));
     const benchmarkOosReturnPct =
       benchOosReturns.reduce((s, v) => s + v, 0) / Math.max(1, benchOosReturns.length);
 
-    for (let i = warmup; i < effectiveBars; i++) {
-      const prefixMarket = {} as Record<SymbolId, Candle[]>;
-      for (const sym of symbols) {
-        prefixMarket[sym] = enrichedBySymbol[sym].slice(0, i + 1);
-      }
-      const inOos = i >= splitIndex;
-      if (i === splitIndex) {
+    for (let i = warmup; i < timelineBars; i++) {
+      const prefixMarket = buildCausalPrefixAtStep(i);
+      const inOos = i >= effectiveSplitIndex;
+      if (i === effectiveSplitIndex) {
         oosStartEquity = computeTotalEquity(portfolio, prefixMarket);
         // Isolate IS CUSUM lock & collapsed EV calibration from poisoning OOS while keeping learned weights frozen
         portfolio = {
@@ -3280,8 +3438,9 @@ function executePortfolioWalkForward(
       const markedPositions = { ...portfolio.positions };
       for (const sym of symbols) {
         const p = markedPositions[sym];
-        if (p && p.quantity > 0) {
-          const px = prefixMarket[sym][prefixMarket[sym].length - 1].close;
+        const symBars = prefixMarket[sym];
+        if (p && p.quantity > 0 && symBars && symBars.length > 0) {
+          const px = symBars[symBars.length - 1].close;
           markedPositions[sym] = {
             ...p,
             marketPrice: px,
@@ -3364,9 +3523,11 @@ function executePortfolioWalkForward(
         portfolio = { ...portfolio, maxDrawdownPct: dd };
       }
 
-      const barTs = enrichedBySymbol[clockSymbol]?.[i]?.timestamp ?? '';
+      const barTs = alignedClockTimestamps
+        ? alignedClockTimestamps[i]
+        : (enrichedBySymbol[clockSymbol]?.[i]?.timestamp ?? '');
       totalTimestamps.push(barTs);
-      if (i < splitIndex) {
+      if (i < effectiveSplitIndex) {
         isEquitySeries.push(eq);
       } else {
         oosEquitySeries.push(eq);
@@ -3379,10 +3540,7 @@ function executePortfolioWalkForward(
       allTrades.push(...portfolio.trades);
     }
 
-    const endMarket = {} as Record<SymbolId, Candle[]>;
-    for (const sym of symbols) {
-      endMarket[sym] = enrichedBySymbol[sym].slice(0, effectiveBars);
-    }
+    const endMarket = buildCausalPrefixAtStep(timelineBars - 1);
     const finalEquity = computeTotalEquity(portfolio, endMarket);
     const isEndEquity = isEquitySeries[isEquitySeries.length - 1] ?? initialCapital;
     const inSampleReturnPct = ((isEndEquity - initialCapital) / initialCapital) * 100;
@@ -3401,12 +3559,23 @@ function executePortfolioWalkForward(
     };
 
     const barPosByTimestamp = new Map<string, number>();
-    const clockSeries = enrichedBySymbol[clockSymbol] ?? [];
-    for (let k = 0; k < clockSeries.length; k++) {
-      barPosByTimestamp.set(clockSeries[k].timestamp, k);
+    if (alignedClockTimestamps) {
+      for (let k = 0; k < alignedClockTimestamps.length; k++) {
+        barPosByTimestamp.set(alignedClockTimestamps[k], k);
+      }
+    } else {
+      const clockSeries = enrichedBySymbol[clockSymbol] ?? [];
+      for (let k = 0; k < clockSeries.length; k++) {
+        barPosByTimestamp.set(clockSeries[k].timestamp, k);
+      }
     }
     const resolveTradeBarPos = (ts?: string, fallbackIdx?: number): number => {
       if (ts && barPosByTimestamp.has(ts)) return barPosByTimestamp.get(ts)!;
+      if (alignedClockTimestamps && ts) {
+        for (let k = alignedClockTimestamps.length - 1; k >= 0; k--) {
+          if (alignedClockTimestamps[k] <= ts) return k;
+        }
+      }
       return typeof fallbackIdx === 'number' && Number.isFinite(fallbackIdx) ? fallbackIdx : -1;
     };
 
@@ -3431,25 +3600,31 @@ function executePortfolioWalkForward(
       if (t.realizedPnl === null) continue;
       const matchedEntry = latestBuyBySymbol.get(t.symbol);
       const exitBarPos = resolveTradeBarPos(t.timestamp, t.candleIndex);
+      const entryTs = t.entryTimestamp ?? matchedEntry?.timestamp;
       const entryBarPos = t.entryTimestamp
         ? resolveTradeBarPos(t.entryTimestamp, matchedEntry?.candleIndex)
         : resolveTradeBarPos(matchedEntry?.timestamp, matchedEntry?.candleIndex);
 
-      if (exitBarPos >= splitIndex) {
+      if (exitBarPos >= effectiveSplitIndex) {
         oosClosedTrades.push(t);
-        if (entryBarPos >= splitIndex) {
+        if (entryBarPos >= effectiveSplitIndex) {
           oosEnteredTradeCount += 1;
         } else {
           oosBoundaryCarryOverCount += 1;
         }
         const symSeries = enrichedBySymbol[t.symbol];
+        const symMap = symTsIndexMap.get(t.symbol);
+        const symEntryIdx =
+          entryTs && symMap?.has(entryTs) ? symMap.get(entryTs)! : entryBarPos;
+        const symExitIdx =
+          t.timestamp && symMap?.has(t.timestamp) ? symMap.get(t.timestamp)! : exitBarPos;
         const entryRawClose =
-          symSeries && entryBarPos >= 0 && entryBarPos < symSeries.length
-            ? symSeries[entryBarPos].close
+          symSeries && symEntryIdx >= 0 && symEntryIdx < symSeries.length
+            ? symSeries[symEntryIdx].close
             : (t.entryPrice ?? matchedEntry?.price ?? t.price);
         const exitRawClose =
-          symSeries && exitBarPos >= 0 && exitBarPos < symSeries.length
-            ? symSeries[exitBarPos].close
+          symSeries && symExitIdx >= 0 && symExitIdx < symSeries.length
+            ? symSeries[symExitIdx].close
             : t.price;
         const grossRaw = (exitRawClose - entryRawClose) * t.quantity;
         const tradeFees = (t.entryFee ?? matchedEntry?.fee ?? 0) + t.fee;
@@ -3543,7 +3718,7 @@ function executePortfolioWalkForward(
       strategyId: effectiveConfig.id,
       strategyVersion: effectiveConfig.version,
       strategyName: effectiveConfig.name,
-      horizonBars: effectiveBars,
+      horizonBars: timelineBars,
       inSamplePct,
       feeBps: effectiveFeeBps,
       inSampleReturnPct,
@@ -3601,7 +3776,7 @@ function executePortfolioWalkForward(
           marketBySymbol: enrichedBySymbol,
           attributionRecords: allAttributionRecords,
           closedTrades: allTrades,
-          splitIndex,
+          splitIndex: effectiveSplitIndex,
           scope: diagnosticScope,
         })
       : null,

@@ -190,7 +190,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     useLiveQuantSignals: true,
     metaThreshold: 0.45,
     maxHoldingBars: 18,
-    czarIntegrationMode: 'active',
+    czarIntegrationMode: 'observational',
     sleeveMode: 'live',
     evBufferMultiplier: 0.35,
     minEvFloorBps: 5,
@@ -2310,7 +2310,7 @@ export function evaluateModel(
         (czarPreEval.context.elasticState === 'elastic-stall' ||
           (czarPreEval.context.czarFactor >= 1.0 &&
             czarPreEval.context.czarFracturePower <= -0.08)) &&
-        unrealizedPnlPct >= 0.002;
+        unrealizedPnlPct >= Math.max(0.006, guards.stopLossPct * 0.55);
       const minMrProfitPct = Math.max(guards.stopLossPct * 1.05, guards.takeProfitPct * 0.55);
       const reversionHit =
         (zScore20 >= 0.45 && unrealizedPnlPct >= minMrProfitPct) ||
