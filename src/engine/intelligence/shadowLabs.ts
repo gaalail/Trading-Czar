@@ -1,3 +1,5 @@
+import { getUsMarketCloseScheduleForTimestamp } from '../data/marketCalendar';
+import { getEtMinutesFromTimestamp } from '../risk';
 import { computeSessionCensoring, DEFAULT_STRATEGY_META_WEIGHTS } from '../strategies';
 import type { StrategyId } from '../types';
 import type { WfoShadowRow } from './shadowCsvAnalyzer';
@@ -240,7 +242,18 @@ function computeMetaSlice(
       const censoring =
         typeof r.metaSessionCensoring === 'number' && Number.isFinite(r.metaSessionCensoring)
           ? r.metaSessionCensoring
-          : computeSessionCensoring(r.openedAt, true);
+          : (() => {
+              const strict = computeSessionCensoring(r.openedAt, true);
+              if (strict > 0 || getEtMinutesFromTimestamp(r.openedAt) !== null) return strict;
+              const assumedMins = getEtMinutesFromTimestamp(r.openedAt, { assumeNaiveTimezone: 'America/New_York' });
+              if (assumedMins === null) return 0;
+              const { flattenMins } = getUsMarketCloseScheduleForTimestamp(r.openedAt);
+              const remainingBars = Math.max(0, Math.floor((flattenMins - (assumedMins + 15)) / 15));
+              if (remainingBars >= 12) return 0;
+              return Number(
+                Math.min(1, Math.max(0, 1 - Math.sqrt(remainingBars / 12))).toFixed(4)
+              );
+            })();
       const pUncensored =
         typeof r.metaUncensoredProb === 'number' && Number.isFinite(r.metaUncensoredProb)
           ? r.metaUncensoredProb

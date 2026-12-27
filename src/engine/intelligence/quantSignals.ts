@@ -1140,7 +1140,7 @@ export function computeLiveHorizonValidation(
       if (offset < 0) continue;
 
       // Step by max(1, Math.min(4, h)) to mitigate heavy overlapping autocorrelation while preserving live sample size
-      const step = h >= 4 ? 2 : 1;
+      const step = Math.max(1, Math.min(4, h));
       for (let i = 16; i + h < qSeries.length; i += step) {
         const pt = qSeries[i];
         if (!pt.quantEligible) continue;

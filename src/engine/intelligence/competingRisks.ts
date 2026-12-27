@@ -1,4 +1,5 @@
 import { getUsMarketCloseScheduleForTimestamp } from '../data/marketCalendar';
+import { getEtMinutesFromTimestamp } from '../risk';
 import type {
   Candle,
   CompetingRisksShadowPrediction,
@@ -10,12 +11,7 @@ import type {
 } from '../types';
 
 function parseEtMinutesFromTimestamp(timestamp: string): number | null {
-  const m = timestamp.match(/(\d{2}):(\d{2})$/);
-  if (!m) return null;
-  const hh = Number(m[1]);
-  const mm = Number(m[2]);
-  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
-  return hh * 60 + mm;
+  return getEtMinutesFromTimestamp(timestamp);
 }
 
 function clamp(value: number, min: number, max: number): number {

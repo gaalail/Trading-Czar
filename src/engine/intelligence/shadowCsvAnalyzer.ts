@@ -336,7 +336,7 @@ export function buildShadowDatasetFromAttributionRecords(
 
   records.forEach((rec, i) => {
     const openedAt = rec.openedAtTimestamp || '';
-    const [openedDateRaw, openedTimeRaw] = openedAt.split(' ');
+    const [openedDateRaw, openedTimeRaw] = openedAt.trim().split(/[\sT]+/);
     const openedDate = openedDateRaw || openedAt || 'Unknown';
     const openedTime = openedTimeRaw || '00:00';
     const regime = rec.regime || 'Unknown';
@@ -581,7 +581,7 @@ export function parseWfoShadowCsv(
     const openedAt = getAny(cols, ['OpenedAt']);
     if (!strategy || !symbol || !openedAt) continue;
 
-    const [openedDateRaw, openedTimeRaw] = openedAt.split(' ');
+    const [openedDateRaw, openedTimeRaw] = openedAt.trim().split(/[\sT]+/);
     const openedDate = openedDateRaw || openedAt;
     const openedTime = openedTimeRaw || '00:00';
     const regime = getAny(cols, ['Regime']) || 'Unknown';

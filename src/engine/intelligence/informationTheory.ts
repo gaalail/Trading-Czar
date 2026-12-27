@@ -228,9 +228,9 @@ export function evaluateConditionalMutualInformation(params: {
   const mmBias = Math.max(0, dfFull - dfBase) / (2 * n * Math.LN2);
   const cmiBiasCorrectedBits = Math.max(0, cmiRawBits - mmBias);
 
-  // Within-stratum permutation-shuffle baseline (24 permutations)
+  // Within-stratum permutation-shuffle baseline (64 deterministic permutations)
   const rng = createSeededPrng(seed);
-  const numShuffles = 24;
+  const numShuffles = 64;
   const nullCmis: number[] = [];
   const shuffledCombined = new Array<number>(n);
 

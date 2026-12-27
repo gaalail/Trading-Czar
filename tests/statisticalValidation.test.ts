@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { computeCpcvShadowReport } from '../src/engine/intelligence/advancedShadowLabs';
-import type { WfoShadowRow } from '../src/engine/intelligence/shadowCsvAnalyzer';
+import {
+  createInitialCompetingRisksState,
+  evaluateCompetingRisksShadow,
+} from '../src/engine/intelligence/competingRisks';
+import { parseWfoShadowCsv, type WfoShadowRow } from '../src/engine/intelligence/shadowCsvAnalyzer';
+import { computeMetaCalibrationShadowLab } from '../src/engine/intelligence/shadowLabs';
 import {
   computeCpcvPboDiagnostics,
   computeDeflatedSharpeRatio,
@@ -11,7 +16,11 @@ import {
   normalCdf,
 } from '../src/engine/intelligence/statisticalValidation';
 import { evaluateUniverseEligibility } from '../src/engine/intelligence/universe';
-import { computeSessionCensoring, computeSessionOrderFlowMetrics } from '../src/engine/strategies';
+import {
+  computeSessionCensoring,
+  computeSessionOrderFlowMetrics,
+  STRATEGY_LIST,
+} from '../src/engine/strategies';
 import type { Candle, RawCandle } from '../src/engine/types';
 
 function makeSeededRng(seed: number): () => number {
@@ -271,5 +280,62 @@ describe('CPCV embargo endSeq, early-close censoring, and YYYY-MM-DD session bou
     expect(rec).toBeDefined();
     expect(rec!.exclusionReasons.some((e) => e.includes('Abnormal bar jump'))).toBe(false);
     expect(rec!.eligibleForTrading).toBe(true);
+  });
+
+  it('parses ET-tagged timestamps properly in evaluateCompetingRisksShadow on early-close days', () => {
+    const cfg = STRATEGY_LIST[0];
+    const baseCandle = {
+      index: 10,
+      timestamp: '2026-12-24 12:30 ET',
+      open: 100,
+      high: 100.5,
+      low: 99.5,
+      close: 100.1,
+      volume: 100000,
+      isRegularHours: true,
+      atr14: 0.45,
+      atrPct20Norm: 1.0,
+    } as unknown as Candle;
+    const res = evaluateCompetingRisksShadow({
+      candle: baseCandle,
+      config: cfg,
+      guards: { stopLossPct: 0.008, takeProfitPct: 0.014, sizeScale: 1 },
+      effectiveMaxBars: 12,
+      postCzarBuyProb: 0.55,
+      state: createInitialCompetingRisksState(),
+    });
+    expect(res.truncationMode).toBe('EOD');
+    expect(res.remainingMinutesToFlatten).toBe(0);
+    expect(res.horizonBars).toBe(1);
+  });
+
+  it('splits ISO T-separated OpenedAt timestamps cleanly in parseWfoShadowCsv', () => {
+    const csv = [
+      'Strategy,Symbol,OpenedAt,Status,FinalAction,BlockedStage,VirtualNetPnlPct',
+      'neural-perceptron,AAPL,2026-12-24T14:30,RESOLVED,BUY,NONE,0.25',
+    ].join('\n');
+    const ds = parseWfoShadowCsv(csv, 'iso-test.csv');
+    expect(ds.rows[0].openedDate).toBe('2026-12-24');
+    expect(ds.rows[0].openedTime).toBe('14:30');
+  });
+
+  it('recovers offline session censoring for naive YYYY-MM-DD CSV timestamps in computeMetaCalibrationShadowLab', () => {
+    const rows: WfoShadowRow[] = Array.from({ length: 6 }, (_, i) =>
+      makeShadowRow({
+        rowNumber: i + 1,
+        openedAt: '2026-12-24 12:30',
+        openedDate: '2026-12-24',
+        openedTime: '12:30',
+        openedIndex: i,
+        metaPassProb: 0.4,
+        metaSessionCensoring: undefined,
+        metaUncensoredProb: undefined,
+        virtualNetPnlPct: i % 2 === 0 ? 0.2 : -0.15,
+        outcomeLabel: i % 2 === 0 ? 1 : 0,
+      })
+    );
+    const [all] = computeMetaCalibrationShadowLab(rows);
+    expect(all.censoredRowsCount).toBe(6);
+    expect(all.uncensoredAvgPredPct).toBeGreaterThan(all.avgPredPct);
   });
 });
