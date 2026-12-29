@@ -88,6 +88,9 @@ import type {
   ValidationStatus,
 } from './types';
 
+/** Minimum net return (+10 bps) required to label an outcome positive during online Meta-Labeler training. */
+const META_LABEL_WIN_THRESHOLD_PCT = 0.001;
+
 function snapshotQuantFillTelemetry(
   q?: QuantSignalSnapshot,
   fallbackEntry?: EntryFeatureSnapshot
@@ -889,13 +892,15 @@ export function executeOrder(
       )
     : portfolio.weights;
 
+  const netRealizedPctForMeta = realized / entryNotional;
+  const metaTrainLabel: 0 | 1 = netRealizedPctForMeta > META_LABEL_WIN_THRESHOLD_PCT ? 1 : 0;
   const metaScale = nextCusumState.cusumLocked ? 0.5 : 1;
   const nextMetaWeights =
     origin === 'AI' && config.useMetaLabeling
       ? adaptMetaWeights(
           portfolio.metaWeights,
           currentPos.entryFeatures ?? candles,
-          tripleBarrierLabel,
+          metaTrainLabel,
           Math.max(0.05, config.learningRate),
           realized,
           metaScale,
@@ -1365,12 +1370,14 @@ function advanceAndRecordShadowTrades(
         dedupScale
       );
 
+      const metaTrainLabel: 0 | 1 =
+        outcome.virtualPnlPct > META_LABEL_WIN_THRESHOLD_PCT ? 1 : 0;
       const virtualRealized = outcome.virtualPnlPct * 20000;
       if (config.useMetaLabeling) {
         metaWeights = adaptMetaWeights(
           metaWeights,
           shadow.entryFeatures,
-          label,
+          metaTrainLabel,
           Math.max(0.05, config.learningRate),
           virtualRealized,
           dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
@@ -1798,12 +1805,14 @@ export function resolveEodOpenTelemetry(
       dedupScale
     );
 
+    const metaTrainLabel: 0 | 1 =
+      outcome.virtualPnlPct > META_LABEL_WIN_THRESHOLD_PCT ? 1 : 0;
     const virtualRealized = outcome.virtualPnlPct * 20000;
     if (config.useMetaLabeling) {
       metaWeights = adaptMetaWeights(
         metaWeights,
         shadow.entryFeatures,
-        label,
+        metaTrainLabel,
         Math.max(0.05, config.learningRate),
         virtualRealized,
         dedupScale * (cusumState.cusumLocked ? 0.5 : 1),
@@ -2861,10 +2870,12 @@ function simulateSingleSymbolWalkForward(params: {
           );
         }
         if (strategy.useMetaLabeling) {
+          const metaTrainLabel: 0 | 1 =
+            pnl / posNotional > META_LABEL_WIN_THRESHOLD_PCT ? 1 : 0;
           metaWeights = adaptMetaWeights(
             metaWeights,
             entryFeatures ?? slice,
-            label,
+            metaTrainLabel,
             Math.max(0.05, strategy.learningRate),
             pnl,
             cusumState.cusumLocked ? 0.5 : 1,

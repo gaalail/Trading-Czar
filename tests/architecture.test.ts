@@ -7527,7 +7527,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     // 1. Default lane assignments match tentative rework
     expect(STRATEGIES['regime-ensemble'].sleeveMode).toBe('live');
     expect(STRATEGIES['neural-perceptron'].sleeveMode).toBe('live');
-    expect(STRATEGIES['mean-reversion'].sleeveMode).toBe('shadow-only');
+    expect(STRATEGIES['mean-reversion'].sleeveMode).toBe('live');
     expect(STRATEGIES['neural-perceptron'].minEvFloorBps).toBe(12);
     expect(STRATEGIES['neural-perceptron'].evBufferMultiplier).toBe(0.85);
     expect(STRATEGIES['neural-perceptron'].stopLossPct).toBe(0.008);
@@ -8228,7 +8228,8 @@ describe('Timestamp-aligned WFO, quant snapshot parity, and sleeve exit/routing 
     expect(STRATEGIES['regime-ensemble'].useCzarFactor).toBe(true);
     expect(STRATEGIES['regime-ensemble'].useLiveQuantSignals).toBe(true);
     expect(STRATEGIES['neural-perceptron'].czarIntegrationMode).toBe('active');
-    expect(STRATEGIES['mean-reversion'].czarIntegrationMode).toBe('active');
+    expect(STRATEGIES['mean-reversion'].czarIntegrationMode).toBe('observational');
+    expect(STRATEGIES['mean-reversion'].useCzarFactor).toBe(false);
 
     const base = enrichMarketIntelligence(generateRawSeries('AAPL', 80, 95).rawCandles);
     const stalled = base.map((b, idx) =>
@@ -8248,7 +8249,7 @@ describe('Timestamp-aligned WFO, quant snapshot parity, and sleeve exit/routing 
     const holdDec = evaluateModel(
       'AAPL',
       stalled,
-      STRATEGIES['mean-reversion'],
+      { ...STRATEGIES['mean-reversion'], useCzarFactor: true, czarIntegrationMode: 'active' },
       getDefaultWeightsForStrategy('mean-reversion'),
       true,
       0.003,
