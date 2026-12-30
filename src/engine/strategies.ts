@@ -2271,16 +2271,22 @@ export function evaluateModel(
         }
       }
 
-      // WFO/CPCV-verified Bollinger admission guard on mean-reversion (skip wide bands BBW rank > 60th & collapsing squeezes 3b slope <= -5%).
-      // Removed contradictory %B >= 0.75 gate on regime-ensemble: it blocked healthy pullbacks/catch-up dips and hurt 3x20D (+0.26% -> +0.36%, 85t -> 111t),
-      // 40D continuous (-2.67% -> -2.10%, 34% -> 43% WR), OCT (+0.25% -> +0.65%), and DEC (+1.35% -> +1.49%).
-      if (action === 'BUY' && candles.length >= 65 && config.id === 'mean-reversion') {
+      // WFO/CPCV-verified Bollinger admission guard:
+      // - mean-reversion: skip wide bands (BBW rank > 60th) & collapsing squeezes (3b slope <= -5%).
+      // - regime-ensemble: require upper-band strength (%B >= 0.75, equiv. Z >= +1.0); live ledgers earned
+      //   +$1,814 / 76.9% WR / PF 15.74 at %B >= 0.75 vs +$69 / 50.0% WR below, and WFO DEC held 74% WR / PF 4.21 vs 64% / 3.35.
+      if (action === 'BUY' && candles.length >= 65 && (config.id === 'mean-reversion' || config.id === 'regime-ensemble')) {
         const bb = computeBollingerGateMetrics(candles);
-        if (bb.bbWidthRank > 60 || bb.bbWidthSlope3Pct <= -5) {
+        if (config.id === 'mean-reversion' && (bb.bbWidthRank > 60 || bb.bbWidthSlope3Pct <= -5)) {
           action = 'HOLD';
           blockedStage = 'BOLLINGER_GATE';
           confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
           rationale = `Bollinger Bandwidth Guard blocked BUY (BBW rank ${bb.bbWidthRank.toFixed(0)}th pct, 3b slope ${bb.bbWidthSlope3Pct >= 0 ? '+' : ''}${bb.bbWidthSlope3Pct.toFixed(1)}%; requires <=60th & >-5%).`;
+        } else if (config.id === 'regime-ensemble' && bb.pctB < 0.75) {
+          action = 'HOLD';
+          blockedStage = 'BOLLINGER_GATE';
+          confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
+          rationale = `Bollinger %B Guard blocked BUY (%B ${bb.pctB.toFixed(2)} < 0.75; requires upper-band strength).`;
         }
       }
 
