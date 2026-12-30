@@ -142,7 +142,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
     version: '1.9.2',
     name: 'Mean-Reversion Z-Score',
     summary:
-      'Live elastic mean-reversion sleeve with Czar Factor observational-only, live RLE/LAA/CIS/VTP overlay, +10bp Meta-Labeler training target, order-flow turn guard, and EV/Kelly gate.',
+      'Live elastic mean-reversion sleeve with Czar Factor observational-only, live RLE/LAA/CIS/VTP overlay, net-positive Meta-Labeler training target, order-flow turn guard, and EV/Kelly gate.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,

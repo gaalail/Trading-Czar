@@ -88,8 +88,8 @@ import type {
   ValidationStatus,
 } from './types';
 
-/** Minimum net return (+10 bps) required to label an outcome positive during online Meta-Labeler training. */
-const META_LABEL_WIN_THRESHOLD_PCT = 0.001;
+/** Minimum net return (> 0%) required to label an outcome positive during online Meta-Labeler training. */
+const META_LABEL_WIN_THRESHOLD_PCT = 0;
 
 function snapshotQuantFillTelemetry(
   q?: QuantSignalSnapshot,
