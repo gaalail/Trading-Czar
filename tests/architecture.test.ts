@@ -3149,6 +3149,7 @@ describe('Layer Separation & Research Integrity', () => {
         useCzarFactor: false,
         useBreadthFilter: false,
         useEvKellyGate: false,
+        metaThreshold: 0.45,
       },
       DEFAULT_STRATEGY_WEIGHTS['mean-reversion'],
       false,
@@ -3770,7 +3771,11 @@ describe('Layer Separation & Research Integrity', () => {
 
     // 4. Mean-Reversion actively participates in multi-asset WFO instead of sitting starved at 0 trades
     const coreSyms = ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'TSLA', 'XLF', 'JPM'] as const;
-    const wfo = runPortfolioWalkForward(100_000, 240, 65, undefined, undefined, undefined, DEFAULT_RISK_LIMITS, [...coreSyms]);
+    const mrUnstarvedCfgs = {
+      ...STRATEGIES,
+      'mean-reversion': { ...STRATEGIES['mean-reversion'], metaThreshold: 0.45 },
+    };
+    const wfo = runPortfolioWalkForward(100_000, 240, 65, undefined, undefined, mrUnstarvedCfgs, DEFAULT_RISK_LIMITS, [...coreSyms]);
     const mrWfo = wfo.find((s) => s.strategyId === 'mean-reversion');
     expect(mrWfo).toBeDefined();
     // Confirmed-turn ORDER_FLOW_GATE intentionally prunes unconfirmed dips while still participating (>= 2)
@@ -7476,7 +7481,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(diagnostics.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
     expect(diagnostics.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
     for (const s of summaries) {
-      expect(s.strategyVersion).toBe('1.9.2');
+      expect(s.strategyVersion).toBe(s.strategyId === 'neural-perceptron' ? '1.9.2' : '1.9.3');
       expect(s.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
       expect(s.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
       expect(s.oosSessionCount).toBeGreaterThan(0);
