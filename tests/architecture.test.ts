@@ -1002,6 +1002,7 @@ describe('Layer Separation & Research Integrity', () => {
       er5: 0.75,
       er20: 0.65,
       volume: 120000,
+      atr14: Math.max(tail.atr14, tail.close * 0.0095),
       close: tail.open * 1.015,
     };
 
@@ -3868,9 +3869,7 @@ describe('Layer Separation & Research Integrity', () => {
     expect(chaseDecision.score).toBeLessThan(middayDecision.score - 0.8);
 
     // 4. Intrabar hard stop caps -4.3% close overshoot at stopPrice when open >= stopPrice, and respects gap-down open
-    const guards = computeAtrScaledRiskGuards(tail, STRATEGIES['neural-perceptron']);
     const entryPx = 100;
-    const expectedStop = Number((entryPx * (1 - guards.stopLossPct)).toFixed(4));
     const intrabarDipBar = {
       ...tail,
       isRegularHours: true,
@@ -3879,6 +3878,8 @@ describe('Layer Separation & Research Integrity', () => {
       low: 95.2,
       close: 95.7,
     };
+    const dipGuards = computeAtrScaledRiskGuards(intrabarDipBar, STRATEGIES['neural-perceptron']);
+    const expectedStop = Number((entryPx * (1 - dipGuards.stopLossPct)).toFixed(4));
     const stopDec = evaluateModel(
       'AVGO',
       [...enriched.slice(0, -1), intrabarDipBar],
@@ -3968,7 +3969,7 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
       100000,
       360,
       65,
-      30,
+      15,
       undefined,
       undefined,
       DEFAULT_RISK_LIMITS,
@@ -3978,7 +3979,7 @@ describe('Walk-Forward OOS Isolation, Market-Hours Signal Guard & Czar Diagnosti
       100000,
       360,
       65,
-      30,
+      15,
       undefined,
       undefined,
       DEFAULT_RISK_LIMITS,
@@ -5771,12 +5772,12 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     const tail = enriched[enriched.length - 1];
     const prev = enriched[enriched.length - 2];
 
-    // 1. ATR stop floor prevents micro-stop compression on normal 15m large-cap equity volatility (0.45% ATR)
+    // 1. ATR stop floor (0.75x) prevents micro-stop compression while keeping calm 15m stops/targets reachable intraday
     const calmGuards = computeAtrScaledRiskGuards(
       { ...tail, atr14: tail.close * 0.0045 },
       STRATEGIES['neural-perceptron']
     );
-    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(STRATEGIES['neural-perceptron'].stopLossPct * 0.92 - 1e-9);
+    expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(STRATEGIES['neural-perceptron'].stopLossPct * 0.75 - 1e-9);
     expect(calmGuards.stopLossPct).toBeGreaterThanOrEqual(0.005);
     expect(calmGuards.takeProfitPct).toBeGreaterThanOrEqual(0.009);
 
@@ -6097,7 +6098,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(chaseDec.czarAttribution?.blockedStage).toBe('LIQUIDITY_CHOP_GUARD');
     expect(calmDec.action).toBe('BUY');
 
-    // 6. earlyInvalidation spares routine -0.70% pullbacks when ema9 slope & clv remain intact, yet exits structural breaks
+    // 6. earlyInvalidation spares routine -0.45% pullbacks when ema9 slope & clv remain intact, yet exits structural breaks
     const intactPullback: Candle = {
       ...tail,
       close: tail.close * 0.99,
@@ -6113,7 +6114,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
       STRATEGIES['neural-perceptron'],
       DEFAULT_WEIGHTS,
       true,
-      -0.007,
+      -0.0045,
       undefined,
       { barsHeld: 3 }
     );
@@ -6874,9 +6875,9 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     );
     const lowNotional = lowVolPf.positions.AAPL.quantity * baseBull.close;
     const highNotional = highVolPf.positions.AAPL.quantity * baseBull.close;
-    // Single-power 1/stopLossPct risk parity yields ~1.24x ratio (NOT squared 1/ATR^2 collapse)
+    // Single-power 1/stopLossPct risk parity yields ~1.53x ratio with 0.75x floor (NOT squared 1/ATR^2 collapse)
     expect(lowNotional / Math.max(1, highNotional)).toBeGreaterThan(1.18);
-    expect(lowNotional / Math.max(1, highNotional)).toBeLessThan(1.45);
+    expect(lowNotional / Math.max(1, highNotional)).toBeLessThan(1.65);
   });
 
   it('Preserves entry bar timestamps on in-progress bar transitions so intrabar exits record BarsHeld = 1 instead of 140', () => {

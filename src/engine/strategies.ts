@@ -219,10 +219,10 @@ export function computeAtrScaledRiskGuards(
     };
   }
   const atrPct = candle.atr14 / Math.max(0.01, candle.close);
-  // 1.05% reflects real 15-min large-cap US equity ATR baseline; 0.92x stop floor avoids noise stop-outs on 2-4 bar entries
+  // 1.05% reflects real 15-min large-cap US equity ATR baseline; 0.75x stop floor (pre-ADR-0011) keeps stops/targets proportional to calm intraday ranges
   const volRatio = atrPct / 0.0105;
   const maxStopScale = config.id === 'mean-reversion' ? 1.38 : 1.28;
-  const stopScale = Math.max(0.92, Math.min(maxStopScale, volRatio));
+  const stopScale = Math.max(0.75, Math.min(maxStopScale, volRatio));
   const sizeScale = Math.max(0.3, Math.min(1.0, 0.0095 / Math.max(0.005, atrPct)));
 
   return {
