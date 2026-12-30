@@ -7999,7 +7999,7 @@ describe('WFO/CPCV-verified Bollinger admission guards', () => {
     expect(ms.bbWidthSlope3Pct).toBeCloseTo(-10, 2);
   });
 
-  it('enforces BOLLINGER_GATE on mean-reversion (BBW rank<=60 & slope>-5%) and regime-ensemble (%B>=0.75) without altering neural-perceptron', () => {
+  it('enforces BOLLINGER_GATE on mean-reversion (BBW rank<=60 & slope>-5%) without blocking regime-ensemble pullbacks or neural-perceptron', () => {
     const { rawCandles } = generateRawSeries('AAPL', 80, 313);
     const base = enrichMarketIntelligence(rawCandles);
     const makeSeries = (opts: { pctB: number; curHalf: number; prev3Half: number; priorHalf: number }) =>
@@ -8070,8 +8070,7 @@ describe('WFO/CPCV-verified Bollinger admission guards', () => {
     const ensCfg = { ...mrCfg, id: 'regime-ensemble' as const };
     const lowPctB = makeSeries({ pctB: 0.62, curHalf: 1.0, prev3Half: 1.0, priorHalf: 1.0 });
     const ensLowDec = evaluateModel('AAPL', lowPctB, ensCfg, getDefaultWeightsForStrategy('regime-ensemble'), false, 0);
-    expect(ensLowDec.action).toBe('HOLD');
-    expect(ensLowDec.czarAttribution?.blockedStage).toBe('BOLLINGER_GATE');
+    expect(ensLowDec.czarAttribution?.blockedStage).not.toBe('BOLLINGER_GATE');
 
     const highPctB = makeSeries({ pctB: 0.82, curHalf: 1.0, prev3Half: 1.0, priorHalf: 1.0 });
     const ensHighDec = evaluateModel('AAPL', highPctB, ensCfg, getDefaultWeightsForStrategy('regime-ensemble'), false, 0);
