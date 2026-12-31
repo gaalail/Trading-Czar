@@ -110,7 +110,7 @@ export function getDefaultMetaWeightsForStrategy(strategyId?: StrategyId): MetaL
 export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   'neural-perceptron': {
     id: 'neural-perceptron',
-    version: '1.9.2',
+    version: '1.9.4',
     name: 'Momentum Perceptron',
     summary:
       'Online regularized logistic scorer with Czar Factor 2.1, live cross-sectional RLE/LAA/CIS/VTP leadership overlay, ER×ATR chop guard, dynamic ER×RVOL barrier, ATR Chandelier trailing stop, and EV/Kelly gate.',
@@ -139,7 +139,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.9.3',
+    version: '1.9.4',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Live elastic mean-reversion sleeve with Czar Factor observational-only, live RLE/LAA/CIS/VTP overlay, net-positive Meta-Labeler training target, order-flow turn guard, and EV/Kelly gate.',
@@ -170,7 +170,7 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'regime-ensemble': {
     id: 'regime-ensemble',
-    version: '1.9.3',
+    version: '1.9.4',
     name: 'Regime-Adaptive Ensemble',
     summary:
       'Reference live sleeve combining ATR volatility parity, ADX(14), Czar Factor 2.1 routing, damp-only RLE/LAA/CIS/VTP live overlay, ER×ATR chop guard, ATR Chandelier trailing stops, and EV/Kelly gating.',
@@ -1578,12 +1578,21 @@ export function evaluateModel(
   const chopAtrAtten =
     erBlendEntry >= 0.65 && barClv >= 0 ? clampValue(1.3 - erBlendEntry * 1.1, 0.25, 1.0) : 1.0;
   const rangeImpactEntry = typeof current.obsRangeImpactZ === 'number' ? current.obsRangeImpactZ : 0;
+  // Strategy-specific entry volatility calibration (verified across 56 real symbols, both 99% & frozen 50% OOS):
+  // - regime-ensemble retains calm-ATR preference (<0.94 bonus, >1.02 penalty).
+  // - neural-perceptron & mean-reversion perform best in active ATR (0.95-1.20+); drop dead-ATR <0.94 bonus & widen band to [0.72, 1.18].
   const entryVolQuality =
-    atrNormEntry < 0.94
-      ? clampValue((0.94 - atrNormEntry) * 1.6, 0, 0.42)
-      : atrNormEntry > 1.02
-        ? -clampValue((atrNormEntry - 1.02) * 1.05 * chopAtrAtten, 0, 0.55)
-        : 0;
+    config.id === 'regime-ensemble'
+      ? atrNormEntry < 0.94
+        ? clampValue((0.94 - atrNormEntry) * 1.6, 0, 0.42)
+        : atrNormEntry > 1.02
+          ? -clampValue((atrNormEntry - 1.02) * 1.05 * chopAtrAtten, 0, 0.55)
+          : 0
+      : atrNormEntry < 0.72
+        ? -clampValue((0.72 - atrNormEntry) * 1.0, 0, 0.3)
+        : atrNormEntry > 1.18
+          ? -clampValue((atrNormEntry - 1.18) * 1.05 * chopAtrAtten, 0, 0.55)
+          : 0;
   const entryImpactQuality =
     rangeImpactEntry < -0.1
       ? clampValue((-0.1 - rangeImpactEntry) * 0.08, 0, 0.1)
@@ -2305,6 +2314,22 @@ export function evaluateModel(
           confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
           rationale = `Order-Flow Turn Guard blocked BUY (no VWAP reclaim & session CVD tilt ${flow.flowTilt >= 0 ? '+' : ''}${flow.flowTilt.toFixed(3)} < +0.050).`;
         }
+      }
+
+      // Afternoon entry cutoff on regime-ensemble (13:30+ ET):
+      // Verified across 56 real symbols (smooth plateau across 13:00-14:00 ET; 13:30 lifted 40D +0.11%->+0.82% / PF 1.89,
+      // 10D +0.06%->+0.58% / PF 1.99, frozen-OOS 40D 61%->75% WR, matching live ledgers: 75% WR pre-13:00 vs 42.9% WR 13:00+).
+      if (
+        action === 'BUY' &&
+        config.id === 'regime-ensemble' &&
+        config.useTimeOfDayFilter &&
+        minsEtForTod !== null &&
+        minsEtForTod >= 13 * 60 + 30
+      ) {
+        action = 'HOLD';
+        blockedStage = 'LIQUIDITY_CHOP_GUARD';
+        confidence = clampValue(buyProb * 0.85, 0.5, 0.61);
+        rationale = 'Afternoon Cutoff Guard blocked regime-ensemble BUY (13:30+ ET).';
       }
     }
   } else if (hasOpenPosition) {

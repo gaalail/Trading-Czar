@@ -7481,7 +7481,7 @@ describe('Phase 1: Equity-Only Universe Expansion, Spectral Correlation Control 
     expect(diagnostics.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
     expect(diagnostics.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
     for (const s of summaries) {
-      expect(s.strategyVersion).toBe(s.strategyId === 'neural-perceptron' ? '1.9.2' : '1.9.3');
+      expect(s.strategyVersion).toBe('1.9.4');
       expect(s.modelProvenance?.czarModel).toBe('2.2-viscous-elastic');
       expect(s.modelProvenance?.codeFingerprint).toBe(CODE_FINGERPRINT);
       expect(s.oosSessionCount).toBeGreaterThan(0);
