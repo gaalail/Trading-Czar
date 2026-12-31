@@ -1,0 +1,692 @@
+I would rework the Ensemble as a coherent conditional strategy, rather than patching the four issues independently. Right now, its primary scorer, regime overlays, entry guards, Meta-Labeler, and risk model can each express a different view of the same market state. The danger is that individually reasonable components combine into a strategy whose actual opportunity set is accidental.
+
+I would preserve the existing RE as a frozen control and build a shadow successor. No live gates, weights, or sizing changes until the successor demonstrates better post-cost expectancy on chronological holdouts.
+
+The design principle would be to separate five decisions:
+1. What market state are we in?
+2. What kind of trade is appropriate in that state?
+3. Is this particular entry worth taking?
+4. What is its expected payoff and risk over the time actually available?
+5. How much capital should it receive relative to the other sleeves?
+Those decisions should share a consistent state representation, but they should not be collapsed into one opaque score.
+1. Rebuild the regime representation first
+I would stop treating isUptrend and isTrendingEnsemble as two independent answers to the same question.
+
+The existing distinction is especially problematic because a bearish, high-ADX market can be classified as range mode by the primary scorer but trend mode by the overlays. That means the system can simultaneously interpret a selloff as a range opportunity and apply trend-oriented quant adjustments.
+
+I would replace both booleans with a shared, causal state vector.
+State dimension	Proposed measurements	What it tells RE
+Directional structure	EMA slope, directional efficiency, ADX, residual trend	Whether movement is directional and persistent
+Volatility state	HAR-style realized volatility, ATR percentile, downside semivariance	Whether the market is quiet, expanding, or stressed
+Cross-sectional structure	SPY correlation, average pairwise correlation, first-PC share, dispersion	Whether stocks are moving independently or as a common market
+Liquidity/impact	Clock-normalized relative volume, range-to-dollar-volume, impact residual	Whether price movement is being absorbed or occurring in fragile conditions
+Session state	Time of day, remaining bars, opening/closing proximity	How much opportunity remains to realize a trade
+Transition state	Changes in volatility, correlation, breadth, and directional efficiency	Whether the previous regime is breaking down
+There is an important distinction here: I would not immediately create six or eight discrete regimes. That would introduce a large number of poorly sampled conditional models.
+
+Instead, I would begin with three trading archetypes:
+- Directional continuation: persistent directional structure, with pullbacks or confirmed expansions.
+- Reversion: weak directional persistence, with displacement from a locally estimated equilibrium.
+- Stress/transition: rapidly changing volatility, deteriorating liquidity, or increasing common-mode movement.
+Let their probabilities be:
+\[
+\boldsymbol{\pi}_t =
+\begin{bmatrix}
+P(T\mid X_t)\\
+P(R\mid X_t)\\
+P(S\mid X_t)
+\end{bmatrix}
+\]
+
+with:
+\[
+\sum_k \pi_{k,t}=1
+\]
+
+The initial implementation should be a regularized multinomial logistic model or another transparent probabilistic classifier. An HMM can be investigated later, but I would not make it the first dependency.
+
+The critical property is that all downstream components receive the same state probabilities. The primary scorer, Quant overlay, Meta-Labeler, and risk model should not independently reinterpret the market.
+
+How to test it: log the old two booleans alongside the new probabilities for every bar. Measure disagreement frequency, trade outcomes in disagreement states, and whether the new representation explains outcomes beyond the existing features. Do not let the state classifier veto trades yet.
+2. Resolve the pullback/Bollinger contradiction
+This is the first actual code-level issue I would investigate.
+
+The specification says:
+- The primary scorer rewards pullbacks, including negative Z-score conditions.
+- The Bollinger guard rejects entries when %B < 0.75.
+- The Meta-Labeler penalizes extended conditions above approximately \(Z=1.45\).
+If the Bollinger bands and Z-score use the same close, window, and standard-deviation convention, then:
+\[
+\%B=\frac{C-BB_L}{BB_U-BB_L}
+\]
+
+For conventional bands at two standard deviations:
+\[
+\%B \approx \frac{1}{2}+\frac{Z}{4}
+\]
+
+Consequently:
+\[
+\%B\geq0.75 \implies Z\geq1
+\]
+
+That is not a pullback requirement. It is an upper-half-of-the-distribution requirement.
+
+The exact equivalence may not hold in your implementation, because the Bollinger and Z-score calculations may use different windows or normalization. That needs to be checked before changing anything.
+
+But if the two are approximately equivalent, the existing system has a structural conflict: it rewards pullback conditions, then rejects much of the pullback region.
+My proposed replacement
+Separate location from confirmation.
+
+A pullback is a location. A reclaim or directional turn is confirmation that the market may be responding to that location.
+
+For the directional expert:
+- Identify a pullback relative to the prevailing trend.
+- Require evidence of stabilization or recovery.
+- Penalize an extended chase rather than requiring the price to already be extended.
+- Distinguish a healthy pullback from a breakdown using residual trend and market breadth.
+For the reversion expert:
+- Identify meaningful displacement from equilibrium.
+- Require evidence of exhaustion, absorption, or reversal.
+- Avoid assuming that an oversold reading alone predicts a rebound.
+For a genuine breakout expert, if one is retained:
+- Require expansion and participation confirmation.
+- Treat a breakout as a separate entry type, not as an accidental consequence of a pullback score.
+The Bollinger measurement can remain useful, but I would turn it into a continuous location feature, perhaps a rolling percentile of %B, rather than a universal hard entry gate.
+
+For example:
+\[
+B_t^{*} =
+\operatorname{PercentileRank}
+\left(
+\%B_t,\ W
+\right)
+\]
+
+That makes the measurement less dependent on assuming that a particular raw %B value has the same significance across different volatility regimes.
+
+I would test three variants against the frozen baseline:
+1. Existing hard %B gate.
+2. %B as a soft scoring feature.
+3. Separate location/confirmation logic for each expert.
+The key measurement is not simply trade count. It is the change in net expectancy, adverse excursion, favorable excursion, and opportunity capture among the entries newly admitted.
+3. Replace the single primary scorer with conditional experts
+I would retain the current ensemble features initially, but separate their functions.
+
+Instead of having one primary composite score with a binary branch, use two primary experts:
+\[
+S_T(X_t)=\text{Directional continuation score}
+\]
+
+\[
+S_R(X_t)=\text{Mean-reversion score}
+\]
+
+The stress state is not necessarily a third alpha expert. Initially, it should influence the confidence and risk assigned to the other two.
+
+The combined expected opportunity becomes:
+\[
+\widehat U_t =
+\pi_{T,t}\widehat U_{T,t}
++
+\pi_{R,t}\widehat U_{R,t}
+\]
+
+where each \(\widehat U_k\) is a predicted net utility, not an arbitrary normalized score.
+
+This is an important change. A score of 0.75 from the trend expert should not automatically be comparable to 0.75 from the reversion expert. They have different outcome distributions.
+
+Each expert needs its own calibration.
+Directional expert
+I would preserve useful existing measurements:
+- EMA structure and slope.
+- MACD acceleration.
+- Directional efficiency.
+- Relative strength against SPY and sector peers.
+- Pullback depth.
+- Volume participation.
+- Residual trend strength.
+But I would examine whether the current feature weights are double-counting the same underlying information. EMA spread, MACD, ADX, and directional efficiency can all partly express persistence. A high composite score may therefore represent repeated measurement of one phenomenon rather than independent confirmation.
+Reversion expert
+I would focus on:
+- Standardized displacement from equilibrium.
+- Deviation from VWAP.
+- Residual displacement relative to SPY.
+- Absorption versus fragile-vacuum conditions.
+- Downside versus upside volatility.
+- Reversal confirmation.
+The reversion expert should distinguish between an individual stock becoming temporarily dislocated and the entire market moving lower. Those are not interchangeable situations.
+Stress state
+I would use stress to reduce confidence in predictions and constrain exposure when conditions become unreliable. It should not automatically mean HOLD.
+
+A high-volatility environment can produce excellent directional opportunities. A quiet environment can produce poor ones. Volatility is a risk characteristic, not a directional signal.
+
+This also avoids making the same mistake as the static CF₂ quadrant experiment: a broad state classification should not become a blunt cash filter without demonstrating that it improves conditional outcomes.
+4. Rebuild the volatility and risk model
+This is where I would make a fairly substantial change.
+
+RE currently has a 35% maximum position, a 1.6% base stop, a 3.2% base target, and ATR scaling. Those settings do not necessarily make it wrong to trade RE, but they leave risk dependent on a relatively static configuration.
+
+I would introduce a separate volatility forecast, initially using a simple HAR-style model.
+
+A heterogeneous autoregressive volatility model uses realized volatility over different horizons:
+\[
+RV_{t+1} =
+\beta_0+
+\beta_1 RV_{t}^{(1)}
++\beta_2 RV_{t}^{(4)}
++\beta_3 RV_{t}^{(16)}
++\epsilon_{t+1}
+\]
+
+Here, the horizons represent short-, medium-, and longer-term realized volatility on the 15-minute series. The exact construction should be tested, including whether realized variance or log realized variance produces better forecasts.
+
+I would compare:
+- Current ATR-based scaling.
+- HAR forecast.
+- HAR with a simple regime interaction.
+- A shrinkage blend of HAR and ATR.
+The purpose is not to introduce another sophisticated predictor. It is to estimate the risk of the next holding period more accurately.
+
+The 2025 Federal Reserve working paper by Kılıç is particularly relevant. It compared HAR-family, regime-switching HAR, and machine-learning volatility forecasts using high-frequency S&P 500 realized volatility. Its findings favored certain regime-switching HAR specifications over the more complex ML alternatives, particularly when predictors were limited. This is a good reason to test a transparent volatility model before adding another neural component. It is a working paper, not a guarantee that the same result transfers to your 15-minute stock universe. 
+Federal Reserve
+
+Position sizing
+I would move away from treating maximum position percentage as the primary risk control.
+
+Define a target dollar risk budget \(B_t\) for each entry. Then:
+\[
+Q_t =
+\min\left(
+Q_{\max},
+\frac{B_t}
+{P_t\cdot d_{\text{stop},t}}
+\right)
+\]
+
+where:
+- \(P_t\) is the entry price.
+- \(d_{\text{stop},t}\) is the stop distance as a fraction of price.
+- \(Q_{\max}\) is the notional position cap.
+The risk budget itself should depend on forecast uncertainty, state, and portfolio exposure.
+
+For example:
+\[
+B_t =
+B_0
+\cdot f_{\text{state}}
+\cdot f_{\text{forecast confidence}}
+\cdot f_{\text{portfolio risk}}
+\]
+
+Each multiplier should be bounded and independently validated. I would not let the confidence model increase exposure above the base risk budget until it has demonstrated reliable calibration.
+
+This also gives you a way to investigate RE's higher volatility without immediately changing its entry logic. You can determine whether the problem is poor trades, oversized trades, or both.
+A better exit horizon
+The current 18-bar vertical barrier is a nominal maximum, not necessarily the actual available opportunity.
+
+For an entry at time \(t\), define:
+\[
+H_t =
+\min\left(
+H_{\text{model}},
+H_{\text{session remaining}},
+H_{\text{maximum permitted}}
+\right)
+\]
+
+An entry near 13:30 has substantially less time before the 15:45 flatten than an entry earlier in the session. The EV model must reflect that.
+
+I would also investigate whether the stop and target should be expressed in forecast-volatility units rather than only ATR-scaled percentages:
+\[
+d_{\text{stop},t}=k_s\widehat{\sigma}_{H,t}
+\]
+
+\[
+d_{\text{target},t}=k_p\widehat{\sigma}_{H,t}
+\]
+
+The constants \(k_s\) and \(k_p\) must be estimated from actual conditional outcome distributions, not chosen to preserve the existing 1:2 ratio.
+
+The existing exits should remain the control. A more sophisticated exit model is not automatically better.
+5. Redesign the Meta-Labeler around the actual outcome
+I would treat this as a separate modeling problem, not simply another weight adjustment.
+
+The current Meta-Labeler has a number of useful features, but its output is being asked to serve several roles:
+- Estimate trade success.
+- Evaluate primary conviction.
+- Evaluate regime suitability.
+- Penalize poor volatility or liquidity.
+- Incorporate Quant and Czar alignment.
+Those roles can become entangled.
+
+I would separate the prediction targets.
+
+Model A: Probability of a profitable trade
+\[
+P(R_{\text{net}}>0\mid X_t)
+\]
+
+Model B: Expected positive payoff
+\[
+E[R_{\text{net}}\mid R_{\text{net}}>0,X_t]
+\]
+
+Model C: Expected negative payoff
+\[
+E[|R_{\text{net}}|\mid R_{\text{net}}\leq0,X_t]
+\]
+
+Together, these allow an actual expected-value estimate:
+\[
+EV_t =
+P_t^+E[R_t^+]
+-
+(1-P_t^+)E[|R_t^-|]
+-
+C_t
+\]
+
+where \(C_t\) includes any costs not already incorporated into the outcome labels. Do not subtract costs twice.
+
+This matters because a model can rank trades well without producing calibrated probabilities. Your earlier MetaPassProb work already exposed that distinction.
+
+I would retain a calibrated probability output, but also measure conditional payoff magnitude. A trade with a 55% probability of making 0.5% and a 45% probability of losing 0.2% has a very different expected value from a trade with the same win probability and a 0.6% loss.
+Calibration architecture
+Use a common model with partially pooled conditional calibration across:
+- Expert type.
+- Session period.
+- Stress state.
+- Possibly broad volatility regime.
+I would not start with separate fully independent models for every combination. The number of observations would fragment quickly.
+
+Measure:
+- Brier score versus the unconditional baseline.
+- Log loss.
+- Calibration intercept and slope.
+- Reliability diagrams.
+- Net expectancy by probability bucket.
+- Calibration stability across chronological windows.
+I would also test whether the target should be net profit above zero or above a meaningful threshold such as +0.1% or +0.2%. Those are different objectives. The target should reflect the minimum economically useful outcome, not whichever threshold gives the best retrospective AUC.
+Competing-risk exits
+There is another important possibility: the current vertical barrier may be doing too much of the work.
+
+Instead of predicting only whether a trade eventually wins or loses, estimate the conditional probability of hitting:
+- Stop loss first.
+- Take profit first.
+- Neither barrier before the time limit.
+This is a competing-risks or first-passage problem.
+
+However, your earlier Competing Risks research showed a substantial concentration of time-stop outcomes. I would not add another complicated survival model until the existing outcome labels, barriers, and time-censoring are audited. The model cannot learn a useful TP/SL distinction if the current strategy almost never realizes those events.
+6. Rework the sequential entry guards
+I would classify the current guards by purpose rather than treating every guard as an equal veto.
+Guard	Proposed role	My treatment
+Extended-hours block	Market/session integrity	Hard veto
+Opening stabilization	Session microstructure	Retain initially; test duration
+Chronically thin liquidity	Execution safety	Hard veto or tightly bounded exception
+Fragile impact spike	Execution risk	Soft penalty unless severe
+Early-open expansion chase	Entry quality	Conditional penalty
+Dead efficiency	Strategy suitability	Expert-specific feature
+Overbought reversal	Reversal risk	Expert-specific penalty
+Meta-Labeler	Trade quality	Probabilistic decision
+EV gate	Economic viability	Hard economic requirement
+Bollinger %B	Price location	Remove as universal veto; test as a feature
+Afternoon cutoff	Available opportunity	Replace with time-dependent horizon and EV
+The most important change is to stop using strategy suitability, market safety, and price-location indicators as if they were the same kind of decision.
+
+For example, low directional efficiency might be a poor condition for the directional expert, but it may be exactly where the reversion expert should be evaluated.
+
+Likewise, fragile liquidity can be a hard constraint because it concerns execution quality, whereas an unfavorable Bollinger position is not inherently a market-integrity failure.
+
+I would preserve the 13:30 cutoff as a control and compare it against a time-dependent expected-value requirement. A late trade should only be eligible if its expected payoff can realistically be achieved within the remaining session. That is more coherent than a universal time cutoff, but it must earn its complexity.
+7. Additional factors worth researching from recent literature
+I would be selective here. There are several useful developments in recent papers, but I would not interpret them as a mandate to add more indicators.
+
+The best candidates are those that fill a missing measurement in RE's existing architecture.
+A. Cross-sectional correlation dynamics
+High priority
+This is probably the most interesting addition for your existing system.
+
+A 2024 paper by Shen and Shi, Intraday Variation in Cross-Sectional Stock Comovement and Impact of Index-Based Strategies, found that correlations among S&P 500 constituents increased substantially as the trading session progressed, while cross-sectional beta dispersion decreased. The authors connect this to changing index-based versus single-stock order flow. 
+IDEAS/RePEc
+
+
+That has a direct implication for RE.
+
+Your current breadth and SPY-correlation features mostly treat market correlation as a static condition or a stock-level penalty. I would investigate whether the change in market-wide commonality provides additional information.
+
+Candidate features:
+\[
+\bar{\rho}_t =
+\frac{2}{N(N-1)}
+\sum_{i<j}\rho_{ij,t}
+\]
+
+\[
+PC1_t =
+\frac{\lambda_{1,t}}{\sum_j\lambda_{j,t}}
+\]
+
+\[
+\Delta PC1_t=PC1_t-PC1_{t-1}
+\]
+
+And a cross-sectional dispersion measure:
+\[
+D_t =
+\operatorname{MAD}
+\left(
+r_{1,t},r_{2,t},\ldots,r_{N,t}
+\right)
+\]
+
+The hypothesis is that rising commonality and falling dispersion indicate that individual-stock signals are becoming less independent. That may change the value of residual strength, breadth, and stock-specific momentum.
+
+I would test:
+1. Current SPY correlation alone.
+2. Rolling average pairwise correlation.
+3. First principal-component share.
+4. Change in commonality.
+5. Commonality interacted with residual strength.
+This is particularly relevant because your CF₂ work already separates common-mode and orthogonal cross-sectional strain. I would avoid simply duplicating that information. The experiment should ask whether intraday changes in commonality add predictive information after controlling for CF₂ A/B/C.
+
+A caveat: a correlation estimate from 55 stocks over a short rolling window can be noisy. Use shrinkage, report coverage and condition numbers, and test whether the feature is stable under changes in the window.
+B. HAR volatility and downside semivariance
+High priority
+I would add downside semivariance as a separate feature rather than relying solely on ATR.
+
+Realized variance can be decomposed into upside and downside contributions:
+\[
+RV_t^+ = \sum_j r_{t,j}^2\mathbf{1}(r_{t,j}>0)
+\]
+
+\[
+RV_t^- = \sum_j r_{t,j}^2\mathbf{1}(r_{t,j}<0)
+\]
+
+The ratio:
+\[
+A_t =
+\frac{RV_t^-+\epsilon}
+{RV_t^++RV_t^-+2\epsilon}
+\]
+
+measures the share of realized variance arising from negative returns.
+
+This is not a directional forecast by itself. It is a measure of volatility asymmetry.
+
+For RE, I would test whether high downside variance changes:
+- Pullback failure probability.
+- Stop-loss hazard.
+- Conditional return distribution.
+- The relative value of trend continuation versus reversion.
+You could also include a volatility-of-volatility feature:
+\[
+VoV_t =
+\operatorname{Std}
+\left(
+RV_{t-W},\ldots,RV_t
+\right)
+\]
+
+This may help identify unstable transitions that ATR alone misses.
+
+The Federal Reserve study above supports testing regime-sensitive HAR models. A separate 2024 study by Branco, Rubesam, and Zevallos found no general, systematic advantage for nonlinear ML models over simpler linear models in realized-volatility forecasting. It also found that no single model dominated all evaluation criteria. That argues for retaining simple baselines and judging these features by economic value, not just prediction error. 
+Federal Reserve+1
+
+C. Liquidity-adjusted price impact
+High priority
+You already have impactZ, relative volume, CLV, and liquidity classifications. I would not add another generic volume indicator.
+
+Instead, I would try to estimate the unexpected price impact of activity.
+
+A simple OHLCV approximation is:
+\[
+I_t =
+\frac{|r_t|}
+{\sqrt{\text{DollarVolume}_t}+\epsilon}
+\]
+
+But this is scale-sensitive and should not be used raw.
+
+I would normalize it against the same time-of-day distribution:
+\[
+I_t^* =
+\frac{
+\log(I_t+\epsilon)-\operatorname{Median}_{slot}
+}{
+1.4826\operatorname{MAD}_{slot}+\epsilon
+}
+\]
+
+Then distinguish:
+- High activity, low price impact: possible absorption.
+- High activity, high price impact: strong repricing or fragile conditions.
+- Low activity, high price impact: possible vacuum.
+- Low activity, low price impact: quiet market.
+This could provide a more direct way to characterize the liquidity environment than relying on a handful of fixed thresholds.
+
+There is recent work on message traffic and short-term illiquidity that finds unexpected high-frequency trader net buying pressure can help forecast changes in liquidity and price impact. However, that research uses order-message information that your current OHLCV feed does not provide. I would not pretend that relative volume is a substitute for actual order-flow imbalance. 
+ScienceDirect
+
+
+For your current data, treat this as an impact proxy. If you later obtain reliable NBBO or order-book data, then actual order-flow imbalance becomes a separate research direction.
+D. Intraday regime classification with generative embeddings
+Second-stage research
+A 2025 paper by Koukorinis, Peters, and Germano combines an HMM with an SVM/multiple-kernel classifier to classify high-frequency financial regimes. The HMM produces a generative representation of temporal market behavior, which the discriminative model then uses for classification. Their study uses high-frequency data from 40 FTSE 100 stocks. 
+Springer Nature Link
+
+
+The useful concept is not necessarily the HMM-SVM architecture itself. It is the separation between:
+- Modeling the temporal structure of the market.
+- Predicting the outcome relevant to the trading decision.
+That is consistent with the state/expert separation I proposed above.
+
+I would consider an HMM only after the transparent state vector establishes a useful baseline. If it cannot outperform the simpler model on chronological holdouts, there is no reason to retain it.
+E. Adaptive event labeling
+Research candidate
+A December 2025 paper, Adaptive Event-Driven Labeling, investigates multi-scale event labeling and adaptive temporal horizons. Its results are interesting, but its own ablations are a useful warning: selective use of components outperformed indiscriminate integration, and removing its causal-inference component improved the reported average Sharpe. 
+MDPI
+
+
+For RE, I would take only the practical idea:
+
+The holding horizon should respond to the volatility and opportunity structure, rather than being identical for every trade.
+
+I would not adopt the paper's complete framework. In particular, I would avoid adding Granger causality, transfer entropy, meta-learning, and multiscale attention simultaneously. That would make it difficult to determine which component actually improves the strategy.
+My priority order
+Candidate	Priority	Reason
+Cross-sectional commonality dynamics	High	Adds a missing market-structure dimension
+HAR volatility + downside semivariance	High	Improves risk and conditional outcome estimation
+Liquidity-adjusted impact residual	High	Refines existing liquidity measurements
+Adaptive holding horizon	High	Aligns EV with actual available time
+HMM state representation	Medium	Potentially useful, but more complexity
+Order-flow imbalance	Later	Requires better market data
+Transfer entropy / causal feature networks	Low	Difficult to justify before simpler conditional tests
+8. Fix candidate ranking and portfolio interaction
+The current RE candidate-ranking rule is unusually simple:
+\[
+Rank = Confidence + QuantNudge + LiquidityNudge
+\]
+
+That is not necessarily bad, but it assumes confidence is comparable across candidates and sufficiently monotonic with realized net return.
+
+I would test three ranking alternatives:
+
+A. Existing ranking
+
+Keep it as the baseline.
+
+B. Expected net value
+\[
+Rank_i = \widehat{EV}_{i,\text{net}}
+\]
+
+This ranks candidates by their estimated economic opportunity rather than their raw probability score.
+
+C. Risk-adjusted expected value
+\[
+Rank_i =
+\frac{\widehat{EV}_{i,\text{net}}}
+{\widehat{\sigma}_{i,H}+\epsilon}
+\]
+
+This favors opportunities with better expected return relative to forecast risk.
+
+I would also test a portfolio-aware adjustment:
+\[
+Rank_i^* =
+Rank_i-\lambda\Delta Risk_i
+\]
+
+where \(\Delta Risk_i\) measures the marginal contribution of the candidate to portfolio risk, including its correlation with existing positions.
+
+This is especially relevant given your 55-symbol universe. A high-confidence candidate that is almost identical to three existing positions may be less valuable than a slightly weaker but genuinely diversifying candidate.
+
+Do not confuse this with simply penalizing high SPY correlation. The relevant quantity is the candidate's marginal contribution to the portfolio's current risk.
+
+I would retain the existing 0.64 confidence blow-off penalty as a separate experimental candidate, rather than assuming it is correct for RE.
+9. What I would actually build, in order
+I would split the work into six experiments, with each one having its own frozen baseline and manifest.
+Phase 1 — Entry geometry
+First
+
+Reconstruct the actual entry surface. Audit the Bollinger/Z-score relationship, score contributions, guard rejection reasons, and candidate eligibility.
+
+Success criterion: establish whether the current entry architecture suppresses its own intended pullback opportunities.
+Phase 2 — Unified regime state
+Second
+
+Implement the shared directional, reversion, and stress probabilities. Initially observational.
+
+Success criterion: demonstrate that the new state representation explains conditional outcomes beyond the current binary regime switches.
+Phase 3 — Volatility and liquidity
+Third
+
+Test HAR, downside semivariance, volatility-of-volatility, cross-sectional commonality, and normalized impact residuals.
+
+Success criterion: improve risk forecasts or conditional outcome forecasts, not simply classification accuracy.
+Phase 4 — Expert and Meta-Labeler
+Fourth
+
+Separate trend and reversion scoring. Train conditional payoff models and calibrate them.
+
+Success criterion: improve net expectancy and calibration without destroying trade participation.
+Phase 5 — Risk and exits
+Fifth
+
+Compare ATR and HAR sizing, volatility-scaled barriers, and time-dependent holding horizons.
+
+Success criterion: improve downside-adjusted performance without obtaining the improvement merely by sitting in cash.
+Phase 6 — Portfolio selection
+Last
+
+Compare raw confidence, net EV, and risk-adjusted ranking with existing portfolio constraints.
+
+Success criterion: improve the quality of selected trades and the aggregate portfolio, not just RE's standalone Sharpe.
+
+10. The validation framework I would insist on
+This is where I would be particularly strict, given the PBO and CPCV results you've already encountered.
+
+Every experiment needs:
+- Frozen v1.9.4 as the control.
+- A fixed candidate universe and data manifest.
+- Exact timestamp and session alignment.
+- Costs and slippage applied consistently.
+- Purging and embargo where labels overlap.
+- Chronological walk-forward evaluation.
+- Day-clustered uncertainty estimates or block bootstrap.
+- Ablations for every newly introduced feature.
+- Trade count, active-day count, exposure, turnover, and cash time reported alongside returns.
+I would add two tests that are especially important for this rework.
+
+First: matched-opportunity testing.
+
+When a new model takes a trade that the baseline rejects, record it separately. When the new model rejects a baseline trade, record that too.
+
+This allows you to distinguish:
+- Better selection.
+- More participation.
+- Different exposure.
+- Better exits.
+Without that decomposition, a change that merely trades less can look like an improvement in Sharpe.
+
+Second: conditional feature ablation.
+
+For every proposed new factor, compare:
+\[
+M_0
+\]
+
+\[
+M_1=M_0+X
+\]
+
+\[
+M_2=M_0+X+Z
+\]
+
+where \(Z\) represents existing related features.
+
+The third comparison is important. A factor may look predictive on its own but add almost nothing once existing features are included.
+
+For example, cross-sectional commonality might appear useful until CF₂ A and B are included. Downside semivariance might appear useful until ATR and volatility expansion are controlled for.
+
+I would also track the number of experiments in the selection history. A final configuration that wins after 100 attempted combinations should not be treated like a hypothesis specified before testing.
+My proposed end-state architecture
+This is the architecture I would ultimately aim for:
+Causal market-state estimator
+
+Direction · Volatility · Commonality · Liquidity · Session
+
+Trend
+
+Continuation expert
+
+
+Reversion
+
+Displacement expert
+
+
+Stress
+
+Uncertainty and risk
+
+
+
+Conditional probability and payoff estimation
+
+Win probability · Positive payoff · Negative payoff · Expected net value
+
+Economic and execution eligibility
+
+Costs · Remaining horizon · Liquidity · Session integrity
+
+Portfolio-aware risk allocation
+
+Forecast volatility · Stop distance · Marginal correlation · Exposure
+
+Entry, management, and exit
+
+
+The most important structural change is that the system no longer uses one confidence score to answer five different questions.
+
+A market can be trending but too volatile to size normally. A stock can be oversold but still be in a broad market liquidation. A trade can have a high win probability but poor expected value. A strong opportunity can be rejected because too little session time remains. Those are distinct decisions, and the architecture should express them distinctly.
+What I would prioritize immediately
+I would not begin by implementing all of this.
+
+I would begin with Phase 1: reconstruct the actual entry geometry, followed by the HAR/downside-volatility experiment and cross-sectional commonality telemetry.
+
+There is a reason for that ordering. If the Bollinger gate is indeed suppressing the pullbacks the scorer was designed to identify, then adding more predictive features to the scorer is premature. You would be improving the model that feeds a contradictory decision pipeline.
+
+The recent literature reinforces a broader lesson: regime-sensitive models can be useful, but complexity is not itself an advantage. The HAR results, the intraday correlation findings, and the selective-ablation results all support testing a small number of structurally motivated improvements rather than building a larger indicator collection.
+
+My target would be a more coherent RE, not a more complicated RE. I would want fewer contradictory decisions, better conditional estimates, and more consistent risk per unit of opportunity. 🔬
+
+For reference, the most relevant papers in this review are:
+- Kılıç (2025) — Linear and nonlinear econometric models against machine learning models: realized volatility prediction
+- Shen & Shi (2024) — Intraday variation in cross-sectional stock comovement
+- Koukorinis et al. (2025) — Generative-discriminative models for high-frequency regime classification
+- Kili et al. (2025) — Adaptive event-driven labeling
+- Branco et al. (2024) — Forecasting realized volatility: Does anything beat linear models?
