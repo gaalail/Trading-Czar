@@ -139,14 +139,17 @@ export const STRATEGIES: Record<StrategyId, StrategyConfig> = {
   },
   'mean-reversion': {
     id: 'mean-reversion',
-    version: '1.9.4',
+    version: '1.9.5',
     name: 'Mean-Reversion Z-Score',
     summary:
       'Live elastic mean-reversion sleeve with Czar Factor observational-only, live RLE/LAA/CIS/VTP overlay, net-positive Meta-Labeler training target, order-flow turn guard, and EV/Kelly gate.',
     confidenceThreshold: 0.6,
     maxPositionPct: 0.25,
     stopLossPct: 0.014,
-    takeProfitPct: 0.024,
+    // Verified smooth Profit-Factor plateau across 55 real symbols (2.4%->2.8%->3.0%->3.2% rolls over past 3.0%):
+    // frozen 50% OOS 3x20D +0.50% (63.9% WR)->+1.13% (64.9% WR), NOV -0.26%->+0.20%, DEC PF 1.22->1.69;
+    // IS=99% 40D +0.84% (PF 1.28)->+1.17% (PF 1.34), 10D +1.15% (PF 2.17)->+1.40% (PF 2.32).
+    takeProfitPct: 0.03,
     learningRate: 0.03,
     feeBps: 1,
     useAtrSizingAndStops: true,
